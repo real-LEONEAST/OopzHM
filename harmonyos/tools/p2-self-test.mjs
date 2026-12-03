@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { dirname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createContext, Script } from 'node:vm';
+import { deflateRawSync, deflateSync } from 'node:zlib';
 
 const sdk = process.env.DEVECO_SDK_HOME;
 assert.ok(sdk, '请将 DEVECO_SDK_HOME 指向 DevEco Studio 的 sdk 目录');
@@ -470,7 +471,190 @@ async function testChatTimeline() {
   console.log('ChatMessageDataSource: append/update/delete/reload, client-to-server key, theme/font, history and recall passed');
 }
 
+function testWindowLayout() {
+  const { load } = runtime({
+    '@kit.ArkUI': { window: { AvoidAreaType: {} } },
+    '@kit.BasicServicesKit': { deviceInfo: { deviceType: 'tablet' } },
+    '@kit.PerformanceAnalysisKit': logger
+  });
+  const { resolveWindowLayout: layout } = load('common/LayoutBreakpoints');
+  const { WindowSafeAreaState } = load('common/WindowSafeArea');
+  const edges = { top: 0, right: 0, bottom: 0, left: 0 };
+  const viewport = new WindowSafeAreaState(880, 600, { ...edges, top: 18 },
+    { ...edges, right: 24, bottom: 24 }, { ...edges, left: 30 }, { ...edges, bottom: 334 });
+  assert.deepEqual([viewport.contentWidth, viewport.contentHeight], [826, 248]);
+  assert.equal(layout('tablet', viewport.contentWidth, viewport.contentHeight).domainRailWidth, 0,
+    'insets can fold the domain rail without closing the channel pane');
+  assert.equal(layout('tablet', viewport.contentWidth, viewport.contentHeight).compactChat, true);
+
+  for (const width of [360, 680, 900]) {
+    assert.equal(layout('phone', width, 700).splitChannels, false, 'phone keeps the Navigation stack');
+  }
+  const tablet = [639, 640, 839, 840].map((width) => layout('tablet', width, 600));
+  assert.deepEqual(tablet.map((window) => [window.widthClass, window.splitChannels, window.channelPaneWidth,
+    window.domainRailWidth]), [
+    ['compact', false, 0, 0], ['medium', true, 208, 0], ['medium', true, 208, 0], ['expanded', true, 224, 56]
+  ]);
+  const desktop = [599, 600, 839, 840, 1280].map((width) => layout('2in1', width, 600));
+  assert.deepEqual(desktop.map((window) => [window.splitChannels, window.domainRailWidth]),
+    [[false, 0], [true, 0], [true, 0], [true, 64], [true, 64]]);
+  assert.equal(layout('2in1', 600, 360).desktopCallBar, 'stacked');
+  assert.equal(layout('2in1', 600, 359).desktopCallBar, 'compact');
+  assert.equal(layout('2in1', 391, 270).desktopCallBar, 'stacked');
+  assert.equal(layout('2in1', 392, 270).desktopCallBar, 'compact');
+  assert.equal(layout('2in1', 840, 270).desktopCallBar, 'inline');
+  assert.equal(layout('2in1', 600, 359).compactHeight, true);
+  assert.equal(layout('2in1', 600, 360).compactHeight, false);
+  assert.equal(layout('2in1', 600, 264).hideChatNavigation, false);
+  assert.equal(layout('2in1', 600, 263).hideChatNavigation, true);
+  assert.equal(layout('phone', 360, 264).compactChat, false);
+  assert.equal(layout('phone', 360, 263).compactChat, true);
+  assert.equal(layout('phone', 360, 168).hideChatNavigation, false);
+  assert.equal(layout('phone', 360, 167).hideChatNavigation, true);
+  assert.equal(layout('phone', 0, 0).hideChatNavigation, false, 'before the first window geometry snapshot');
+  console.log('LayoutBreakpoints: usable viewport, phone Navigation, tablet split and desktop call bar folding passed');
+}
+
+function testWorkspaceShortcuts() {
+  const KeyType = { Down: 0, Up: 1 };
+  const KeyCode = {
+    KEYCODE_A: 2017, KEYCODE_C: 2019, KEYCODE_D: 2020, KEYCODE_L: 2028, KEYCODE_M: 2029, KEYCODE_V: 2038,
+    KEYCODE_MENU: 2067, KEYCODE_ESCAPE: 2070, KEYCODE_F10: 2099
+  };
+  const { load } = runtime({ '@kit.InputKit': { KeyCode } }, { KeyType });
+  const { WorkspaceShortcutKeys, isContextMenuKey, resolveWorkspaceShortcut } = load('common/WorkspaceShortcuts');
+  const key = (name, modifiers = [], extra = {}) => ({
+    type: KeyType.Down, keyCode: KeyCode[`KEYCODE_${name}`], metaKey: 0,
+    getModifierKeyState: (keys) => keys.every((modifier) => modifiers.includes(modifier)), ...extra
+  });
+  const ready = {
+    enabled: true, editingText: false, layerOpen: false, dismissible: false, callActive: true, canFocusChannels: true
+  };
+  const mic = key('M', ['Ctrl']);
+  const speaker = key('D', ['Ctrl', 'Shift']);
+  const channels = key('L', ['Ctrl', 'Shift']);
+  const escape = key('ESCAPE');
+  assert.equal(resolveWorkspaceShortcut(mic, ready), 'microphone');
+  assert.equal(resolveWorkspaceShortcut(speaker, ready), 'speaker');
+  assert.equal(resolveWorkspaceShortcut(channels, { ...ready, callActive: false }), 'channels');
+  assert.equal(resolveWorkspaceShortcut(channels, { ...ready, canFocusChannels: false }), undefined);
+  assert.equal(resolveWorkspaceShortcut(escape, ready), undefined);
+  assert.equal(resolveWorkspaceShortcut(escape, { ...ready, dismissible: true }), 'escape');
+  for (const event of [mic, speaker, channels]) {
+    for (const guard of [{ editingText: true }, { layerOpen: true }, { enabled: false }]) {
+      assert.equal(resolveWorkspaceShortcut(event, { ...ready, ...guard }), undefined);
+    }
+  }
+  for (const event of [mic, speaker]) {
+    assert.equal(resolveWorkspaceShortcut(event, { ...ready, callActive: false }), undefined);
+  }
+  for (const event of [key('M'), key('M', ['Ctrl', 'Shift']), key('D', ['Ctrl']), key('L', ['Ctrl']),
+    key('D', ['Ctrl', 'Shift', 'Alt']), key('A', ['Ctrl']), key('C', ['Ctrl']), key('V', ['Ctrl']),
+    key('ESCAPE', ['Shift']), key('M', ['Ctrl'], { metaKey: 1 }), key('M', ['Ctrl'], { type: KeyType.Up })]) {
+    assert.equal(resolveWorkspaceShortcut(event, { ...ready, dismissible: true }), undefined);
+  }
+  assert.equal(isContextMenuKey(key('F10', ['Shift'])), true);
+  assert.equal(isContextMenuKey(key('MENU')), true);
+  assert.equal(isContextMenuKey(key('F10')), false);
+  assert.equal(isContextMenuKey(key('F10', ['Shift', 'Alt'])), false);
+
+  const keys = new WorkspaceShortcutKeys();
+  assert.equal(keys.read(mic, ready), 'microphone');
+  assert.equal(keys.read(mic, ready), 'held', 'autorepeat must not toggle mute again');
+  assert.equal(keys.read(mic, { ...ready, editingText: true }), undefined);
+  assert.equal(keys.read({ ...mic, type: KeyType.Up }, ready), undefined);
+  assert.equal(keys.read(mic, ready), 'microphone');
+  assert.equal(keys.read(escape, { ...ready, dismissible: true, layerOpen: true }), 'escape');
+  assert.equal(keys.read(escape, { ...ready, dismissible: true }), 'held', 'one press closes one layer');
+  keys.release(escape.keyCode);
+  assert.equal(keys.read(escape, { ...ready, dismissible: true, editingText: true }), 'escape');
+  keys.reset();
+  assert.equal(keys.read(mic, ready), 'microphone', 'foreground changes release stale keys');
+
+  const page = readFileSync(join(sources, 'pages/NativeVoice.ets'), 'utf8');
+  assert.match(page, /case 'microphone': this\.voice\.toggleMicrophone\(\)/);
+  assert.match(page, /case 'speaker': this\.voice\.toggleSpeaker\(\)/);
+  assert.match(page, /case 'channels': this\.focusChannelList\(\)/);
+  assert.match(page, /\.onFocus\(\(\) => \{ this\.chatComposerFocused = true; \}\)/);
+  assert.match(page, /\.onKeyPreIme\([\s\S]*?return false;\s*\}\)/, 'IME sees the original input events first');
+  console.log('WorkspaceShortcuts: exact modifiers, call state, editor and overlay priority, key hold and release passed');
+}
+
+function testThemeContrast() {
+  const { load } = runtime({ '@kit.ArkUI': {}, '@kit.BasicServicesKit': { deviceInfo: {} } });
+  const { getTheme, RoomCoverColors, MediaViewerColors } = load('common/Theme');
+  const luminance = (color) => color.slice(1).match(/../g).reduce((sum, byte, index) => {
+    const srgb = Number.parseInt(byte, 16) / 255;
+    const linear = srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+    return sum + [0.2126, 0.7152, 0.0722][index] * linear;
+  }, 0);
+  const ratio = (fg, bg) => {
+    const levels = [luminance(fg), luminance(bg)];
+    return (Math.max(...levels) + 0.05) / (Math.min(...levels) + 0.05);
+  };
+  for (const dark of [false, true]) {
+    const theme = getTheme(dark);
+    for (const [text, surface] of [[theme.text, theme.surface], [theme.text, theme.tint],
+      [theme.textMuted, theme.surfaceAlt], [theme.dangerForeground, theme.surfaceSolid],
+      [theme.accentText, theme.accent], [theme.dangerText, theme.dangerFill]]) {
+      assert.ok(ratio(text, surface) >= 4.5, `${text} on ${surface}`);
+    }
+    assert.ok(ratio(theme.border, theme.surfaceSolid) > ratio(theme.borderSubtle, theme.surfaceSolid));
+  }
+  assert.ok(ratio(RoomCoverColors.detail, RoomCoverColors.surface) >= 4.5);
+  assert.ok(ratio(RoomCoverColors.speaking, RoomCoverColors.surface) >= 4.5);
+  assert.ok(ratio(MediaViewerColors.text, MediaViewerColors.control) >= 4.5);
+  console.log('Theme: normal surfaces, destructive actions, cover text and media viewer contrast passed');
+}
+
+function testWsFrames() {
+  const handlers = new Map();
+  const decodeLengths = [];
+  let decoderCreations = 0;
+  const { load } = runtime({
+    '@kit.ArkTS': { util: { TextDecoder: { create: () => {
+      decoderCreations++;
+      const decoder = new TextDecoder('utf-8');
+      return { decodeToString: (bytes) => { decodeLengths.push(bytes.byteLength); return decoder.decode(bytes); } };
+    } } } },
+    '@kit.NetworkKit': { webSocket: { createWebSocket: () => ({
+      on: (event, handler) => handlers.set(event, handler), connect: async () => {}, close: async () => {}
+    }) } },
+    '@kit.PerformanceAnalysisKit': logger,
+    'oopz/OopzKeyMaterial': { OOPZ_APP_VERSION_NUMBER: '0', OOPZ_PLATFORM: 'web' }, 'oopz/OopzSession': {}
+  });
+  const { OopzWsClient } = load('oopz/OopzWs');
+  const socket = new OopzWsClient();
+  const seen = [];
+  socket.setCallbacks({ onVoicePresence: (presence) => seen.push([presence.areaId, presence.channelId, presence.activeNum]) });
+  socket.start({ deviceId: 'test-device', personUid: 'test-user' }, []);
+  const message = handlers.get('message');
+  const body = { areaId: '测试域', channelId: '聊天室', activeNum: 2 };
+  const frame = JSON.stringify({ event: 20, body: JSON.stringify(body) });
+  const sendBytes = (bytes) => message(null, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+
+  message(null, frame);
+  assert.deepEqual(decodeLengths.splice(0), [], 'string frames bypass the decoder');
+  const jsonBytes = Buffer.from('\uFEFF  ' + frame);
+  sendBytes(jsonBytes);
+  assert.deepEqual(decodeLengths.splice(0), [jsonBytes.byteLength]);
+  sendBytes(deflateSync(frame));
+  assert.deepEqual(decodeLengths.splice(0), [Buffer.byteLength(frame)], 'zlib decodes only inflated bytes');
+  sendBytes(deflateRawSync(frame));
+  assert.deepEqual(seen, Array.from({ length: 4 }, () => ['测试域', '聊天室', 2]));
+  assert.equal(decoderCreations, 1);
+  message(null, 'null');
+  message(null, JSON.stringify({ event: 20, body: 'null' }));
+  assert.equal(seen.length, 4);
+  socket.stop();
+  console.log('OopzWs: JSON strings, binary UTF-8, zlib, raw DEFLATE and null frames passed');
+}
+
 await testVoiceSession();
 await testAppStore();
 await testVoiceRoute();
 await testChatTimeline();
+testWindowLayout();
+testWorkspaceShortcuts();
+testThemeContrast();
+testWsFrames();
