@@ -3,11 +3,10 @@ import { util } from '@kit.ArkTS';
 import { audio } from '@kit.AudioKit';
 import { AVInputCastPicker, AVCastPickerState } from '@kit.AVSessionKit';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
-import { BusinessError, deviceInfo, pasteboard } from '@kit.BasicServicesKit';
+import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
 import { UIObserver, window } from '@kit.ArkUI';
 import { KeyCode } from '@kit.InputKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { PRODUCT_NAME } from 'BuildProfile';
 import type { AudioVolumeInfo, NativeRtcCall, RtcCallEvents, RtcRoom } from '../voice/NativeRtcCall';
 import { newChatClientMessageId, toChatReference } from '../oopz/OopzSession';
 import type {
@@ -33,15 +32,17 @@ import { LoginForm } from '../components/LoginForm';
 import { StartupCover } from '../components/StartupCover';
 import { VoiceGainSlider } from '../components/VoiceGainSlider';
 import { VoiceOutputPicker } from '../components/VoiceDevices';
+import { IS_MATE90_EMULATOR } from '../common/BuildFlags';
+import { supportsApi, supportsHarmonyVersion } from '../common/PlatformCompat';
 import { AppSpacing, getTheme, nativePopupMaterial } from '../common/Theme';
 import type { VoiceMode } from '../common/VoiceMode';
 import { PcTrayManager, TrayCallAction } from '../desktop/PcTrayManager';
 import { VoiceBackgroundTest, VoiceTaskState } from '../voice/VoiceBackgroundTest';
 import { VoiceAudioRoute, voiceDeviceName, VoiceRouteStatus, volumeLabel } from '../voice/VoiceAudioRoute';
 
+const CONTINUOUS_TASK_CAPABILITY = 'SystemCapability.ResourceSchedule.BackgroundTaskManager.ContinuousTask';
 const TAG = 'OopzNativeVoice';
 const MIC_PERMISSION: Permissions = 'ohos.permission.MICROPHONE';
-const IS_MATE90_EMULATOR = String(PRODUCT_NAME) === 'mate90Emulator';
 const KEEP_ALIVE_MS = 20000;
 const WIDE_BREAKPOINT_VP = 680;
 const PC_DOMAIN_BREAKPOINT_VP = 840;
@@ -398,7 +399,6 @@ struct NativeVoice {
 
   @StorageProp('oopzIsDark') private isDark: boolean = true;
   @StorageProp('oopzIsPc') private isPc: boolean = false;
-  @StorageProp('oopzImmersiveLight') private immersiveLight: boolean = true;
   @StorageProp('oopzMicGain') @Watch('applyMicGain') private micGain: number = DEFAULT_MIC_GAIN;
   @StorageProp('oopzAppForeground') @Watch('updateForeground') private foreground: boolean = false;
   @StorageProp('oopzSelfName') private selfName: string = '';
@@ -458,7 +458,8 @@ struct NativeVoice {
       this.leave('已从系统通知结束语音');
       return;
     }
-    if (deviceInfo.apiAvailable('26.0.0')) {
+    if (supportsHarmonyVersion('26.0.0', CONTINUOUS_TASK_CAPABILITY)) {
+      // @SuppressWarnings compatibility
       if (info.detailedReason === backgroundTaskManager.ContinuousTaskDetailedCancelReason.SYSTEM_CANCEL_VOIP_NOT_RUNNING) {
         this.reportTask('系统未检测到通话音频流，已结束后台任务');
         return;
@@ -515,7 +516,7 @@ struct NativeVoice {
     if (!IS_MATE90_EMULATOR) {
       this.loadRtc();
     }
-    if (deviceInfo.apiAvailable(15)) {
+    if (supportsApi(15, CONTINUOUS_TASK_CAPABILITY)) {
       try {
         backgroundTaskManager.on('continuousTaskCancel', this.onTaskCancelled);
         this.observingCancellation = true;
@@ -542,7 +543,7 @@ struct NativeVoice {
     PcTrayManager.get().setCallActionHandler(undefined);
     this.callKeepAlive();
     this.stopSpeakDecayTimer();
-    if (deviceInfo.apiAvailable(15) && this.observingCancellation) {
+    if (this.observingCancellation) {
       try {
         backgroundTaskManager.off('continuousTaskCancel', this.onTaskCancelled);
       } catch {
@@ -788,10 +789,10 @@ struct NativeVoice {
     try {
       await this.restoreSession();
       if (!this.activePage) return;
-      const selfTest = AppStorage.get<boolean>('oopzNativeSelfTest') === true;
-      const hasAutoCred = (AppStorage.get<string>('oopzAutoJwt') ?? '').length > 0 ||
+      const selfTest = IS_MATE90_EMULATOR && AppStorage.get<boolean>('oopzNativeSelfTest') === true;
+      const hasAutoCred = IS_MATE90_EMULATOR && ((AppStorage.get<string>('oopzAutoJwt') ?? '').length > 0 ||
         ((AppStorage.get<string>('oopzAutoPhone') ?? '').length > 0 &&
-          (AppStorage.get<string>('oopzAutoPass') ?? '').length > 0);
+          (AppStorage.get<string>('oopzAutoPass') ?? '').length > 0));
       if (!this.signedIn && !selfTest && !hasAutoCred) {
         this.showLogin = true;
         return;
@@ -841,6 +842,7 @@ struct NativeVoice {
 
   private async applyLaunch(): Promise<void> {
     if (!this.signedIn) {
+      if (!IS_MATE90_EMULATOR) return;
       const jwt = AppStorage.get<string>('oopzAutoJwt') ?? '';
       if (jwt.length > 0) {
         const person = AppStorage.get<string>('oopzAutoPerson') ?? '';
@@ -866,7 +868,7 @@ struct NativeVoice {
   }
 
   private async autoPickAndJoin(): Promise<void> {
-    if (!this.signedIn) return;
+    if (!IS_MATE90_EMULATOR || !this.signedIn) return;
     const areaName = AppStorage.get<string>('oopzAutoArea');
     if (areaName === undefined || areaName.length === 0) return;
     const targetArea = this.areas.find((a: OopzArea): boolean => a.name === areaName || a.areaId === areaName);
@@ -2659,7 +2661,7 @@ struct NativeVoice {
       .accessibilityText(this.routes.mediaInput ? '选择麦克风设备' : '麦克风由系统选择')
       .onClick(() => { this.setMediaInputMenuOpen(!this.mediaInputMenuOpen); })
       .bindMenu(this.mediaInputMenuOpen, this.mediaInputMenu, {
-        systemMaterial: nativePopupMaterial(this.immersiveLight),
+        systemMaterial: nativePopupMaterial(),
         onDisappear: () => { this.setMediaInputMenuOpen(false); }
       })
     }
@@ -3576,7 +3578,8 @@ struct NativeVoice {
     .backgroundColor(getTheme(this.isDark).bg)
   }
 
-  build() {
+  @Builder
+  private pageContent() {
     Stack() {
       Column() {
         if (!this.checkingSession) {
@@ -3630,5 +3633,11 @@ struct NativeVoice {
         this.pageWidth = w;
       }
     })
+  }
+
+  build() {
+    WithTheme({ colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT }) {
+      this.pageContent()
+    }
   }
 }

@@ -6,8 +6,11 @@ import { BusinessError, deviceInfo, emitter } from '@kit.BasicServicesKit';
 import { image } from '@kit.ImageKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import statusBarManager from '@hms.pcService.statusBarManager';
+import { hasSystemCapability, supportsApi, supportsHarmonyVersion } from '../common/PlatformCompat';
 
 const TAG: string = 'PcTray';
+const TRAY_CAPABILITY = 'SystemCapability.PCService.StatusBarManager';
+const WINDOW_SESSION_CAPABILITY = 'SystemCapability.Window.SessionManager';
 
 export type TrayCallAction = 'toggle_mute' | 'leave_call' | 'quit_app';
 export type TrayActionHandler = (action: TrayCallAction) => void;
@@ -120,11 +123,11 @@ export class PcTrayManager {
       this.mainWindow = undefined;
     }
 
-    if (isPc && deviceInfo.apiAvailable(14)) {
+    if (isPc && supportsApi(14, WINDOW_SESSION_CAPABILITY)) {
       try {
         windowStage.on('windowStageClose', (): boolean => {
           const trayOnClose = AppStorage.get<boolean>('oopzTrayOnClose') !== false;
-          if (trayOnClose && !this.allowTerminate) {
+          if (trayOnClose && this.registered && !this.allowTerminate) {
             hilog.info(0x0, TAG, 'windowStageClose intercepted -> minimize to tray');
             this.minimizeToTray().catch(() => {});
             return true;
@@ -162,8 +165,10 @@ export class PcTrayManager {
       abilityName: 'EntryAbility',
       moduleName: 'entry'
     };
-    if (deviceInfo.apiAvailable(14)) {
+    if (supportsHarmonyVersion('5.0.2', TRAY_CAPABILITY, 14)) {
+      // @SuppressWarnings compatibility
       action.notifyOnly = true;
+      // @SuppressWarnings compatibility
       action.menuCode = code;
     }
     return action;
@@ -174,7 +179,8 @@ export class PcTrayManager {
       title: title,
       menuAction: this.makeMenuAction(code)
     };
-    if (deviceInfo.apiAvailable(24)) {
+    if (supportsHarmonyVersion('6.1.1', TRAY_CAPABILITY, 24)) {
+      // @SuppressWarnings compatibility
       item.menuCode = code;
     }
     return item;
@@ -197,10 +203,10 @@ export class PcTrayManager {
 
   async setupTrayIcon(): Promise<void> {
     const ctx = this.context;
-    if (ctx === undefined || this.registered) {
+    if (ctx === undefined || this.registered || !hasSystemCapability(TRAY_CAPABILITY)) {
       return;
     }
-    if (deviceInfo.apiAvailable('26.0.0')) {
+    if (supportsHarmonyVersion('26.0.0', TRAY_CAPABILITY)) {
       try {
         const supported = await statusBarManager.isStatusBarCapabilitySupported(ctx);
         if (!supported) {
@@ -216,7 +222,7 @@ export class PcTrayManager {
       return;
     }
     try {
-      if (!this.clickRegistered && deviceInfo.apiAvailable(14)) {
+      if (!this.clickRegistered && supportsHarmonyVersion('5.0.2', TRAY_CAPABILITY, 14)) {
         statusBarManager.on('statusBarIconClick', this.onIconClick);
         statusBarManager.on('rightMenuClick', this.onRightMenuClick);
         this.clickRegistered = true;
@@ -234,7 +240,7 @@ export class PcTrayManager {
         },
         statusBarGroupMenu: this.buildMenuGroups(false, '', false)
       };
-      if (deviceInfo.apiAvailable(22)) {
+      if (supportsHarmonyVersion('6.0.2', TRAY_CAPABILITY, 22)) {
         item.hoverTips = 'OopzHM · 在线';
       }
       statusBarManager.addToStatusBar(ctx, item);
@@ -268,7 +274,7 @@ export class PcTrayManager {
     this.lastUpdateAt = now;
 
     try {
-      if (deviceInfo.apiAvailable(22)) {
+      if (supportsHarmonyVersion('6.0.2', TRAY_CAPABILITY, 22)) {
         statusBarManager.updateStatusBarHoverTips(ctx, tip).catch(() => {});
       }
       if (this.iconLiveWhite !== undefined && this.iconLiveBlack !== undefined &&
@@ -322,7 +328,7 @@ export class PcTrayManager {
       hilog.warn(0x0, TAG, 'showAbility failed: %{public}s', (err as Error).message);
     }
     if (this.mainWindow !== undefined) {
-      if (deviceInfo.apiAvailable(14)) {
+      if (supportsApi(14, WINDOW_SESSION_CAPABILITY)) {
         try {
           await this.mainWindow.restore();
         } catch {
@@ -361,7 +367,7 @@ export class PcTrayManager {
   }
 
   cleanup(): void {
-    if (this.clickRegistered && deviceInfo.apiAvailable(14)) {
+    if (this.clickRegistered) {
       try {
         statusBarManager.off('statusBarIconClick', this.onIconClick);
         statusBarManager.off('rightMenuClick', this.onRightMenuClick);

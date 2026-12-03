@@ -5,8 +5,10 @@ import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { image } from '@kit.ImageKit';
 import { http } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { supportsApi } from '../common/PlatformCompat';
 import type { VoiceMode } from '../common/VoiceMode';
 
+const AUDIO_DEVICE_CAPABILITY = 'SystemCapability.Multimedia.Audio.Device';
 const TAG = 'OopzAudioRoute';
 // HarmonyOS can report the separate NearLink microphone descriptor on a phone.
 const NEARLINK_INPUT_TYPE = 32;
@@ -131,7 +133,7 @@ export class VoiceAudioRoute {
       this.manager = audioManager.getSessionManager();
       const streams = audioManager.getStreamManager();
       this.streamManager = streams;
-      if (mode === 'native-voip' && deviceInfo.apiAvailable(20)) {
+      if (mode === 'native-voip' && supportsApi(20, 'SystemCapability.Multimedia.Audio.Capturer')) {
         try {
           this.acousticEchoCancelerSupported =
             streams.isAcousticEchoCancelerSupported(audio.SourceType.SOURCE_TYPE_VOICE_COMMUNICATION);
@@ -157,11 +159,11 @@ export class VoiceAudioRoute {
       } catch {
         hilog.info(0x0, TAG, 'Capturer monitoring unavailable');
       }
-      if (deviceInfo.apiAvailable(20)) {
+      if (supportsApi(20, AUDIO_DEVICE_CAPABILITY)) {
         this.manager.on('currentOutputDeviceChanged', this.onOutputDeviceChange);
         this.observingOutputDevice = true;
       }
-      if (deviceInfo.apiAvailable(21)) {
+      if (supportsApi(21, AUDIO_DEVICE_CAPABILITY)) {
         this.manager.on('currentInputDeviceChanged', this.onInputDeviceChange);
         this.observingInputDevice = true;
       }
@@ -183,7 +185,7 @@ export class VoiceAudioRoute {
     this.mixing = (async (): Promise<void> => {
       try {
         if (manager.isAudioSessionActivated()) return;
-        if (deviceInfo.apiAvailable(20)) {
+        if (supportsApi(20, 'SystemCapability.Multimedia.Audio.Core')) {
           try {
             const scene = this.mode === 'native-voip' ?
               audio.AudioSessionScene.AUDIO_SESSION_SCENE_VOICE_COMMUNICATION :
@@ -332,8 +334,7 @@ export class VoiceAudioRoute {
     const nativeVoip = this.mode === 'native-voip';
     next.acousticEchoCancelerSupported = this.acousticEchoCancelerSupported;
     next.pickerType = this.pickerType;
-    next.independentInput = isPc && deviceInfo.apiAvailable(20) &&
-      canIUse('SystemCapability.Multimedia.AVSession.AVInputCast');
+    next.independentInput = isPc && supportsApi(20, 'SystemCapability.Multimedia.AVSession.AVInputCast');
     let outputDevice: audio.AudioDeviceDescriptor | undefined;
     let activeUsage: audio.StreamUsage | undefined;
     try {
@@ -361,7 +362,7 @@ export class VoiceAudioRoute {
         next.voipStreams = isCallUsage(activeUsage) &&
           capturer?.capturerInfo.source === audio.SourceType.SOURCE_TYPE_VOICE_COMMUNICATION && capturer.muted !== true;
         next.mediaInput = isPc && !next.independentInput && next.source === audio.SourceType.SOURCE_TYPE_MIC &&
-          this.manager !== undefined && deviceInfo.apiAvailable(21);
+          this.manager !== undefined && supportsApi(21, AUDIO_DEVICE_CAPABILITY);
       }
     } catch (error) {
       hilog.debug(0x0, TAG, 'Audio route refresh unavailable, code=%{public}d', (error as BusinessError).code);
@@ -422,14 +423,14 @@ export class VoiceAudioRoute {
     }
     this.observingRenderers = false;
     this.observingCapturers = false;
-    if (deviceInfo.apiAvailable(20) && this.observingOutputDevice) {
+    if (this.observingOutputDevice) {
       try {
         this.manager?.off('currentOutputDeviceChanged', this.onOutputDeviceChange);
       } catch {
         hilog.debug(0x0, TAG, 'Output device observer already released');
       }
     }
-    if (deviceInfo.apiAvailable(21) && this.observingInputDevice) {
+    if (this.observingInputDevice) {
       try {
         this.manager?.off('currentInputDeviceChanged', this.onInputDeviceChange);
       } catch {

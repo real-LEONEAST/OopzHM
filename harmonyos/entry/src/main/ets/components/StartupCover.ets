@@ -1,4 +1,5 @@
 import { deviceInfo } from '@kit.BasicServicesKit';
+import { supportsApi } from '../common/PlatformCompat';
 import { getTheme } from '../common/Theme';
 
 const IS_PHONE = deviceInfo.deviceType === 'phone';
@@ -13,7 +14,8 @@ const FADE_MS = 140;
 
 class StartupLayout implements AttributeModifier<StackAttribute> {
   applyNormalAttribute(instance: StackAttribute): void {
-    if (deviceInfo.apiAvailable(20)) {
+    if (supportsApi(20, 'SystemCapability.ArkUI.ArkUI.Full')) {
+      // @SuppressWarnings compatibility
       instance.ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [
         LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM, LayoutSafeAreaEdge.START, LayoutSafeAreaEdge.END
       ]);

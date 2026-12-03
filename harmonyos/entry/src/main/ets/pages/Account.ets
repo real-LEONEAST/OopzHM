@@ -8,7 +8,8 @@ struct Account {
   @StorageProp('oopzIsDark') private isDark: boolean = true;
   @StorageProp('oopzInCall') private inCall: boolean = false;
 
-  build() {
+  @Builder
+  private pageContent() {
     Stack({ alignContent: Alignment.Bottom }) {
       Column()
         .width('100%')
@@ -21,5 +22,11 @@ struct Account {
     }
     .width('100%')
     .height('100%')
+  }
+
+  build() {
+    WithTheme({ colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT }) {
+      this.pageContent()
+    }
   }
 }

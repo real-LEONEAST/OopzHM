@@ -5,7 +5,8 @@ import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { http } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { PRODUCT_NAME } from 'BuildProfile';
+import { IS_MATE90_EMULATOR } from '../common/BuildFlags';
+import { supportsApi, supportsHarmonyVersion } from '../common/PlatformCompat';
 import { NativeWebMicrophone } from '../voice/NativeWebMicrophone';
 import { VoiceBackgroundTest, VoiceTaskState } from '../voice/VoiceBackgroundTest';
 import {
@@ -14,6 +15,7 @@ import {
 } from '../web/OopzPage';
 
 const MICROPHONE: Permissions = 'ohos.permission.MICROPHONE';
+const CONTINUOUS_TASK_CAPABILITY = 'SystemCapability.ResourceSchedule.BackgroundTaskManager.ContinuousTask';
 const LOG_TAG = 'OopzVoiceTest';
 const PAGE_LOAD_TIMEOUT = 32000;
 
@@ -25,7 +27,8 @@ class WebMicrophoneObserver implements AttributeModifier<WebAttribute> {
   }
 
   applyNormalAttribute(instance: WebAttribute): void {
-    if (deviceInfo.apiAvailable(23)) {
+    if (supportsApi(23, 'SystemCapability.Web.Webview.Core')) {
+      // @SuppressWarnings compatibility
       instance.onMicrophoneCaptureStateChange(this.onChange);
     }
   }
@@ -73,32 +76,38 @@ struct Index {
   private rendererRetryAttempted: boolean = false;
 
   private readonly onTaskCancelled = (info: backgroundTaskManager.ContinuousTaskCancelInfo): void => {
-    if (deviceInfo.apiAvailable(15)) {
+    if (supportsApi(15, CONTINUOUS_TASK_CAPABILITY)) {
+      // @SuppressWarnings compatibility
       if (this.voiceTest.matchesTask(info.id)) {
         this.voiceTest.taskEnded();
         this.taskOn = false;
         this.closeVoiceBridge();
-        if (deviceInfo.apiAvailable('26.0.0')) {
+        if (supportsHarmonyVersion('26.0.0', CONTINUOUS_TASK_CAPABILITY)) {
+          // @SuppressWarnings compatibility
+          const reason = info.detailedReason;
           hilog.info(0x0, LOG_TAG, 'Web task cancelled, detail=%{public}d, playback=%{public}d',
-            info.detailedReason, this.webPlaying ? 1 : 0);
-          if (info.detailedReason ===
+            reason, this.webPlaying ? 1 : 0);
+          // @SuppressWarnings compatibility
+          if (reason ===
             backgroundTaskManager.ContinuousTaskDetailedCancelReason.SYSTEM_CANCEL_AUDIO_RECORDING_NOT_RUNNING) {
             this.reportTask('系统未检测到麦克风采集，后台任务已结束。');
             return;
           }
-          if (info.detailedReason ===
+          // @SuppressWarnings compatibility
+          if (reason ===
             backgroundTaskManager.ContinuousTaskDetailedCancelReason.SYSTEM_CANCEL_AUDIO_PLAYBACK_NOT_RUNNING) {
             this.reportTask('系统未检测到网页播放，后台任务已结束。');
             return;
           }
         }
+        // @SuppressWarnings compatibility
         this.reportTask(`后台任务已取消（原因 ${info.reason}）。`);
       }
     }
   };
 
   aboutToAppear(): void {
-    if (deviceInfo.apiAvailable(15)) {
+    if (supportsApi(15, CONTINUOUS_TASK_CAPABILITY)) {
       try {
         backgroundTaskManager.on('continuousTaskCancel', this.onTaskCancelled);
         this.observingCancellation = true;
@@ -178,7 +187,7 @@ struct Index {
   }
 
   private isLocalLab(): boolean {
-    return String(PRODUCT_NAME) === 'mate90Emulator' && this.localLab;
+    return IS_MATE90_EMULATOR && this.localLab;
   }
 
   private voiceOrigin(): string {
@@ -550,7 +559,7 @@ struct Index {
     try {
       if (!this.isVoicePage(this.controller.getUrl())) {
         this.controller.loadUrl(this.isLocalLab() ? LOCAL_VOICE_ORIGIN + '/' : OOPZ_HOME);
-      } else if (deviceInfo.apiAvailable(24)) {
+      } else if (supportsApi(24, 'SystemCapability.Web.Webview.Core')) {
         this.controller.refresh(true);
       } else {
         this.controller.removeCache(true);

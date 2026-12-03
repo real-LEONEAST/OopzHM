@@ -102,9 +102,8 @@ HiLog 的 `OopzVoiceTest` 和 `OopzNativeWebMic` 标签记录通话任务与采�
 
 - 登录加密：`@kit.CryptoArchitectureKit`。密码用 RSA-OAEP(SHA256) 加密；请求头 `Oopz-Sign = RSA-SHA256(MD5(path+body)+时间)`，与原插件 `tools/login.mjs` 一致。相关实现见 `entry/src/main/ets/oopz/`（`OopzCrypto`、`Md5`、`OopzSession`、`OopzToken`、`Inflate`）。
 - 会话保存：优先用 `@kit.AssetStoreKit`（Asset Store，加密存储）保存会话，回退到 `@kit.ArkData` preferences；设备 ID 存 preferences。UI 可「退出 Oopz 账号」清除。
-- 自检：`hdc shell aa start -a EntryAbility -b dev.oopzwebtest.voice --ps oopzSelfTest yes` 会打印一次签名/加密长度、设备端 AppId 解析、加密存储往返，并向 Oopz 发一次探测登录，用于确认加密、令牌解析、安全存储与网络链路。
+- `mate90Emulator` 产品可用 `hdc shell aa start -a EntryAbility -b dev.oopzwebtest.voice --ps oopzSelfTest yes` 自检，在日志中查看签名和加密长度及令牌 App ID 解析结果。
 - 入房与保活：原生调用 `userSubscribeArea/v1/list`、`area/v1/detail/v1/channels`、`person/v1/selfDetail`、`area/v2/channel/enter`（每 20 秒续期）、`member/v1/removeFromChannel`。声网 App ID 从进房返回的 `supplierSign`（Agora AccessToken2）里解出。
-- 自检：`hdc shell aa start -a EntryAbility -b dev.oopzwebtest.voice --ps oopzSelfTest yes` 会打印一次签名/加密长度并向 Oopz 发一次探测登录，用于确认加密与网络链路。
 
 ### 构建与安装（命令行）
 

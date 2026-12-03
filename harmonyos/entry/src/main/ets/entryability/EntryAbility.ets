@@ -2,8 +2,8 @@ import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want 
 import { window } from '@kit.ArkUI';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { PRODUCT_NAME } from 'BuildProfile';
-import { getTheme, resolveIsDark } from '../common/Theme';
+import { IS_MATE90_EMULATOR } from '../common/BuildFlags';
+import { getTheme } from '../common/Theme';
 import { PcTrayManager } from '../desktop/PcTrayManager';
 import { AppStore } from '../store/AppStore';
 
@@ -14,73 +14,52 @@ export default class EntryAbility extends UIAbility {
   private mainWindow?: window.Window;
 
   private syncThemeColors(systemColorMode?: ConfigurationConstant.ColorMode): void {
-    const mode = AppStorage.get<string>('oopzThemeMode') ?? 'system';
-    let sysDark = AppStorage.get<boolean>('oopzSystemIsDark') ?? true;
-    if (mode === 'system' && (systemColorMode === ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT ||
-      systemColorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK)) {
-      sysDark = systemColorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+    if (systemColorMode === ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT ||
+      systemColorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK) {
+      AppStore.get().updateSystemTheme(systemColorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK);
     }
-    AppStorage.setOrCreate<boolean>('oopzSystemIsDark', sysDark);
-    const isDark = resolveIsDark(mode, sysDark);
-    AppStorage.setOrCreate<boolean>('oopzIsDark', isDark);
-    this.applyWindowTheme(isDark);
   }
 
   private applyWindowTheme(isDark: boolean): void {
     const mainWindow = this.mainWindow;
     if (mainWindow === undefined) return;
 
+    const theme = getTheme(isDark);
     try {
-      if (deviceInfo.deviceType === '2in1') {
-        mainWindow.setWindowBackgroundColor(getTheme(isDark).bg);
-        return;
-      }
-      const background = getTheme(isDark).bg;
-      const foreground = isDark ? '#FFF2F4F2' : '#FF202628';
+      mainWindow.setWindowBackgroundColor(theme.bg);
+    } catch (error) {
+      hilog.warn(0x0, LOG_TAG, 'Unable to update window background, code=%{public}d', (error as BusinessError).code);
+    }
+    if (deviceInfo.deviceType === '2in1') return;
+    try {
       mainWindow.setWindowSystemBarProperties({
-        statusBarColor: background,
-        statusBarContentColor: foreground,
-        navigationBarColor: background,
-        navigationBarContentColor: foreground
+        statusBarColor: theme.bg,
+        statusBarContentColor: theme.text,
+        navigationBarColor: theme.bg,
+        navigationBarContentColor: theme.text
       }).catch((error: BusinessError) => {
         hilog.warn(0x0, LOG_TAG, 'Unable to update system bars, code=%{public}d', error.code);
       });
     } catch (error) {
-      hilog.warn(0x0, LOG_TAG, 'Unable to update window theme, code=%{public}d', (error as BusinessError).code);
+      hilog.warn(0x0, LOG_TAG, 'Unable to update system bars, code=%{public}d', (error as BusinessError).code);
     }
   }
 
   onCreate(want: Want): void {
     this.syncThemeColors(this.context.config.colorMode);
-    AppStorage.setOrCreate<boolean>('oopzNativeSelfTest', want.parameters?.['oopzSelfTest'] === 'yes');
+    if (!IS_MATE90_EMULATOR) return;
     const params = want.parameters;
-    if (params?.['oopzPhone'] !== undefined) {
-      AppStorage.setOrCreate<string>('oopzAutoPhone', String(params['oopzPhone']));
-    }
-    if (params?.['oopzPass'] !== undefined) {
-      AppStorage.setOrCreate<string>('oopzAutoPass', String(params['oopzPass']));
-    }
-    if (params?.['oopzJwt'] !== undefined) {
-      AppStorage.setOrCreate<string>('oopzAutoJwt', String(params['oopzJwt']));
-    }
-    if (params?.['oopzPerson'] !== undefined) {
-      AppStorage.setOrCreate<string>('oopzAutoPerson', String(params['oopzPerson']));
-    }
-    if (params?.['oopzDevice'] !== undefined) {
-      AppStorage.setOrCreate<string>('oopzAutoDevice', String(params['oopzDevice']));
-    }
-    if (params?.['oopzArea'] !== undefined) {
-      AppStorage.setOrCreate<string>('oopzAutoArea', String(params['oopzArea']));
-    }
-    if (params?.['oopzChannel'] !== undefined) {
-      AppStorage.setOrCreate<string>('oopzAutoChannel', String(params['oopzChannel']));
-    }
-    if (String(PRODUCT_NAME) !== 'mate90Emulator') {
-      return;
-    }
-    const lab = want.parameters?.['oopzAudioLab'] as string | undefined;
+    AppStorage.setOrCreate<boolean>('oopzNativeSelfTest', params?.['oopzSelfTest'] === 'yes');
+    AppStorage.setOrCreate<string>('oopzAutoPhone', String(params?.['oopzPhone'] ?? ''));
+    AppStorage.setOrCreate<string>('oopzAutoPass', String(params?.['oopzPass'] ?? ''));
+    AppStorage.setOrCreate<string>('oopzAutoJwt', String(params?.['oopzJwt'] ?? ''));
+    AppStorage.setOrCreate<string>('oopzAutoPerson', String(params?.['oopzPerson'] ?? ''));
+    AppStorage.setOrCreate<string>('oopzAutoDevice', String(params?.['oopzDevice'] ?? ''));
+    AppStorage.setOrCreate<string>('oopzAutoArea', String(params?.['oopzArea'] ?? ''));
+    AppStorage.setOrCreate<string>('oopzAutoChannel', String(params?.['oopzChannel'] ?? ''));
+    const lab = String(params?.['oopzAudioLab'] ?? '');
     AppStorage.setOrCreate<boolean>('oopzIndexLab', lab === 'index-local');
-    AppStorage.setOrCreate<boolean>('oopzWebLabQuiet', want.parameters?.['oopzWebQuiet'] === 'yes');
+    AppStorage.setOrCreate<boolean>('oopzWebLabQuiet', params?.['oopzWebQuiet'] === 'yes');
     if (lab === 'index-local') {
       this.page = 'pages/Index';
     } else if (lab === 'native') {

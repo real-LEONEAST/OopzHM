@@ -1,11 +1,12 @@
 // AppStore: single source of truth for session, profiles, room presence, text chat, UI theme & diagnostics.
 
-import { common, ConfigurationConstant } from '@kit.AbilityKit';
+import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { preferences } from '@kit.ArkData';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { motion } from '@kit.MultimodalAwarenessKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { supportsApi } from '../common/PlatformCompat';
 import { resolveIsDark } from '../common/Theme';
 import type { VoiceMode } from '../common/VoiceMode';
 import { OopzSession } from '../oopz/OopzSession';
@@ -70,6 +71,7 @@ export class AppStore {
   readonly personByPid: Map<number, OopzPersonInfo> = new Map<number, OopzPersonInfo>();
 
   private credStore?: OopzCredStore;
+  private sessionRevision: number = 0;
   private presenceListener?: PresenceListener;
   private chatListener?: ChatListener;
   private areaAdminListener?: AreaAdminListener;
@@ -186,9 +188,10 @@ export class AppStore {
     AppStorage.setOrCreate<number>('oopzMicGain', DEFAULT_MIC_GAIN);
     AppStorage.setOrCreate<boolean>('oopzAppForeground', false);
     AppStorage.setOrCreate<boolean>('oopzRequestReturnRoom', false);
-    AppStorage.setOrCreate<string>('oopzThemeMode', 'system');
+    if (!AppStorage.has('oopzThemeMode')) {
+      AppStorage.setOrCreate<string>('oopzThemeMode', 'system');
+    }
     AppStorage.setOrCreate<VoiceMode>('oopzVoiceMode', 'standard');
-    AppStorage.setOrCreate<boolean>('oopzImmersiveLight', true);
     AppStorage.setOrCreate<boolean>('oopzPeerCue', true);
     if (!AppStorage.has('oopzSystemIsDark')) {
       AppStorage.setOrCreate<boolean>('oopzSystemIsDark', true);
@@ -220,47 +223,42 @@ export class AppStore {
     try {
       const pref = await preferences.getPreferences(context, UI_PREF_NAME);
       const themeMode = String(await pref.get('themeMode', 'system'));
-      this.applyThemeMode(context, themeMode);
+      this.applyThemeMode(themeMode);
       const gripEnabled = Boolean(await pref.get('gripEnabled', true));
       const micGain = Number(await pref.get('micGain', DEFAULT_MIC_GAIN));
       const trayOnClose = Boolean(await pref.get('trayOnClose', true));
-      const immersiveLight = Boolean(await pref.get('immersiveLight', true));
       const micCue = Boolean(await pref.get('micCue', false));
       const peerCue = Boolean(await pref.get('peerCue', true));
       const voiceMode = String(await pref.get('voiceMode', 'standard'));
       AppStorage.setOrCreate<boolean>('oopzGripEnabled', gripEnabled);
       this.setMicGain(undefined, micGain, false);
       AppStorage.setOrCreate<boolean>('oopzTrayOnClose', trayOnClose);
-      AppStorage.setOrCreate<boolean>('oopzImmersiveLight', immersiveLight);
       AppStorage.setOrCreate<boolean>('oopzMicCue', micCue);
       AppStorage.setOrCreate<boolean>('oopzPeerCue', peerCue);
       AppStorage.setOrCreate<VoiceMode>('oopzVoiceMode', voiceMode === 'native-voip' ? 'native-voip' : 'standard');
+      if (await pref.has('immersiveLight')) {
+        await pref.delete('immersiveLight');
+        await pref.flush();
+      }
     } catch {
       hilog.warn(0x0, TAG, 'loadUiPrefs failed');
     }
     this.updateGripObserver();
   }
 
-  private applyThemeMode(context: common.UIAbilityContext | undefined, mode: string): void {
-    const clean = (mode === 'light' || mode === 'dark') ? mode : 'system';
+  private applyThemeMode(mode: string): void {
+    const clean = mode === 'light' || mode === 'dark' ? mode : 'system';
     const sysDark = AppStorage.get<boolean>('oopzSystemIsDark') ?? true;
     const isDark = resolveIsDark(clean, sysDark);
     AppStorage.setOrCreate<string>('oopzThemeMode', clean);
     AppStorage.setOrCreate<boolean>('oopzIsDark', isDark);
     this.themeListener?.(isDark);
-    if (context !== undefined) {
-      try {
-        const appCtx = context.getApplicationContext();
-        if (clean === 'dark') {
-          appCtx.setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_DARK);
-        } else if (clean === 'light') {
-          appCtx.setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT);
-        } else {
-          appCtx.setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
-        }
-      } catch {
-        // ignore if unsupported on older platform
-      }
+  }
+
+  updateSystemTheme(isDark: boolean): void {
+    AppStorage.setOrCreate<boolean>('oopzSystemIsDark', isDark);
+    if ((AppStorage.get<string>('oopzThemeMode') ?? 'system') === 'system') {
+      this.applyThemeMode('system');
     }
   }
 
@@ -269,7 +267,7 @@ export class AppStore {
   }
 
   setThemeMode(context: common.UIAbilityContext | undefined, mode: string): void {
-    this.applyThemeMode(context, mode);
+    this.applyThemeMode(mode);
     if (context !== undefined) {
       this.saveUiPrefValue(context, 'themeMode', mode);
     }
@@ -300,8 +298,8 @@ export class AppStore {
   }
 
   private updateGripObserver(): void {
-    const supported = !this.gripUnavailable && deviceInfo.deviceType === 'phone' && deviceInfo.apiAvailable(20) &&
-      canIUse('SystemCapability.MultimodalAwareness.Motion');
+    const supported = !this.gripUnavailable && deviceInfo.deviceType === 'phone' &&
+      supportsApi(20, 'SystemCapability.MultimodalAwareness.Motion');
     const shouldObserve = supported && this.foreground && (AppStorage.get<boolean>('oopzGripEnabled') ?? true);
     if (shouldObserve !== this.observingGrip) {
       this.observingGrip = shouldObserve;
@@ -394,7 +392,9 @@ export class AppStore {
     if (this.credStore === undefined) {
       return undefined;
     }
+    const revision = this.sessionRevision;
     const cred = await this.credStore.loadCred();
+    if (revision !== this.sessionRevision) return this.session.getCred();
     if (cred !== undefined) {
       this.session.setCred(cred);
       this.syncCredStorage(cred);
@@ -403,6 +403,7 @@ export class AppStore {
   }
 
   async seedAndSaveCred(deviceId: string, personUid: string, jwt: string): Promise<OopzCred> {
+    this.sessionRevision++;
     const cred = this.session.seedCred(deviceId, personUid, jwt);
     this.syncCredStorage(cred);
     if (this.credStore !== undefined) {
@@ -429,6 +430,7 @@ export class AppStore {
 
   async login(phone: string, password: string, deviceId: string): Promise<OopzCred> {
     const cred = await this.session.login(phone, password, deviceId);
+    this.sessionRevision++;
     if (this.credStore !== undefined) {
       await this.credStore.saveCred(cred);
     }
@@ -437,6 +439,7 @@ export class AppStore {
   }
 
   async logout(): Promise<void> {
+    this.sessionRevision++;
     this.ws.stop();
     this.session.clearCred();
     this.selfProfile = undefined;

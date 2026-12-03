@@ -1,5 +1,5 @@
 import { common } from '@kit.AbilityKit';
-import { deviceInfo } from '@kit.BasicServicesKit';
+import { supportsApi } from '../common/PlatformCompat';
 import { text } from '@kit.ArkGraphics2D';
 import { fileIo } from '@kit.CoreFileKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
@@ -108,7 +108,7 @@ async function loadOfficialFont(cacheDir: string): Promise<boolean> {
     }
     const fonts = text.FontCollection.getGlobalInstance();
     const uri = `file://${path}`;
-    if (deviceInfo.sdkApiVersion >= 23) {
+    if (supportsApi(23, 'SystemCapability.Graphics.Drawing')) {
       fonts.loadFontSyncWithCheck(OOPZ_EMOJI_FONT_FAMILY, uri);
     } else {
       fonts.loadFontSync(OOPZ_EMOJI_FONT_FAMILY, uri);

@@ -1,5 +1,5 @@
-import { deviceInfo } from '@kit.BasicServicesKit';
 import { uiMaterial } from '@kit.ArkUI';
+import { supportsHarmonyVersion } from './PlatformCompat';
 
 // Application colors for light and dark themes.
 export interface ThemePalette {
@@ -121,24 +121,17 @@ export function resolveIsDark(mode: string, systemIsDark: boolean): boolean {
   return systemIsDark;
 }
 
-export function supportsImmersiveLight(): boolean {
-  if (!deviceInfo.apiAvailable('26.0.0')) {
-    return false;
-  }
-  try {
-    return uiMaterial.isImmersiveMaterialSupported();
-  } catch {
-    return false;
-  }
-}
-
 let popupMaterial: uiMaterial.Material | undefined;
 
-export function nativePopupMaterial(enabled: boolean): uiMaterial.Material | undefined {
-  if (!deviceInfo.apiAvailable('26.0.0')) return undefined;
-  if (!enabled || !supportsImmersiveLight()) return uiMaterial.Material.empty;
-  if (popupMaterial === undefined) {
-    popupMaterial = new uiMaterial.ImmersiveMaterial({ style: uiMaterial.ImmersiveStyle.THICK });
+export function nativePopupMaterial(): uiMaterial.Material | undefined {
+  if (popupMaterial !== undefined) return popupMaterial;
+  if (!supportsHarmonyVersion('26.0.0', 'SystemCapability.ArkUI.ArkUI.Full')) return undefined;
+  try {
+    if (uiMaterial.isImmersiveMaterialSupported()) {
+      popupMaterial = new uiMaterial.ImmersiveMaterial({ style: uiMaterial.ImmersiveStyle.THICK });
+    }
+  } catch {
+    return undefined;
   }
   return popupMaterial;
 }

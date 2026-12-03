@@ -1,13 +1,15 @@
 import { abilityAccessCtrl, common, Permissions } from '@kit.AbilityKit';
 import { webview } from '@kit.ArkWeb';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
-import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
+import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { supportsApi } from '../common/PlatformCompat';
 import { NativeWebMicrophone } from '../voice/NativeWebMicrophone';
 import { VoiceBackgroundTest } from '../voice/VoiceBackgroundTest';
 import { NATIVE_WEB_MICROPHONE_SCRIPT } from '../web/NativeWebMicrophoneScript';
 
 const ORIGIN = 'http://127.0.0.1:28691';
+const CONTINUOUS_TASK_CAPABILITY = 'SystemCapability.ResourceSchedule.BackgroundTaskManager.ContinuousTask';
 const MICROPHONE: Permissions = 'ohos.permission.MICROPHONE';
 const TAG = 'OopzWebAudioLab';
 
@@ -38,7 +40,8 @@ struct WebAudioLab {
   };
 
   aboutToAppear(): void {
-    if (deviceInfo.apiAvailable(15)) {
+    if (supportsApi(15, CONTINUOUS_TASK_CAPABILITY)) {
+      // @SuppressWarnings compatibility
       backgroundTaskManager.on('continuousTaskCancel', this.onTaskCancelled);
     }
   }
@@ -46,7 +49,8 @@ struct WebAudioLab {
   aboutToDisappear(): void {
     this.disposed = true;
     clearTimeout(this.resumeTimer);
-    if (deviceInfo.apiAvailable(15)) {
+    if (supportsApi(15, CONTINUOUS_TASK_CAPABILITY)) {
+      // @SuppressWarnings compatibility
       backgroundTaskManager.off('continuousTaskCancel', this.onTaskCancelled);
     }
     this.releaseTask();
@@ -75,7 +79,7 @@ struct WebAudioLab {
           this.controller.onActive();
           hilog.info(0x0, TAG, 'Web onActive issued');
         }
-        if (this.mode !== 'web-native-mic' && deviceInfo.apiAvailable(23)) {
+        if (this.mode !== 'web-native-mic' && supportsApi(23, 'SystemCapability.Web.Webview.Core')) {
           this.controller.resumeMicrophone();
           hilog.info(0x0, TAG, 'Web resumeMicrophone issued');
         }

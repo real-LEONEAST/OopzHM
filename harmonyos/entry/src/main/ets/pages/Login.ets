@@ -8,6 +8,7 @@ const TAG = 'OopzLogin';
 @Entry
 @Component
 struct Login {
+  @StorageProp('oopzIsDark') private isDark: boolean = true;
   private readonly store: AppStore = AppStore.get();
 
   aboutToAppear(): void {
@@ -32,10 +33,12 @@ struct Login {
   }
 
   build() {
-    Stack() {
-      LoginForm({ onSignedIn: () => { this.goVoice(); } })
+    WithTheme({ colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT }) {
+      Stack() {
+        LoginForm({ onSignedIn: () => { this.goVoice(); } })
+      }
+      .width('100%')
+      .height('100%')
     }
-    .width('100%')
-    .height('100%')
   }
 }

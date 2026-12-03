@@ -1,4 +1,4 @@
-import { getTheme, nativePopupMaterial, supportsImmersiveLight } from '../common/Theme';
+import { getTheme, nativePopupMaterial } from '../common/Theme';
 import { OOPZ_EMOJI_FONT_FAMILY } from '../oopz/OopzEmojiFont';
 
 interface ChatEmoji {
@@ -30,7 +30,6 @@ export struct ChatEmojiPicker {
   @Prop fontReady: boolean = false;
   @Prop fontLoading: boolean = false;
   @Link @Watch('notifyOpenChange') isOpen: boolean;
-  @StorageProp('oopzImmersiveLight') private immersiveLight: boolean = true;
   onPick: (emoji: string) => void = () => {};
   onOpenChange: (open: boolean) => void = () => {};
 
@@ -77,6 +76,20 @@ export struct ChatEmojiPicker {
     .padding(7)
   }
 
+  private popupOptions(): CustomPopupOptions {
+    const material = nativePopupMaterial();
+    return {
+      builder: () => { this.emojiPalette(); },
+      placement: Placement.Top,
+      enableArrow: false,
+      systemMaterial: material,
+      popupColor: material === undefined ? getTheme(this.isDark).surfaceSolid : undefined,
+      onStateChange: (event) => {
+        if (!event.isVisible) this.isOpen = false;
+      }
+    };
+  }
+
   build() {
     Button({ type: ButtonType.Normal }) {
       SymbolGlyph(this.isOpen ? $r('sys.symbol.face_smiling_fill') : $r('sys.symbol.face_smiling'))
@@ -90,15 +103,6 @@ export struct ChatEmojiPicker {
     .backgroundColor(this.isOpen ? getTheme(this.isDark).accentSoft : getTheme(this.isDark).surfaceAlt)
     .accessibilityText('Oopz 表情')
     .onClick(() => { this.isOpen = !this.isOpen; })
-    .bindPopup(this.isOpen, {
-      builder: () => { this.emojiPalette(); },
-      placement: Placement.Top,
-      enableArrow: false,
-      systemMaterial: nativePopupMaterial(this.immersiveLight),
-      popupColor: this.immersiveLight && supportsImmersiveLight() ? undefined : getTheme(this.isDark).surfaceSolid,
-      onStateChange: (event) => {
-        if (!event.isVisible) this.isOpen = false;
-      }
-    })
+    .bindPopup(this.isOpen, this.popupOptions())
   }
 }
