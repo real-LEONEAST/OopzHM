@@ -7,6 +7,7 @@ import { getTheme } from '../common/Theme';
 import { windowSafeArea } from '../common/WindowSafeArea';
 import { PcTrayManager } from '../desktop/PcTrayManager';
 import { AppStore } from '../store/AppStore';
+import { VoiceSessionController } from '../voice/VoiceSessionController';
 
 const LOG_TAG = 'OopzVoiceTest';
 
@@ -15,12 +16,13 @@ export default class EntryAbility extends UIAbility {
   private mainWindow?: window.Window;
   private windowStage?: window.WindowStage;
   private contentLoaded: boolean = false;
+  private unsubscribeTheme?: () => void;
   private readonly onWindowStageEvent = (event: window.WindowStageEventType): void => {
     hilog.info(0x0, LOG_TAG, 'Window stage event: %{public}d', event);
     if (event === window.WindowStageEventType.SHOWN) windowSafeArea.refresh();
     if (deviceInfo.deviceType === '2in1') {
-      if (event === window.WindowStageEventType.SHOWN) AppStore.get().setForeground(true);
-      if (event === window.WindowStageEventType.HIDDEN) AppStore.get().setForeground(false);
+      if (event === window.WindowStageEventType.SHOWN) this.setForeground(true);
+      if (event === window.WindowStageEventType.HIDDEN) this.setForeground(false);
     }
   };
 
@@ -61,7 +63,10 @@ export default class EntryAbility extends UIAbility {
 
   onCreate(want: Want): void {
     this.syncThemeColors(this.context.config.colorMode);
-    if (!IS_MATE90_EMULATOR) return;
+    if (!IS_MATE90_EMULATOR) {
+      VoiceSessionController.get().attach(this.context);
+      return;
+    }
     const params = want.parameters;
     AppStorage.setOrCreate<boolean>('oopzNativeSelfTest', params?.['oopzSelfTest'] === 'yes');
     AppStorage.setOrCreate<string>('oopzAutoPhone', String(params?.['oopzPhone'] ?? ''));
@@ -82,6 +87,7 @@ export default class EntryAbility extends UIAbility {
       this.page = 'pages/WebAudioLab';
       AppStorage.setOrCreate<string>('oopzWebLabMode', lab);
     }
+    if (this.page === 'pages/NativeVoice') VoiceSessionController.get().attach(this.context);
   }
 
   onConfigurationUpdate(newConfig: Configuration): void {
@@ -90,11 +96,16 @@ export default class EntryAbility extends UIAbility {
   }
 
   onForeground(): void {
-    AppStore.get().setForeground(true);
+    this.setForeground(true);
   }
 
   onBackground(): void {
-    AppStore.get().setForeground(false);
+    this.setForeground(false);
+  }
+
+  private setForeground(foreground: boolean): void {
+    AppStore.get().setForeground(foreground);
+    VoiceSessionController.get().setForeground(foreground);
   }
 
   onNewWant(_want: Want, _launchParam: AbilityConstant.LaunchParam): void {
@@ -111,7 +122,8 @@ export default class EntryAbility extends UIAbility {
       this.mainWindow = undefined;
     }
     const store = AppStore.get();
-    store.setThemeListener((isDark: boolean) => { this.applyWindowTheme(isDark); });
+    this.unsubscribeTheme?.();
+    this.unsubscribeTheme = store.subscribeTheme((isDark: boolean) => { this.applyWindowTheme(isDark); });
     try {
       windowStage.on('windowStageEvent', this.onWindowStageEvent);
     } catch (error) {
@@ -160,12 +172,16 @@ export default class EntryAbility extends UIAbility {
     this.windowStage = undefined;
     this.contentLoaded = false;
     windowSafeArea.detach();
-    AppStore.get().setThemeListener();
+    this.unsubscribeTheme?.();
+    this.unsubscribeTheme = undefined;
     this.mainWindow = undefined;
   }
 
-  onDestroy(): void {
-    AppStore.get().setForeground(false);
+  async onDestroy(): Promise<void> {
+    this.setForeground(false);
+    const callCleanup = VoiceSessionController.get().destroy(this.context);
+    AppStore.get().ws.stop();
     PcTrayManager.get().cleanup();
+    await callCleanup;
   }
 }

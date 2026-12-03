@@ -573,8 +573,8 @@ export class OopzSession {
     return headers;
   }
 
-  private async send(path: string, method: string, body?: string, gateway: string = OOPZ_API_BASE): Promise<HttpResult> {
-    const cred = this.requireCred();
+  private async send(path: string, method: string, body?: string, gateway: string = OOPZ_API_BASE,
+    cred: OopzCred = this.requireCred()): Promise<HttpResult> {
     const header = await this.makeApiHeaders(cred.deviceId, cred.personUid, cred.jwtToken, path,
       body === undefined ? '' : body);
     return await httpSend(method, gateway + path, header, body);
@@ -883,7 +883,9 @@ export class OopzSession {
   }
 
   private async enterRoom(areaId: string, channelId: string): Promise<OopzRoom> {
+    const cred = this.requireCred();
     const pid = await this.selfPid();
+    if (this.cred !== cred) throw new Error('Oopz 会话已变更');
     const body: EnterRequest = {
       type: 'VOICE',
       area: areaId,
@@ -1077,11 +1079,11 @@ export class OopzSession {
     return room.token;
   }
 
-  async leave(areaId: string, channelId: string): Promise<void> {
-    const cred = this.requireCred();
+  async leave(areaId: string, channelId: string, cred: OopzCred = this.requireCred()): Promise<void> {
     const query = '?area=' + encodeURIComponent(areaId) + '&channel=' + encodeURIComponent(channelId) +
       '&target=' + encodeURIComponent(cred.personUid);
-    const result = await this.send('/client/v1/area/v1/member/v1/removeFromChannel' + query, 'DELETE');
+    const result = await this.send('/client/v1/area/v1/member/v1/removeFromChannel' + query, 'DELETE', undefined,
+      OOPZ_API_BASE, cred);
     if (result.status !== 204 && result.status !== 200) {
       throw new Error('Oopz 退房失败（HTTP ' + result.status + '）');
     }

@@ -1,13 +1,11 @@
-import { abilityAccessCtrl, common, Permissions } from '@kit.AbilityKit';
+import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { audio } from '@kit.AudioKit';
 import { AVInputCastPicker, AVCastPickerState } from '@kit.AVSessionKit';
-import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
 import { UIObserver } from '@kit.ArkUI';
 import { KeyCode } from '@kit.InputKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import type { AudioVolumeInfo, NativeRtcCall, RtcCallEvents, RtcRoom } from '../voice/NativeRtcCall';
 import { newChatClientMessageId, toChatReference } from '../oopz/OopzSession';
 import type {
   OopzArea, OopzChannelMember, OopzChatAttachment, OopzChatImage, OopzChatMessage, OopzChatReference, OopzPersonInfo,
@@ -34,18 +32,13 @@ import { VoiceGainSlider } from '../components/VoiceGainSlider';
 import { VoiceOutputPicker } from '../components/VoiceDevices';
 import { WindowBackground } from '../components/WindowBackground';
 import { IS_MATE90_EMULATOR } from '../common/BuildFlags';
-import { supportsApi, supportsHarmonyVersion } from '../common/PlatformCompat';
 import { AppSpacing, getTheme, nativePopupMaterial } from '../common/Theme';
-import type { VoiceMode } from '../common/VoiceMode';
 import { DESKTOP_CAPTION_HEIGHT, windowSafeArea, WindowSafeAreaState } from '../common/WindowSafeArea';
-import { PcTrayManager, TrayCallAction } from '../desktop/PcTrayManager';
-import { VoiceBackgroundTest, VoiceTaskState } from '../voice/VoiceBackgroundTest';
-import { VoiceAudioRoute, voiceDeviceName, VoiceRouteStatus, volumeLabel } from '../voice/VoiceAudioRoute';
+import { PcTrayManager } from '../desktop/PcTrayManager';
+import { voiceDeviceName, VoiceRouteStatus } from '../voice/VoiceAudioRoute';
+import { CallState, VoiceSessionController, VoiceSessionSnapshot } from '../voice/VoiceSessionController';
 
-const CONTINUOUS_TASK_CAPABILITY = 'SystemCapability.ResourceSchedule.BackgroundTaskManager.ContinuousTask';
 const TAG = 'OopzNativeVoice';
-const MIC_PERMISSION: Permissions = 'ohos.permission.MICROPHONE';
-const KEEP_ALIVE_MS = 20000;
 const WIDE_BREAKPOINT_VP = 680;
 const PC_DOMAIN_BREAKPOINT_VP = 840;
 const PC_CHANNEL_BREAKPOINT_VP = 600;
@@ -58,11 +51,6 @@ const MOBILE_CHANNEL_PADDING = 8;
 const MOBILE_DOMAIN_TITLE_INDENT = 10;
 const COMPACT_CHAT_HEIGHT = 264;
 const MIN_CHAT_NAVIGATION_HEIGHT = 168;
-const SPEAK_HOLD_MS = 440;
-const REMOTE_SPEECH_MIN_VOLUME = 24;
-const REMOTE_SPEECH_SAMPLE_WINDOW_MS = 360;
-const INITIAL_PEER_SYNC_MS = 1600;
-
 type MobilePane = 'channels' | 'room' | 'account';
 
 interface ChatAnchor {
@@ -81,14 +69,6 @@ interface ChannelMemberPreview {
   uid: string;
   name: string;
   avatar: string;
-}
-
-enum CallState {
-  IDLE,
-  JOINING,
-  CONNECTED,
-  RECONNECTING,
-  LEAVING
 }
 
 interface ChannelCard {
@@ -330,7 +310,6 @@ struct NativeVoice {
   private startupCoverEnabled: boolean = false;
   @State private mobilePane: MobilePane = 'channels';
   @State private desktopPane: 'room' | 'account' | 'settings' = 'room';
-  @State private sdkVersion: string = '';
 
   // Oopz data states
   @State private signedIn: boolean = false;
@@ -391,7 +370,7 @@ struct NativeVoice {
   @State private state: CallState = CallState.IDLE;
   @State private notice: string = '';
   @State private peers: number = 0;
-  @State private capturing: boolean = false;
+  @State private callNotice: string = '';
   @State private muted: boolean = false;
   @State private speakerMuted: boolean = false;
   @State private rates: string = '';
@@ -402,68 +381,28 @@ struct NativeVoice {
   @StorageProp('oopzIsPc') private isPc: boolean = false;
   @StorageProp('oopzWindowSafeArea') @Watch('onWindowGeometryChange')
   private safeArea: WindowSafeAreaState = new WindowSafeAreaState();
-  @StorageProp('oopzMicGain') @Watch('applyMicGain') private micGain: number = DEFAULT_MIC_GAIN;
+  @StorageProp('oopzMicGain') private micGain: number = DEFAULT_MIC_GAIN;
   @StorageProp('oopzAppForeground') @Watch('updateForeground') private foreground: boolean = false;
   @StorageProp('oopzSelfName') private selfName: string = '';
   @StorageProp('oopzSelfAvatar') private selfAvatar: string = '';
   @StorageProp('oopzCallChannelName') private activeCallName: string = '';
-  @StorageProp('oopzMicCue') private micCue: boolean = false;
-  @StorageProp('oopzPeerCue') private peerCue: boolean = true;
-
   private readonly store: AppStore = AppStore.get();
+  private readonly voice: VoiceSessionController = VoiceSessionController.get();
+  @StorageProp('oopzSdkVersion') private sdkVersion: string = '';
+  private subscriptions: (() => void)[] = [];
+  private memberRevision: number = -1;
+  private readonly visibleMembersByPid = new Map<number, RoomMemberModel>();
   private readonly chatScroller: Scroller = new Scroller();
   private readonly channelScroller: Scroller = new Scroller();
   private readonly channelOffsets: Map<string, number> = new Map<string, number>();
   private paneBeforeAccount: MobilePane = 'channels';
-  private rtc?: NativeRtcCall;
-  private callVoiceMode: VoiceMode = 'standard';
-  private fallbackCleanup?: Promise<void>;
   private lastWindowContentWidth: number = 0;
-  private readonly voiceTask: VoiceBackgroundTest = new VoiceBackgroundTest();
-  private readonly voiceRoute: VoiceAudioRoute = new VoiceAudioRoute();
-  private observingCancellation: boolean = false;
   private activePage: boolean = false;
   private adminPermissionRead: number = 0;
   private adminBack?: () => void;
-  private startingTask?: Promise<void>;
-  private taskAttempted: boolean = false;
-  private joinTimer: number = -1;
-  private keepAliveTimer: number = -1;
-  private speakDecayTimer: number = -1;
-  private hiddenAt: number = 0;
-  private lastStatsAt: number = 0;
-  private peerCuesAfter: number = Number.POSITIVE_INFINITY;
   private lastPresenceChannelId: string = '';
   private lastPresenceFetchAt: number = 0;
-  private joinGeneration: number = 0;
-
-  private readonly rtcPeerPids: Set<number> = new Set<number>();
-  private readonly remoteMutedPids: Set<number> = new Set<number>();
-  private readonly speakingHoldUntil: Map<number, number> = new Map<number, number>();
-  private readonly lastRemoteSpeechSample: Map<number, number> = new Map<number, number>();
-  private readonly userVolumeMap: Map<number, number> = new Map<number, number>();
-  private readonly userLocalMuteMap: Map<number, boolean> = new Map<number, boolean>();
   private readonly expandedUids: Set<string> = new Set<string>();
-
-  private readonly onTaskCancelled = (info: backgroundTaskManager.ContinuousTaskCancelInfo): void => {
-    if (!this.voiceTask.matchesTask(info.id)) {
-      return;
-    }
-    this.voiceTask.taskEnded();
-    if (info.reason === backgroundTaskManager.ContinuousTaskCancelReason.USER_CANCEL ||
-      info.reason === backgroundTaskManager.ContinuousTaskCancelReason.USER_CANCEL_REMOVE_NOTIFICATION) {
-      this.leave('已从系统通知结束语音');
-      return;
-    }
-    if (supportsHarmonyVersion('26.0.0', CONTINUOUS_TASK_CAPABILITY)) {
-      // @SuppressWarnings compatibility
-      if (info.detailedReason === backgroundTaskManager.ContinuousTaskDetailedCancelReason.SYSTEM_CANCEL_VOIP_NOT_RUNNING) {
-        this.reportTask('系统未检测到通话音频流，已结束后台任务');
-        return;
-      }
-    }
-    this.reportTask(`系统已结束后台任务（${info.reason}）`);
-  };
 
   aboutToAppear(): void {
     this.activePage = true;
@@ -475,13 +414,13 @@ struct NativeVoice {
       this.store.bind(context);
       this.store.loadUiPrefs(context);
     }
-    this.store.setPresenceListener((areaId: string, _channelId: string) => {
+    this.subscriptions.push(this.store.subscribePresence((areaId: string, _channelId: string) => {
       if (areaId === this.selectedAreaId) {
         this.syncViewModels();
       }
-    });
+    }));
     this.syncUnreadChatChannels();
-    this.store.setChatListener((channelId: string, change: string, messageId?: string) => {
+    this.subscriptions.push(this.store.subscribeChat((channelId: string, change: string, messageId?: string) => {
       this.syncUnreadChatChannels();
       if (channelId === this.selectedChannelId) {
         if (change === 'recall' && this.chatReply && this.chatReply.messageId === messageId) {
@@ -496,8 +435,8 @@ struct NativeVoice {
         }
         this.syncChatMessages();
       }
-    });
-    this.store.setAreaAdminListener((areaId: string, reason: string) => {
+    }));
+    this.subscriptions.push(this.store.subscribeAreaAdmin((areaId: string, reason: string) => {
       if (!this.activePage || areaId !== this.selectedAreaId) return;
       if (reason === 'area' || reason === 'role') {
         this.adminPermissionRead++;
@@ -507,21 +446,14 @@ struct NativeVoice {
         this.syncAdminChannels(areaId);
       }
       if (this.areaAdminOpen) this.adminRevision++;
-    });
-    PcTrayManager.get().setCallActionHandler((action: TrayCallAction) => {
-      this.handleTrayAction(action);
-    });
-    if (!IS_MATE90_EMULATOR) {
-      this.loadRtc();
-    }
-    if (supportsApi(15, CONTINUOUS_TASK_CAPABILITY)) {
-      try {
-        backgroundTaskManager.on('continuousTaskCancel', this.onTaskCancelled);
-        this.observingCancellation = true;
-      } catch {
-        hilog.warn(0x0, TAG, 'Unable to observe task cancellation');
-      }
-    }
+    }));
+    this.subscriptions.push(this.voice.subscribe((snapshot: VoiceSessionSnapshot) => {
+      this.syncVoiceSession(snapshot);
+    }));
+    this.subscriptions.push(this.voice.subscribeSpeaking((pid: number, speaking: boolean) => {
+      const member = this.visibleMembersByPid.get(pid);
+      if (member !== undefined && member.speaking !== speaking) member.speaking = speaking;
+    }));
     this.bootstrap();
   }
 
@@ -535,24 +467,9 @@ struct NativeVoice {
     this.store.setGripInteractionActive('voice-input-picker', false);
     this.store.setGripInteractionActive('voice-output-picker', false);
     this.store.setGripInteractionActive('voice-emoji', false);
-    this.store.setPresenceListener(undefined);
-    this.store.setChatListener(undefined);
-    this.store.setAreaAdminListener(undefined);
-    PcTrayManager.get().setCallActionHandler(undefined);
-    this.callKeepAlive();
-    this.stopSpeakDecayTimer();
-    if (this.observingCancellation) {
-      try {
-        backgroundTaskManager.off('continuousTaskCancel', this.onTaskCancelled);
-      } catch {
-        hilog.warn(0x0, TAG, 'Unable to remove task observer');
-      }
-      this.observingCancellation = false;
-    }
-    if (this.state !== CallState.IDLE) {
-      this.leave();
-    }
-    this.store.ws.stop();
+    for (const unsubscribe of this.subscriptions) unsubscribe();
+    this.subscriptions = [];
+    this.visibleMembersByPid.clear();
   }
 
   onPageHide(): void {
@@ -623,20 +540,7 @@ struct NativeVoice {
   }
 
   private updateForeground(): void {
-    if (!this.activePage) return;
-    if (!this.foreground) {
-      this.hiddenAt = Date.now();
-      this.lastStatsAt = 0;
-      hilog.info(0x0, TAG, 'Native app background, state=%{public}d task=%{public}d',
-        this.state, this.voiceTask.isRunning() ? 1 : 0);
-    } else if (this.hiddenAt > 0) {
-      const seconds = Math.round((Date.now() - this.hiddenAt) / 1000);
-      this.hiddenAt = 0;
-      this.lastStatsAt = 0;
-      hilog.info(0x0, TAG, 'Native app foreground after %{public}d seconds, state=%{public}d', seconds, this.state);
-      this.resumeCallAudio();
-      this.alignChatAfterLayout();
-    }
+    if (this.activePage && this.foreground) this.alignChatAfterLayout();
   }
 
   private getAbilityContext(): common.UIAbilityContext | undefined {
@@ -650,23 +554,6 @@ struct NativeVoice {
       this.mobilePane = this.selectedChannelObj !== undefined ? 'room' : 'channels';
     }
     this.lastWindowContentWidth = width;
-  }
-
-  private async handleTrayAction(action: TrayCallAction): Promise<void> {
-    if (action === 'toggle_mute') {
-      if (this.state === CallState.CONNECTED || this.state === CallState.RECONNECTING) {
-        this.toggleMicrophone();
-      }
-    } else if (action === 'leave_call') {
-      if (this.state !== CallState.IDLE) {
-        await this.leave('已从系统托盘退出语音');
-      }
-    } else if (action === 'quit_app') {
-      if (this.state !== CallState.IDLE) {
-        await this.leave('正在退出应用');
-      }
-      await PcTrayManager.get().quitApp();
-    }
   }
 
   private isWide(): boolean {
@@ -790,20 +677,6 @@ struct NativeVoice {
     this.applyLaunch().catch((error: Error) => {
       if (this.activePage) this.notice = error.message;
     });
-  }
-
-  private async loadRtc(): Promise<void> {
-    try {
-      const sdk = await import('../voice/NativeRtcCall');
-      if (!this.activePage) return;
-      this.sdkVersion = sdk.NativeRtcCall.sdkVersion();
-      AppStorage.setOrCreate<string>('oopzSdkVersion', this.sdkVersion);
-      this.rtc = new sdk.NativeRtcCall();
-      hilog.info(0x0, TAG, 'Native RTC SDK loaded %{public}s', this.sdkVersion);
-    } catch {
-      if (this.activePage) this.notice = '语音引擎加载失败';
-      hilog.error(0x0, TAG, 'Native RTC SDK load failed');
-    }
   }
 
   private async restoreSession(): Promise<void> {
@@ -1488,6 +1361,7 @@ struct NativeVoice {
 
   private syncRoomMembers(): void {
     const chId = this.selectedChannelId;
+    this.visibleMembersByPid.clear();
     if (chId.length === 0 || this.selectedChannelObj?.type === 'TEXT') {
       this.roomMembers = [];
       return;
@@ -1502,9 +1376,10 @@ struct NativeVoice {
       });
     }
 
-    const now = Date.now();
     const seenUids = new Set<string>();
     const nextModels: RoomMemberModel[] = [];
+    const previousByUid = new Map<string, RoomMemberModel>();
+    for (const model of this.roomMembers) previousByUid.set(model.uid, model);
 
     for (const m of rawMembers) {
       seenUids.add(m.uid);
@@ -1512,42 +1387,33 @@ struct NativeVoice {
         (m.uid === selfUid ? this.store.selfProfile : undefined);
       const pid = person !== undefined ? person.pid : 0;
       const isSelf = m.uid === selfUid;
-      const muted = inThisCall && (isSelf ? this.muted : (pid > 0 && this.remoteMutedPids.has(pid)));
-      const speakUntil = this.speakingHoldUntil.get(isSelf ? 0 : pid) ?? 0;
-      const speaking = inThisCall && (isSelf || pid > 0) && !muted && speakUntil > now;
-      const vol = pid > 0 ? (this.userVolumeMap.get(pid) ?? 100) : 100;
-      const localMuted = pid > 0 && (this.userLocalMuteMap.get(pid) ?? false);
+      const audioState = inThisCall ? this.voice.getMemberAudio(pid, isSelf) : undefined;
       const expanded = this.expandedUids.has(m.uid);
       const name = person !== undefined ? person.name : m.uid.slice(0, 6);
       const avatar = person !== undefined ? person.avatar : '';
 
-      nextModels.push(this.reuseOrCreateMember(
-        m.uid, pid, name, avatar, isSelf, speaking, muted, m.screenSharing, vol, localMuted, expanded
-      ));
+      const model = this.reuseOrCreateMember(previousByUid.get(m.uid), m.uid, pid, name, avatar, isSelf,
+        audioState?.speaking ?? false, audioState?.muted ?? false, m.screenSharing,
+        audioState?.volume ?? 100, audioState?.localMuted ?? false, expanded);
+      nextModels.push(model);
+      if (inThisCall && (isSelf || pid > 0)) this.visibleMembersByPid.set(isSelf ? 0 : pid, model);
     }
 
     if (inThisCall) {
-      this.rtcPeerPids.forEach((pid: number) => {
+      for (const pid of this.voice.getPeerPids()) {
         const person = this.store.getPersonByPid(pid);
-        if (person !== undefined && seenUids.has(person.uid)) {
-          return;
-        }
         const synthUid = person !== undefined ? person.uid : `pid:${pid}`;
-        if (seenUids.has(synthUid)) {
-          return;
-        }
+        if (seenUids.has(synthUid)) continue;
         seenUids.add(synthUid);
-        const muted = this.remoteMutedPids.has(pid);
-        const speaking = !muted && (this.speakingHoldUntil.get(pid) ?? 0) > now;
-        const vol = this.userVolumeMap.get(pid) ?? 100;
-        const localMuted = this.userLocalMuteMap.get(pid) ?? false;
+        const audioState = this.voice.getMemberAudio(pid, false);
         const expanded = this.expandedUids.has(synthUid);
         const name = person !== undefined ? person.name : `成员 ${pid}`;
         const avatar = person !== undefined ? person.avatar : '';
-        nextModels.push(this.reuseOrCreateMember(
-          synthUid, pid, name, avatar, false, speaking, muted, false, vol, localMuted, expanded
-        ));
-      });
+        const model = this.reuseOrCreateMember(previousByUid.get(synthUid), synthUid, pid, name, avatar, false,
+          audioState.speaking, audioState.muted, false, audioState.volume, audioState.localMuted, expanded);
+        nextModels.push(model);
+        this.visibleMembersByPid.set(pid, model);
+      }
     }
 
     const sameOrder = nextModels.length === this.roomMembers.length &&
@@ -1557,10 +1423,10 @@ struct NativeVoice {
     }
   }
 
-  private reuseOrCreateMember(uid: string, pid: number, name: string, avatar: string, isSelf: boolean,
+  private reuseOrCreateMember(existing: RoomMemberModel | undefined, uid: string, pid: number, name: string,
+    avatar: string, isSelf: boolean,
     speaking: boolean, muted: boolean, screenSharing: boolean, volume: number, localMuted: boolean,
     expanded: boolean): RoomMemberModel {
-    const existing = this.roomMembers.find((item: RoomMemberModel): boolean => item.uid === uid);
     if (existing !== undefined) {
       if (existing.pid !== pid) existing.pid = pid;
       if (existing.name !== name) existing.name = name;
@@ -1578,566 +1444,44 @@ struct NativeVoice {
       volume, localMuted, expanded);
   }
 
-  private reportTask(status: string): void {
-    AppStorage.setOrCreate<string>('oopzTaskStatus', status);
-    hilog.info(0x0, TAG, '%{public}s', status);
-  }
-
-  private maybeStartTask(): void {
-    const context = this.getAbilityContext();
-    if (context === undefined || this.state !== CallState.CONNECTED || this.hiddenAt !== 0 ||
-      this.taskAttempted || this.startingTask !== undefined || this.voiceTask.isRunning() ||
-      (!this.capturing && this.routes.usage === undefined) ||
-      (!this.muted && !this.capturing && this.routes.source === undefined)) {
-      return;
+  private syncVoiceSession(snapshot: VoiceSessionSnapshot): void {
+    const roomChanged = this.callAreaId !== snapshot.areaId || this.callChannelId !== snapshot.channelId;
+    const refreshChannels = roomChanged || this.state !== snapshot.state || this.peers !== snapshot.peers;
+    if (roomChanged) this.expandedUids.clear();
+    if (snapshot.state === CallState.IDLE && this.state !== CallState.IDLE) {
+      this.showMicGain = false;
+      this.setMediaInputMenuOpen(false);
     }
-    const generation = this.joinGeneration;
-    this.taskAttempted = true;
-    this.reportTask('正在开启后台保活');
-    this.startingTask = this.voiceTask.startCall(context, this.routes, this.capturing || this.routes.source !== undefined,
-      () => generation === this.joinGeneration && this.hiddenAt === 0).then(() => {
-      if (generation === this.joinGeneration && this.voiceTask.isRunning()) {
-        this.reportTask('后台语音保活已开启');
-      }
-    }).catch((error: BusinessError) => {
-      if (generation === this.joinGeneration) {
-        this.reportTask(`后台保活未开启（${error.code}）`);
-      }
-    }).finally(() => {
-      this.startingTask = undefined;
-    });
-  }
-
-  private async resumeCallAudio(): Promise<void> {
-    const context = this.getAbilityContext();
-    if (context === undefined || this.state !== CallState.CONNECTED) return;
-    const generation = this.joinGeneration;
-    await this.startingTask;
-    if (generation !== this.joinGeneration || this.hiddenAt !== 0) return;
-    if (this.voiceTask.isRunning()) {
-      try {
-        const status = await this.voiceTask.inspect(context);
-        if (generation !== this.joinGeneration || this.hiddenAt !== 0) return;
-        if (status === VoiceTaskState.SUSPENDED) {
-          this.reportTask('后台任务已被系统挂起');
-        } else if (status === VoiceTaskState.ABSENT) {
-          await this.voiceTask.taskEnded();
-        } else {
-          this.reportTask('后台语音保活已开启');
-        }
-      } catch {
-        hilog.debug(0x0, TAG, 'Background task inspection unavailable');
-      }
-    }
-    if (generation !== this.joinGeneration || this.hiddenAt !== 0 || this.state !== CallState.CONNECTED) return;
-    await this.voiceRoute.activateMixing();
-    if (generation !== this.joinGeneration || this.hiddenAt !== 0 || this.state !== CallState.CONNECTED) return;
-    if (!this.muted && !this.capturing) this.rtc?.setMicrophone(true);
-    this.applyMicGain();
-    this.startSystemCallSession();
-    this.taskAttempted = false;
-    this.voiceRoute.refresh();
-    this.maybeStartTask();
-  }
-
-  private syncCallStore(): void {
-    const area = this.areas.find((a: OopzArea): boolean => a.areaId === this.callAreaId);
-    const chList = this.store.channelsByArea.get(this.callAreaId) ?? this.store.channels;
-    const ch = chList.find((c: OopzVoiceChannel): boolean => c.channelId === this.callChannelId);
-    const channelLabel = ch !== undefined ? ch.name : this.callTitle;
-    const areaLabel = area !== undefined ? area.name : '';
-    const inCall = this.state !== CallState.IDLE;
-    this.store.updateCallStorage(
-      inCall,
-      this.callAreaId,
-      this.callChannelId,
-      areaLabel,
-      channelLabel,
-      this.muted,
-      this.peers,
-      this.rates
-    );
-    this.syncCallAudioStatus();
-    PcTrayManager.get().updateTrayState(inCall, channelLabel, this.muted);
-  }
-
-  private syncCallAudioStatus(): void {
-    const mode = this.state === CallState.CONNECTED || this.state === CallState.RECONNECTING ? this.callVoiceMode : '';
-    AppStorage.setOrCreate<VoiceMode | ''>('oopzActiveVoiceMode', mode);
-    let processing = '';
-    if (mode !== '') {
-      if (this.muted) {
-        processing = '麦克风已关闭';
-      } else if (this.capturing && this.routes.voipStreams) {
-        processing = 'VoIP 已接入 · 系统自动';
-      } else {
-        processing = mode === 'native-voip' ? '等待通话采播确认' : '普通媒体采播';
-      }
-    }
-    AppStorage.setOrCreate<string>('oopzCallProcessing', processing);
-    const supportsAec = this.routes.acousticEchoCancelerSupported;
-    AppStorage.setOrCreate<string>('oopzCallAecSupport',
-      supportsAec === undefined ? '未查询到' : (supportsAec ? '通话音源支持' : '通话音源不支持'));
-  }
-
-  private startSystemCallSession(): void {
-    const area = this.areas.find((candidate: OopzArea) => candidate.areaId === this.callAreaId);
-    const channel = this.store.channelsByArea.get(this.callAreaId)?.find((candidate: OopzVoiceChannel) =>
-      candidate.channelId === this.callChannelId);
-    this.voiceRoute.activate(this.muted, () => {
-      if (this.isInCall()) this.leave();
-    }, () => {
-      if (this.state === CallState.CONNECTED || this.state === CallState.RECONNECTING) this.toggleMicrophone();
-    }, {
-      title: channel?.name ?? '语音频道', domain: area?.name ?? '', avatar: area?.avatar ?? ''
-    });
-  }
-
-  private updateVoiceRoute(status: VoiceRouteStatus): void {
-    this.routes = status;
-    AppStorage.setOrCreate<string>('oopzCallInput', this.muted ? '已关闭' : status.input);
-    AppStorage.setOrCreate<string>('oopzCallOutput', status.output);
-    AppStorage.setOrCreate<string>('oopzCallVolumeType', volumeLabel(status.usage));
-    this.syncCallAudioStatus();
-    this.maybeStartTask();
-  }
-
-  private applyMicGain(): void {
-    if (this.state === CallState.CONNECTED && this.rtc?.setRecordingVolume(this.micGain) !== 0) {
-      this.notice = '调整麦克风发送音量失败';
-    }
-  }
-
-  private async switchToSelectedRoom(): Promise<void> {
-    if (this.state !== CallState.IDLE) {
-      await this.leave('正在切换语音频道');
-    }
-    await this.join();
+    this.state = snapshot.state;
+    this.callAreaId = snapshot.areaId;
+    this.callChannelId = snapshot.channelId;
+    this.callTitle = snapshot.title;
+    this.peers = snapshot.peers;
+    this.muted = snapshot.muted;
+    this.speakerMuted = snapshot.speakerMuted;
+    this.rates = snapshot.rates;
+    this.routes = snapshot.routes;
+    this.callNotice = snapshot.notice;
+    if (refreshChannels) this.syncViewModels();
+    else if (this.memberRevision !== snapshot.memberRevision && this.callAreaId === this.selectedAreaId &&
+      this.callChannelId === this.selectedChannelId) this.syncRoomMembers();
+    this.memberRevision = snapshot.memberRevision;
   }
 
   private async join(): Promise<void> {
-    if (this.state !== CallState.IDLE || this.readingRooms) {
-      return;
-    }
-    const context = this.getAbilityContext();
-    const rtc = this.rtc;
-    if (context === undefined || rtc === undefined || this.sdkVersion.length === 0) {
-      this.notice = '语音引擎尚未就绪';
-      return;
-    }
-    const area = this.selectedArea();
-    const voiceChannel = this.selectedChannel();
-    if (!this.signedIn || area === undefined || voiceChannel === undefined || voiceChannel.type === 'TEXT') {
-      this.notice = '请先选择一个语音频道';
-      return;
-    }
-
-    const generation = ++this.joinGeneration;
-    this.state = CallState.JOINING;
-    this.notice = '正在申请麦克风权限';
-    try {
-      await this.store.loadUiPrefs(context);
-      if (!this.activePage || generation !== this.joinGeneration) return;
-      const mode = AppStorage.get<VoiceMode>('oopzVoiceMode') ?? 'standard';
-      const auth = await abilityAccessCtrl.createAtManager().requestPermissionsFromUser(context, [MIC_PERMISSION]);
-      if (!this.activePage || generation !== this.joinGeneration || this.state !== CallState.JOINING) {
-        return;
-      }
-      if (auth.authResults[0] !== abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED) {
-        this.state = CallState.IDLE;
-        this.notice = '请允许麦克风权限后再加入语音频道';
-        return;
-      }
-
-      this.taskAttempted = false;
-      this.rtcPeerPids.clear();
-      this.remoteMutedPids.clear();
-      this.speakingHoldUntil.clear();
-      this.lastRemoteSpeechSample.clear();
-      this.peerCuesAfter = Number.POSITIVE_INFINITY;
-      this.userVolumeMap.clear();
-      this.userLocalMuteMap.clear();
-      this.expandedUids.clear();
-
-      this.callAreaId = area.areaId;
-      this.callChannelId = voiceChannel.channelId;
-      this.callTitle = `${area.name} / ${voiceChannel.name}`;
-      this.notice = '正在进入语音频道';
-
-      let room: RtcRoom;
-      try {
-        const oopzRoom = await this.store.session.enter(area.areaId, voiceChannel.channelId);
-        room = { appId: oopzRoom.appId, channel: oopzRoom.channel, uid: oopzRoom.uid, token: oopzRoom.token };
-      } catch (error) {
-        if (generation === this.joinGeneration) {
-          await this.leave((error as Error).message);
-        }
-        return;
-      }
-      if (!this.activePage || generation !== this.joinGeneration) return;
-      this.startKeepAlive();
-      this.syncCallStore();
-      this.syncViewModels();
-      this.notice = '正在连接语音服务';
-      this.joinTimer = setTimeout(() => { this.leave('进房超时，请检查网络连接'); }, 20000);
-      const started = await this.startCallAudio(context, rtc, room, mode, generation);
-      if (started || mode !== 'native-voip' || !this.activePage || generation !== this.joinGeneration) return;
-
-      const cleanup = rtc.close().finally(() => this.voiceRoute.close());
-      this.fallbackCleanup = cleanup;
-      try {
-        await cleanup;
-      } finally {
-        this.fallbackCleanup = undefined;
-      }
-      if (!this.activePage || generation !== this.joinGeneration) return;
-      this.updateVoiceRoute(new VoiceRouteStatus());
-      this.getUIContext().getPromptAction().showToast({ message: '原生 VoIP 初始化失败，本次使用标准语音' });
-      await this.startCallAudio(context, rtc, room, 'standard', generation);
-    } catch (error) {
-      if (generation !== this.joinGeneration) {
-        return;
-      }
-      const message = (error as Error).message;
-      const known = /^(启用原生音频失败|原生 SDK 拒绝进房)（-?\d+）$/.test(message);
-      await this.leave(known ? message : '无法加入语音频道');
-    }
+    if (!this.readingRooms) await this.voice.join(this.selectedArea(), this.selectedChannel());
   }
 
-  private async startCallAudio(context: common.UIAbilityContext, rtc: NativeRtcCall, room: RtcRoom,
-    mode: VoiceMode, generation: number): Promise<boolean> {
-    this.callVoiceMode = mode;
-    this.voiceRoute.begin(context, (status: VoiceRouteStatus) => { this.updateVoiceRoute(status); }, mode);
-    await this.voiceRoute.activateMixing();
-    if (!this.activePage || generation !== this.joinGeneration) return false;
-    return rtc.start(context, room, this.callEvents(), true, this.micGain, mode);
-  }
-
-  private startKeepAlive(): void {
-    this.callKeepAlive();
-    const generation = this.joinGeneration;
-    this.keepAliveTimer = setInterval(() => {
-      this.store.session.refresh(this.callAreaId, this.callChannelId).then((newToken: string) => {
-        if (generation === this.joinGeneration && this.state === CallState.CONNECTED &&
-          this.rtc?.renewToken(newToken) !== 0) {
-          this.notice = '语音令牌续期失败';
-        }
-      }).catch((error: Error) => {
-        hilog.warn(0x0, TAG, 'Oopz keep-alive failed: %{public}s', error.message);
-      });
-    }, KEEP_ALIVE_MS);
-  }
-
-  private callKeepAlive(): void {
-    if (this.keepAliveTimer !== -1) {
-      clearInterval(this.keepAliveTimer);
-      this.keepAliveTimer = -1;
-    }
-  }
-
-  private startSpeakDecayTimer(): void {
-    if (this.speakDecayTimer !== -1) {
-      return;
-    }
-    this.speakDecayTimer = setInterval(() => {
-      const now = Date.now();
-      let hasActive = false;
-      this.speakingHoldUntil.forEach((until: number, key: number) => {
-        if (until <= now) {
-          this.speakingHoldUntil.delete(key);
-        } else {
-          hasActive = true;
-        }
-      });
-      this.syncRoomMembers();
-      if (!hasActive) {
-        this.stopSpeakDecayTimer();
-      }
-    }, 300);
-  }
-
-  private stopSpeakDecayTimer(): void {
-    if (this.speakDecayTimer !== -1) {
-      clearInterval(this.speakDecayTimer);
-      this.speakDecayTimer = -1;
-    }
-  }
-
-  private callEvents(): RtcCallEvents {
-    return {
-      connected: () => {
-        const reconnecting = this.state === CallState.RECONNECTING;
-        clearTimeout(this.joinTimer);
-        this.state = CallState.CONNECTED;
-        this.peerCuesAfter = Date.now() + INITIAL_PEER_SYNC_MS;
-        this.notice = '';
-        hilog.info(0x0, TAG, 'Native RTC joined');
-        if (reconnecting) {
-          this.taskAttempted = false;
-          if (this.muted) this.rtc?.setMicrophone(false);
-          if (this.speakerMuted) this.rtc?.setSpeakerMuted(true);
-        }
-        this.applyMicGain();
-        this.startSystemCallSession();
-        this.voiceRoute.refresh();
-        this.syncCallStore();
-        this.syncViewModels();
-        this.maybeStartTask();
-        if (this.callAreaId.length > 0 && this.callChannelId.length > 0) {
-          const ch = (this.store.channelsByArea.get(this.callAreaId) ?? [])
-            .find((c: OopzVoiceChannel): boolean => c.channelId === this.callChannelId);
-          if (ch !== undefined) {
-            this.store.loadAreaPresence(this.callAreaId, [ch]).then(() => {
-              this.syncViewModels();
-            }).catch(() => {});
-          }
-        }
-      },
-      reconnecting: () => {
-        this.state = CallState.RECONNECTING;
-        this.peerCuesAfter = Number.POSITIVE_INFINITY;
-        this.speakingHoldUntil.clear();
-        this.lastRemoteSpeechSample.clear();
-        this.syncRoomMembers();
-        this.notice = '语音正在重新连接';
-        hilog.warn(0x0, TAG, 'Native RTC reconnecting');
-      },
-      connectionFailed: (reason: number) => {
-        const status = reason === 8 || reason === 9 ? '语音会话已过期' : `语音连接中断（${reason}）`;
-        const generation = this.joinGeneration;
-        setTimeout(() => { if (generation === this.joinGeneration) this.leave(status); }, 0);
-      },
-      microphoneChanged: (capturing: boolean, reason: number) => {
-        this.capturing = capturing;
-        hilog.info(0x0, TAG, 'Native mic active=%{public}d reason=%{public}d', capturing ? 1 : 0, reason);
-        if (capturing && !this.muted) this.applyMicGain();
-        this.voiceRoute.refresh();
-        this.syncCallAudioStatus();
-        this.maybeStartTask();
-      },
-      systemStreams: (captureId: number, playbackId: number) => {
-        this.voiceRoute.identifySystemStreams(captureId, playbackId);
-      },
-      peerCountChanged: (count: number) => {
-        this.peers = count;
-        this.syncCallStore();
-        this.syncViewModels();
-        hilog.info(0x0, TAG, 'Native RTC remote peers=%{public}d', count);
-      },
-      peerJoined: (pid: number) => {
-        if (!this.rtcPeerPids.has(pid)) this.playPeerCue(true);
-        this.rtcPeerPids.add(pid);
-        if (this.store.getPersonByPid(pid) === undefined && this.callAreaId.length > 0) {
-          const ch = (this.store.channelsByArea.get(this.callAreaId) ?? [])
-            .find((c: OopzVoiceChannel): boolean => c.channelId === this.callChannelId);
-          if (ch !== undefined) {
-            this.store.loadAreaPresence(this.callAreaId, [ch]).then(() => {
-              this.syncViewModels();
-            }).catch(() => {});
-          }
-        }
-        this.syncRoomMembers();
-      },
-      peerOffline: (pid: number) => {
-        if (this.rtcPeerPids.delete(pid)) this.playPeerCue(false);
-        this.remoteMutedPids.delete(pid);
-        this.speakingHoldUntil.delete(pid);
-        this.lastRemoteSpeechSample.delete(pid);
-        this.syncRoomMembers();
-      },
-      volumeIndication: (speakers: AudioVolumeInfo[], _totalVolume: number) => {
-        if (this.state !== CallState.CONNECTED) return;
-        const now = Date.now();
-        let changed = false;
-        for (const s of speakers) {
-          // The SDK only reports VAD for the local microphone. Require two above-threshold
-          // remote samples to avoid triggering from silence or a single noise spike.
-          const active = s.uid === 0 ? (!this.muted && s.vad === 1 && s.volume > 0) :
-            this.hasRemoteSpeech(s.uid, s.volume, now);
-          if (active) {
-            changed = changed || (this.speakingHoldUntil.get(s.uid) ?? 0) <= now;
-            this.speakingHoldUntil.set(s.uid, now + SPEAK_HOLD_MS);
-          }
-        }
-        if (this.speakingHoldUntil.size > 0) this.startSpeakDecayTimer();
-        if (changed) this.syncRoomMembers();
-      },
-      userMuteAudio: (pid: number, muted: boolean) => {
-        if (muted) {
-          this.remoteMutedPids.add(pid);
-          this.speakingHoldUntil.delete(pid);
-          this.lastRemoteSpeechSample.delete(pid);
-        } else {
-          this.remoteMutedPids.delete(pid);
-        }
-        this.syncRoomMembers();
-      },
-      audioStats: (sent: number, received: number) => {
-        if (Date.now() - this.lastStatsAt >= 5000) {
-          this.lastStatsAt = Date.now();
-          this.rates = `发送 ${sent} kbps · 接收 ${received} kbps`;
-          this.voiceRoute.refresh();
-          this.syncCallStore();
-          hilog.info(0x0, TAG, 'Native audio kbps tx=%{public}d rx=%{public}d background=%{public}d',
-            sent, received, this.hiddenAt > 0 ? 1 : 0);
-        }
-      },
-      tokenExpiring: () => {
-        if (this.callAreaId.length > 0) {
-          const generation = this.joinGeneration;
-          this.store.session.refresh(this.callAreaId, this.callChannelId).then((newToken: string) => {
-            if (generation === this.joinGeneration) this.rtc?.renewToken(newToken);
-          }).catch(() => {});
-        }
-      },
-      error: (code: number) => { hilog.warn(0x0, TAG, 'Native RTC error code=%{public}d', code); }
-    };
-  }
-
-  private hasRemoteSpeech(pid: number, volume: number, now: number): boolean {
-    if (this.remoteMutedPids.has(pid) || volume < REMOTE_SPEECH_MIN_VOLUME) {
-      this.lastRemoteSpeechSample.delete(pid);
-      return false;
-    }
-    const previous = this.lastRemoteSpeechSample.get(pid) ?? 0;
-    this.lastRemoteSpeechSample.set(pid, now);
-    return previous > 0 && now - previous <= REMOTE_SPEECH_SAMPLE_WINDOW_MS;
-  }
-
-  private playPeerCue(joined: boolean): void {
-    if (this.peerCue && !this.speakerMuted && this.state === CallState.CONNECTED && Date.now() >= this.peerCuesAfter) {
-      this.rtc?.playRoomCue(joined);
-    }
-  }
-
-  private toggleSpeaker(): void {
-    const next = !this.speakerMuted;
-    if (this.rtc?.setSpeakerMuted(next) === 0) {
-      this.speakerMuted = next;
-    } else {
-      this.notice = '切换扬声器静音失败';
-    }
-  }
-
-  private toggleMicrophone(): void {
-    if (this.rtc?.setMicrophone(this.muted) === 0) {
-      this.muted = !this.muted;
-      if (this.muted) {
-        this.capturing = false;
-        this.speakingHoldUntil.delete(0);
-      }
-      if (this.micCue && !this.speakerMuted) this.rtc?.playRoomCue(!this.muted);
-      this.voiceRoute.updateMute(this.muted);
-      AppStorage.setOrCreate<string>('oopzCallInput', this.muted ? '已关闭' : this.routes.input);
-      if (!this.muted) this.applyMicGain();
-      this.syncCallStore();
-      this.syncRoomMembers();
-      this.maybeStartTask();
-    } else {
-      this.notice = '切换麦克风失败';
-    }
+  private async switchToSelectedRoom(): Promise<void> {
+    if (!this.readingRooms) await this.voice.switchRoom(this.selectedArea(), this.selectedChannel());
   }
 
   private toggleMemberExpand(uid: string): void {
-    if (this.expandedUids.has(uid)) {
-      this.expandedUids.delete(uid);
-    } else {
-      this.expandedUids.add(uid);
-    }
-    this.syncRoomMembers();
-  }
-
-  private setMemberVolume(pid: number, vol: number): void {
-    if (this.rtc?.setUserVolume(pid, vol) === 0) {
-      this.userVolumeMap.set(pid, vol);
-      this.syncRoomMembers();
-    } else {
-      this.notice = '调节成员音量失败';
-    }
-  }
-
-  private toggleMemberLocalMute(pid: number): void {
-    const next = !(this.userLocalMuteMap.get(pid) ?? false);
-    if (this.rtc?.muteRemoteUser(pid, next) === 0) {
-      this.userLocalMuteMap.set(pid, next);
-      this.syncRoomMembers();
-    } else {
-      this.notice = '屏蔽成员音频失败';
-    }
-  }
-
-  private async leave(status: string = ''): Promise<void> {
-    if (this.state === CallState.LEAVING) return;
-    this.joinGeneration++;
-    this.state = CallState.LEAVING;
-    clearTimeout(this.joinTimer);
-    this.callKeepAlive();
-    this.stopSpeakDecayTimer();
-    this.lastStatsAt = 0;
-    const prevArea = this.callAreaId;
-    const prevChannel = this.callChannelId;
-    const context = this.getAbilityContext();
-
-    try {
-      await this.fallbackCleanup;
-      await this.rtc?.close();
-    } catch {
-      hilog.warn(0x0, TAG, 'Native RTC cleanup failed');
-    } finally {
-      await this.voiceRoute.close();
-      if (prevArea.length > 0 && this.signedIn) {
-        try {
-          await this.store.session.leave(prevArea, prevChannel);
-        } catch (error) {
-          hilog.warn(0x0, TAG, 'Oopz leave failed: %{public}s', (error as Error).message);
-        }
-      }
-      await this.startingTask;
-      if (context !== undefined && this.voiceTask.isRunning()) {
-        try {
-          await this.voiceTask.stop(context);
-        } catch (error) {
-          hilog.warn(0x0, TAG, 'Unable to stop native background task, code=%{public}d', (error as BusinessError).code);
-          await this.voiceTask.taskEnded();
-        }
-      }
-      this.callAreaId = '';
-      this.callChannelId = '';
-      this.callTitle = '';
-      this.peers = 0;
-      this.capturing = false;
-      this.muted = false;
-      this.speakerMuted = false;
-      this.rates = '';
-      this.showMicGain = false;
-      this.setMediaInputMenuOpen(false);
-      this.routes = new VoiceRouteStatus();
-      this.rtcPeerPids.clear();
-      this.remoteMutedPids.clear();
-      this.speakingHoldUntil.clear();
-      this.lastRemoteSpeechSample.clear();
-      this.peerCuesAfter = Number.POSITIVE_INFINITY;
-      this.userVolumeMap.clear();
-      this.userLocalMuteMap.clear();
-      this.expandedUids.clear();
-      this.notice = status;
-      this.state = CallState.IDLE;
-      AppStorage.setOrCreate<string>('oopzTaskStatus', '');
-      AppStorage.setOrCreate<string>('oopzCallInput', '');
-      AppStorage.setOrCreate<string>('oopzCallOutput', '');
-      AppStorage.setOrCreate<string>('oopzCallVolumeType', '');
-      this.syncCallStore();
-      if (prevArea.length > 0 && prevArea === this.selectedAreaId) {
-        const ch = this.store.channels.find((c: OopzVoiceChannel): boolean => c.channelId === prevChannel);
-        if (ch !== undefined) {
-          this.store.loadAreaPresence(prevArea, [ch]).then(() => {
-            this.syncViewModels();
-          }).catch(() => {});
-        }
-      }
-      this.syncViewModels();
-      hilog.info(0x0, TAG, 'Native RTC call ended');
-    }
+    const member = this.roomMembers.find((item: RoomMemberModel): boolean => item.uid === uid);
+    if (member === undefined) return;
+    if (this.expandedUids.has(uid)) this.expandedUids.delete(uid);
+    else this.expandedUids.add(uid);
+    member.expanded = this.expandedUids.has(uid);
   }
 
   @Builder
@@ -2490,7 +1834,7 @@ struct NativeVoice {
         .accessibilityText(this.muted ? '麦克风已闭麦，点击打开' : '麦克风，点击闭麦')
         .enabled(this.state === CallState.CONNECTED || this.state === CallState.RECONNECTING)
         .hoverEffect(HoverEffect.Highlight)
-        .onClick(() => { this.toggleMicrophone(); })
+        .onClick(() => { this.voice.toggleMicrophone(); })
         if (this.isPc) {
           Divider().vertical(true).height(15).color(getTheme(this.isDark).borderSubtle)
           this.inputDevicePicker()
@@ -2514,7 +1858,7 @@ struct NativeVoice {
         .accessibilityText(this.speakerMuted ? '扬声器已静音，点击恢复' : '扬声器，点击静音')
         .enabled(this.state === CallState.CONNECTED || this.state === CallState.RECONNECTING)
         .hoverEffect(HoverEffect.Highlight)
-        .onClick(() => { this.toggleSpeaker(); })
+        .onClick(() => { this.voice.toggleSpeaker(); })
         Divider().vertical(true).height(15).color(getTheme(this.isDark).borderSubtle)
         VoiceOutputPicker({
           label: this.routes.output,
@@ -2555,7 +1899,7 @@ struct NativeVoice {
       .accessibilityText(this.state === CallState.JOINING ? '取消加入语音' : '离开语音频道')
       .enabled(this.isInCall() && this.state !== CallState.LEAVING)
       .hoverEffect(HoverEffect.Highlight)
-      .onClick(() => { this.leave(); })
+      .onClick(() => { this.voice.leave(); })
     }
   }
 
@@ -2584,7 +1928,7 @@ struct NativeVoice {
 
   private deviceMenuState(source: string, open: boolean): void {
     this.store.setGripInteractionActive(source, open);
-    if (!open) this.voiceRoute.refresh();
+    if (!open) this.voice.refreshRoute();
   }
 
   private setMediaInputMenuOpen(open: boolean): void {
@@ -2596,7 +1940,7 @@ struct NativeVoice {
   private async selectMediaInput(device?: audio.AudioDeviceDescriptor): Promise<void> {
     this.setMediaInputMenuOpen(false);
     try {
-      await this.voiceRoute.selectMediaInput(device);
+      await this.voice.selectMediaInput(device);
     } catch {
       this.getUIContext().getPromptAction().showToast({ message: '系统未能切换麦克风设备' });
     }
@@ -2606,7 +1950,7 @@ struct NativeVoice {
   private mediaInputMenu() {
     Menu() {
       MenuItem({ content: '由系统选择' }).onClick(() => { this.selectMediaInput(); })
-      ForEach(this.voiceRoute.getMediaInputs(), (device: audio.AudioDeviceDescriptor) => {
+      ForEach(this.voice.getMediaInputs(), (device: audio.AudioDeviceDescriptor) => {
         MenuItem({ content: voiceDeviceName(device) || '系统麦克风' })
           .onClick(() => { this.selectMediaInput(device); })
       }, (device: audio.AudioDeviceDescriptor) => String(device.id))
@@ -3410,8 +2754,8 @@ struct NativeVoice {
                 isDark: this.isDark,
                 compact: this.isPc,
                 onToggleExpand: (uid: string) => { this.toggleMemberExpand(uid); },
-                onSelectVolume: (pid: number, vol: number) => { this.setMemberVolume(pid, vol); },
-                onToggleLocalMute: (pid: number) => { this.toggleMemberLocalMute(pid); }
+                onSelectVolume: (pid: number, vol: number) => { this.voice.setMemberVolume(pid, vol); },
+                onToggleLocalMute: (pid: number) => { this.voice.toggleMemberLocalMute(pid); }
               })
             }, (member: RoomMemberModel) => member.uid)
           }
@@ -3423,8 +2767,8 @@ struct NativeVoice {
         .border({ width: this.isPc ? 0 : 1, color: getTheme(this.isDark).borderSubtle })
         .alignItems(HorizontalAlign.Start)
 
-        if (this.notice.length > 0) {
-          Text(this.notice).fontSize(13).fontColor(getTheme(this.isDark).warn)
+        if (this.callNotice.length > 0 || this.notice.length > 0) {
+          Text(this.callNotice || this.notice).fontSize(13).fontColor(getTheme(this.isDark).warn)
         }
       }
       .width('100%')

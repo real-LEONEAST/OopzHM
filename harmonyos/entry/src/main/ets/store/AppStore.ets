@@ -29,6 +29,14 @@ const GRIP_STABILITY_MS: number = 500;
 export type PresenceListener = (areaId: string, channelId: string) => void;
 export type ChatListener = (channelId: string, change: 'history' | 'append' | 'recall', messageId?: string) => void;
 export type AreaAdminListener = (areaId: string, reason: string) => void;
+type ThemeListener = (isDark: boolean) => void;
+type MicGainListener = (gain: number) => void;
+type BeforeLogoutListener = () => Promise<void>;
+
+function subscribe<T>(listeners: Set<T>, listener: T): () => void {
+  listeners.add(listener);
+  return (): void => { listeners.delete(listener); };
+}
 
 interface AreaChannels {
   groups: OopzChannelGroup[];
@@ -72,10 +80,13 @@ export class AppStore {
 
   private credStore?: OopzCredStore;
   private sessionRevision: number = 0;
-  private presenceListener?: PresenceListener;
-  private chatListener?: ChatListener;
-  private areaAdminListener?: AreaAdminListener;
-  private themeListener?: (isDark: boolean) => void;
+  private readonly presenceListeners: Set<PresenceListener> = new Set<PresenceListener>();
+  private readonly chatListeners: Set<ChatListener> = new Set<ChatListener>();
+  private readonly areaAdminListeners: Set<AreaAdminListener> = new Set<AreaAdminListener>();
+  private readonly themeListeners: Set<ThemeListener> = new Set<ThemeListener>();
+  private readonly micGainListeners: Set<MicGainListener> = new Set<MicGainListener>();
+  private readonly beforeLogoutListeners: Set<BeforeLogoutListener> = new Set<BeforeLogoutListener>();
+  private logoutWork?: Promise<void>;
   private uiPrefs?: Promise<void>;
   private voiceModeSave: Promise<void> = Promise.resolve();
   private foreground: boolean = false;
@@ -252,7 +263,7 @@ export class AppStore {
     const isDark = resolveIsDark(clean, sysDark);
     AppStorage.setOrCreate<string>('oopzThemeMode', clean);
     AppStorage.setOrCreate<boolean>('oopzIsDark', isDark);
-    this.themeListener?.(isDark);
+    this.themeListeners.forEach((listener: ThemeListener): void => listener(isDark));
   }
 
   updateSystemTheme(isDark: boolean): void {
@@ -262,8 +273,8 @@ export class AppStore {
     }
   }
 
-  setThemeListener(listener?: (isDark: boolean) => void): void {
-    this.themeListener = listener;
+  subscribeTheme(listener: ThemeListener): () => void {
+    return subscribe(this.themeListeners, listener);
   }
 
   setThemeMode(context: common.UIAbilityContext | undefined, mode: string): void {
@@ -328,7 +339,9 @@ export class AppStore {
 
   setMicGain(context: common.UIAbilityContext | undefined, value: number, commit: boolean): void {
     const gain = Number.isFinite(value) ? Math.max(0, Math.min(MAX_MIC_GAIN, value)) : DEFAULT_MIC_GAIN;
+    const changed = AppStorage.get<number>('oopzMicGain') !== gain;
     AppStorage.setOrCreate<number>('oopzMicGain', gain);
+    if (changed) this.micGainListeners.forEach((listener: MicGainListener): void => listener(gain));
     if (commit && context !== undefined) {
       this.saveUiPrefValue(context, 'micGain', gain);
     }
@@ -358,12 +371,24 @@ export class AppStore {
     }).catch(() => {});
   }
 
-  setPresenceListener(listener?: PresenceListener): void {
-    this.presenceListener = listener;
+  subscribeMicGain(listener: MicGainListener): () => void {
+    return subscribe(this.micGainListeners, listener);
   }
 
-  setChatListener(listener?: ChatListener): void {
-    this.chatListener = listener;
+  subscribePresence(listener: PresenceListener): () => void {
+    return subscribe(this.presenceListeners, listener);
+  }
+
+  subscribeChat(listener: ChatListener): () => void {
+    return subscribe(this.chatListeners, listener);
+  }
+
+  subscribeBeforeLogout(listener: BeforeLogoutListener): () => void {
+    return subscribe(this.beforeLogoutListeners, listener);
+  }
+
+  isLoggingOut(): boolean {
+    return this.logoutWork !== undefined;
   }
 
   private syncCredStorage(cred?: OopzCred): void {
@@ -389,6 +414,7 @@ export class AppStore {
   }
 
   async restore(): Promise<OopzCred | undefined> {
+    if (this.logoutWork !== undefined) await this.logoutWork;
     if (this.credStore === undefined) {
       return undefined;
     }
@@ -438,8 +464,16 @@ export class AppStore {
     return cred;
   }
 
-  async logout(): Promise<void> {
+  logout(): Promise<void> {
+    if (this.logoutWork === undefined) {
+      this.logoutWork = this.finishLogout().finally(() => { this.logoutWork = undefined; });
+    }
+    return this.logoutWork;
+  }
+
+  private async finishLogout(): Promise<void> {
     this.sessionRevision++;
+    await Promise.all(Array.from(this.beforeLogoutListeners, (listener: BeforeLogoutListener) => listener()));
     this.ws.stop();
     this.session.clearCred();
     this.selfProfile = undefined;
@@ -517,26 +551,29 @@ export class AppStore {
     return (await this.readAreaChannels(areaId)).channels;
   }
 
-  async loadAreaPresence(areaId: string, channels: OopzVoiceChannel[]): Promise<void> {
+  async loadAreaPresence(areaId: string, channels: OopzVoiceChannel[], notify: boolean = false): Promise<void> {
     const voiceOnly = channels.filter((c: OopzVoiceChannel): boolean =>
       c.type === 'VOICE' || c.type === 'AUDIO');
     if (areaId.length === 0 || voiceOnly.length === 0) {
       return;
     }
     const ids = voiceOnly.map((c: OopzVoiceChannel): string => c.channelId);
+    const cred = this.session.getCred();
     try {
       const map = await this.session.channelMembers(areaId, ids);
-      const uids: string[] = [];
+      if (this.session.getCred() !== cred) return;
+      const uids = new Set<string>();
       for (const cid of ids) {
         const list = map.get(cid) ?? [];
         this.membersByChannel.set(cid, list);
         for (const m of list) {
-          if (uids.indexOf(m.uid) < 0) {
-            uids.push(m.uid);
-          }
+          uids.add(m.uid);
         }
       }
-      await this.ensurePersons(uids);
+      await this.ensurePersons(Array.from(uids));
+      if (notify && this.session.getCred() === cred) {
+        for (const cid of ids) this.notifyPresence(areaId, cid);
+      }
     } catch {
       hilog.warn(0x0, TAG, 'loadAreaPresence failed for area=%{public}s', areaId);
     }
@@ -560,7 +597,7 @@ export class AppStore {
     }
     await this.ensurePersons(senderUids);
     if (this.session.getCred() !== cred) return [];
-    this.chatListener?.(channelId, 'history');
+    this.chatListeners.forEach((listener: ChatListener): void => listener(channelId, 'history'));
     return this.messagesByChannel.get(channelId) ?? [];
   }
 
@@ -578,7 +615,7 @@ export class AppStore {
     const sent = await this.session.sendChannelMessage(areaId, channelId, text, options);
     if (this.session.getCred() !== cred) return sent;
     this.appendMessage(channelId, sent);
-    this.chatListener?.(channelId, 'append');
+    this.chatListeners.forEach((listener: ChatListener): void => listener(channelId, 'append'));
     return sent;
   }
 
@@ -673,7 +710,7 @@ export class AppStore {
       unread.add(unreadKey);
       this.unreadChatByChannel.set(channelId, unread);
     }
-    this.chatListener?.(channelId, 'append');
+    this.chatListeners.forEach((listener: ChatListener): void => listener(channelId, 'append'));
   }
 
   private handleMessageRecall(_areaId: string, channelId: string, messageId: string): void {
@@ -694,7 +731,7 @@ export class AppStore {
       }
       if (unread.size === 0) this.unreadChatByChannel.delete(channelId);
     }
-    this.chatListener?.(channelId, 'recall', messageId);
+    this.chatListeners.forEach((listener: ChatListener): void => listener(channelId, 'recall', messageId));
   }
 
   async ensurePersons(uids: string[]): Promise<void> {
@@ -707,8 +744,10 @@ export class AppStore {
     if (missing.length === 0) {
       return;
     }
+    const cred = this.session.getCred();
     try {
       const infos = await this.session.personInfos(missing);
+      if (this.session.getCred() !== cred) return;
       for (const p of infos) {
         this.cachePerson(p);
       }
@@ -718,6 +757,7 @@ export class AppStore {
   }
 
   private async handleVoicePresence(event: VoicePresenceChange): Promise<void> {
+    const cred = this.session.getCred();
     const existing = (this.membersByChannel.get(event.channelId) ?? []).slice();
     if (event.entered) {
       for (const uid of event.persons) {
@@ -740,23 +780,33 @@ export class AppStore {
       this.membersByChannel.set(event.channelId, existing);
     }
     await this.ensurePersons(event.persons);
-    this.presenceListener?.(event.areaId, event.channelId);
+    if (this.session.getCred() !== cred) return;
+    this.notifyPresence(event.areaId, event.channelId);
 
     try {
       const map = await this.session.channelMembers(event.areaId, [event.channelId]);
+      if (this.session.getCred() !== cred) return;
       const fresh = map.get(event.channelId);
       if (fresh !== undefined) {
         this.membersByChannel.set(event.channelId, fresh);
         await this.ensurePersons(fresh.map((m: OopzChannelMember): string => m.uid));
-        this.presenceListener?.(event.areaId, event.channelId);
+        if (this.session.getCred() === cred) this.notifyPresence(event.areaId, event.channelId);
       }
     } catch {
       // keep optimistic update
     }
   }
 
-  setAreaAdminListener(listener?: AreaAdminListener): void {
-    this.areaAdminListener = listener;
+  private notifyPresence(areaId: string, channelId: string): void {
+    this.presenceListeners.forEach((listener: PresenceListener): void => listener(areaId, channelId));
+  }
+
+  subscribeAreaAdmin(listener: AreaAdminListener): () => void {
+    return subscribe(this.areaAdminListeners, listener);
+  }
+
+  private notifyAreaAdmin(areaId: string, reason: string): void {
+    this.areaAdminListeners.forEach((listener: AreaAdminListener): void => listener(areaId, reason));
   }
 
   getAreaDetail(areaId: string): OopzAreaDetail | undefined {
@@ -833,7 +883,7 @@ export class AppStore {
       // The write already succeeded. A later list read can retry without repeating it.
       hilog.warn(0x0, TAG, 'Unable to reload groups after %{public}s', reason);
     }
-    this.areaAdminListener?.(areaId, reason);
+    this.notifyAreaAdmin(areaId, reason);
   }
 
   async createChannelGroup(areaId: string, name: string): Promise<void> {
@@ -904,7 +954,7 @@ export class AppStore {
       if (fresh !== undefined) {
         this.membersByChannel.set(channelId, fresh);
         await this.ensurePersons(fresh.map((m: OopzChannelMember): string => m.uid));
-        this.presenceListener?.(areaId, channelId);
+        this.notifyPresence(areaId, channelId);
       }
     } catch {
       // ignore optimistic refresh error
@@ -955,9 +1005,9 @@ export class AppStore {
       return;
     }
     this.loadChannelGroups(event.areaId).then(() => {
-      this.areaAdminListener?.(event.areaId, 'channel_' + event.action);
+      this.notifyAreaAdmin(event.areaId, 'channel_' + event.action);
     }).catch(() => {
-      this.areaAdminListener?.(event.areaId, 'channel_' + event.action);
+      this.notifyAreaAdmin(event.areaId, 'channel_' + event.action);
     });
   }
 
@@ -967,15 +1017,15 @@ export class AppStore {
     }
     this.areaDetailById.delete(event.areaId);
     this.loadAreaDetail(event.areaId, true).then(() => {
-      this.areaAdminListener?.(event.areaId, event.kind);
+      this.notifyAreaAdmin(event.areaId, event.kind);
     }).catch(() => {
-      this.areaAdminListener?.(event.areaId, event.kind);
+      this.notifyAreaAdmin(event.areaId, event.kind);
     });
   }
 
   private handleModerationChange(event: ModerationEvent): void {
     if (event.areaId.length > 0) {
-      this.areaAdminListener?.(event.areaId, event.kind);
+      this.notifyAreaAdmin(event.areaId, event.kind);
     }
   }
 }

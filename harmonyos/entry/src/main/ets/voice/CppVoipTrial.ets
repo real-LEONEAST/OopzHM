@@ -62,6 +62,7 @@ export class CppVoipTrial {
   private renderer?: audio.AudioRenderer;
   private startup?: Promise<boolean>;
   private microphoneChange: Promise<void> = Promise.resolve();
+  private playbackResume?: Promise<void>;
   private closing: boolean = false;
   private joined: boolean = false;
   private timer: number = -1;
@@ -116,6 +117,7 @@ export class CppVoipTrial {
     });
     this.renderer = renderer;
     if (this.closing) return;
+    this.events.systemAudio?.(renderer);
     renderer.on('writeData', (buffer: ArrayBuffer): audio.AudioDataCallbackResult => {
       if (this.closing || !this.joined) {
         new Uint8Array(buffer).fill(0);
@@ -144,6 +146,7 @@ export class CppVoipTrial {
     });
     this.capturer = capturer;
     if (this.closing) return;
+    this.events.systemAudio?.(renderer, capturer);
     capturer.on('readData', (buffer: ArrayBuffer) => {
       if (this.closing || !this.joined) return;
       scalePcm(buffer, this.captureGain);
@@ -236,6 +239,16 @@ export class CppVoipTrial {
     return 0;
   }
 
+  async resumePlayback(): Promise<void> {
+    const renderer = this.renderer;
+    if (renderer === undefined || this.closing || !this.joined ||
+      renderer.state === audio.AudioState.STATE_RUNNING) return;
+    if (this.playbackResume === undefined) {
+      this.playbackResume = renderer.start().finally(() => { this.playbackResume = undefined; });
+    }
+    await this.playbackResume;
+  }
+
   setSpeakerMuted(muted: boolean): number {
     this.outputMuted = muted;
     if (muted) this.activeCue = undefined;
@@ -282,6 +295,7 @@ export class CppVoipTrial {
     clearInterval(this.timer);
     await this.startup?.catch(() => {});
     await this.microphoneChange;
+    await this.playbackResume?.catch(() => {});
     await this.capturer?.release().catch(() => {});
     await this.renderer?.release().catch(() => {});
     bridge.close();

@@ -73,7 +73,6 @@ export class PcTrayManager {
   private registered: boolean = false;
   private allowTerminate: boolean = false;
   private lastTip: string = '';
-  private lastUpdateAt: number = 0;
   private lastLiveDot: boolean = false;
   private iconNormalWhite?: image.PixelMap;
   private iconNormalBlack?: image.PixelMap;
@@ -227,6 +226,7 @@ export class PcTrayManager {
         statusBarManager.on('rightMenuClick', this.onRightMenuClick);
         this.clickRegistered = true;
       }
+      const inCall = AppStorage.get<boolean>('oopzInCall') === true;
       const item: statusBarManager.StatusBarItem = {
         icons: {
           white: this.iconNormalWhite,
@@ -238,7 +238,8 @@ export class PcTrayManager {
           title: 'OopzHM',
           height: 120
         },
-        statusBarGroupMenu: this.buildMenuGroups(false, '', false)
+        statusBarGroupMenu: this.buildMenuGroups(inCall, AppStorage.get<string>('oopzCallChannelName') ?? '',
+          AppStorage.get<boolean>('oopzCallMuted') === true)
       };
       if (supportsHarmonyVersion('6.0.2', TRAY_CAPABILITY, 22)) {
         item.hoverTips = 'OopzHM · 在线';
@@ -246,7 +247,8 @@ export class PcTrayManager {
       statusBarManager.addToStatusBar(ctx, item);
       this.registered = true;
       this.lastTip = 'OopzHM · 在线';
-      this.lastUpdateAt = Date.now();
+      if (inCall) this.updateTrayState(inCall, AppStorage.get<string>('oopzCallChannelName') ?? '',
+        AppStorage.get<boolean>('oopzCallMuted') === true);
       hilog.info(0x0, TAG, 'Status bar tray icon registered');
     } catch (err) {
       const be = err as BusinessError;
@@ -262,16 +264,11 @@ export class PcTrayManager {
     const tip = inCall
       ? `OopzHM · 通话中：${channelName.length > 0 ? channelName : '语音频道'}（${muted ? '已闭麦' : '开麦'}）`
       : 'OopzHM · 在线';
-    const now = Date.now();
     if (tip === this.lastTip && inCall === this.lastLiveDot) {
-      return;
-    }
-    if (now - this.lastUpdateAt < 1500) {
       return;
     }
     this.lastTip = tip;
     this.lastLiveDot = inCall;
-    this.lastUpdateAt = now;
 
     try {
       if (supportsHarmonyVersion('6.0.2', TRAY_CAPABILITY, 22)) {
