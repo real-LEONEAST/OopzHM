@@ -48,6 +48,7 @@ export struct ChatTimeline {
         }
         .width('100%')
         .height('100%')
+        .id('chat-timeline')
         .cachedCount(5)
         .maintainVisibleContentPosition(true)
         .onAppear(() => { this.onListAppear(); })

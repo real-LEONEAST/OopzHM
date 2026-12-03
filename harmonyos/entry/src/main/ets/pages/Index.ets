@@ -7,6 +7,7 @@ import { http } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { IS_MATE90_EMULATOR } from '../common/BuildFlags';
 import { supportsApi, supportsHarmonyVersion } from '../common/PlatformCompat';
+import { getTheme } from '../common/Theme';
 import { NativeWebMicrophone } from '../voice/NativeWebMicrophone';
 import { VoiceBackgroundTest, VoiceTaskState } from '../voice/VoiceBackgroundTest';
 import {
@@ -37,6 +38,7 @@ class WebMicrophoneObserver implements AttributeModifier<WebAttribute> {
 @Entry
 @Component
 struct Index {
+  @StorageProp('oopzIsDark') private isDark: boolean = true;
   @StorageProp('oopzIndexLab') localLab: boolean = false;
   @StorageProp('oopzWebLabQuiet') quietLab: boolean = false;
   @State private webReady: boolean = false;
@@ -644,25 +646,28 @@ struct Index {
           Button(this.bridgeEnabled ? '关闭后台通话' : '开启后台通话')
             .height(36)
             .fontSize(13)
-            .fontColor('#10272B')
-            .backgroundColor('#A5E6D8')
+            .fontColor(getTheme(this.isDark).accentText)
+            .backgroundColor(getTheme(this.isDark).accent)
             .enabled((this.pageReady || this.bridgeEnabled) && !this.taskBusy)
             .onClick(() => { this.toggleTest(); })
           Button('重载')
             .height(36)
             .fontSize(13)
-            .backgroundColor('#304658')
+            .fontColor(getTheme(this.isDark).text)
+            .backgroundColor(getTheme(this.isDark).surfaceAlt)
             .enabled(this.webReady && !this.taskBusy)
             .onClick(() => { this.reloadWeb(); })
           Button('显示')
             .height(36)
             .fontSize(13)
-            .backgroundColor('#304658')
+            .fontColor(getTheme(this.isDark).text)
+            .backgroundColor(getTheme(this.isDark).surfaceAlt)
             .bindMenu(this.displayMenu())
           Button('原生语音')
             .height(30)
             .fontSize(13)
-            .backgroundColor('#304658')
+            .fontColor(getTheme(this.isDark).text)
+            .backgroundColor(getTheme(this.isDark).surfaceAlt)
             .onClick(() => {
               const router = this.getUIContext().getRouter();
               if (router.getStateByUrl('pages/NativeVoice').length > 0) {
@@ -678,7 +683,7 @@ struct Index {
 
         Text(this.webNotice || this.taskNotice)
           .fontSize(12)
-          .fontColor('#B7CAD8')
+          .fontColor(getTheme(this.isDark).textSecondary)
           .width('100%')
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -686,7 +691,8 @@ struct Index {
           .onClick(() => { this.showStatus(); })
       }
       .padding({ top: 4, bottom: 2, left: 8, right: 8 })
-      .backgroundColor('#142331')
+      .backgroundColor(getTheme(this.isDark).surfaceSolid)
+      .border({ width: { bottom: 1 }, color: getTheme(this.isDark).borderSubtle })
       .width('100%')
 
       Web({ src: this.isLocalLab() ? LOCAL_VOICE_ORIGIN + '/' : OOPZ_HOME, controller: this.controller })
@@ -743,6 +749,6 @@ struct Index {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor('#142331')
+    .backgroundColor(getTheme(this.isDark).bg)
   }
 }

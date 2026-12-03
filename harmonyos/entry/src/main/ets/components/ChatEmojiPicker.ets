@@ -111,12 +111,13 @@ export struct ChatEmojiPicker {
         .fontSize(22)
         .fontColor([this.isOpen ? getTheme(this.isDark).accent : getTheme(this.isDark).text])
     }
-    .width(44)
+    .width(this.compactPalette ? 36 : 44)
     .height(42)
     .padding(0)
     .borderRadius(14)
     .backgroundColor(this.isOpen ? getTheme(this.isDark).accentSoft : getTheme(this.isDark).surfaceAlt)
     .accessibilityText('Oopz 表情')
+    .hoverEffect(HoverEffect.Highlight)
     .onClick(() => { this.isOpen = !this.isOpen; })
     .bindPopup(this.isOpen, this.popupOptions())
   }

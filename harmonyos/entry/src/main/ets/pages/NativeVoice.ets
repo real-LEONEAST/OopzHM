@@ -1,8 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
-import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
+import { BusinessError, deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import { UIObserver } from '@kit.ArkUI';
-import { KeyCode } from '@kit.InputKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { newChatClientMessageId, toChatReference } from '../oopz/OopzSession';
 import type {
@@ -26,28 +25,24 @@ import { ChatImagePreview } from '../components/ChatImagePreview';
 import { LoginForm } from '../components/LoginForm';
 import { StartupCover } from '../components/StartupCover';
 import { VoiceGainSlider } from '../components/VoiceGainSlider';
-import { DesktopVoiceHeader } from '../components/DesktopVoiceHeader';
-import { VoiceCallControls } from '../components/VoiceCallControls';
+import { DESKTOP_BACK_TO_CHANNELS_ID, DesktopVoiceHeader } from '../components/DesktopVoiceHeader';
+import { MIC_GAIN_BUTTON_ID, VoiceCallControls } from '../components/VoiceCallControls';
 import { RoomMemberModel, VoiceMemberRow } from '../components/VoiceMemberRow';
 import { WindowBackground } from '../components/WindowBackground';
 import { IS_MATE90_EMULATOR } from '../common/BuildFlags';
-import { AppSpacing, getTheme } from '../common/Theme';
+import { MOBILE_DOMAIN_RAIL_WIDTH, resolveWindowLayout, WindowLayout } from '../common/LayoutBreakpoints';
+import { AppSpacing, getTheme, RoomCoverColors } from '../common/Theme';
 import { windowSafeArea, WindowSafeAreaState } from '../common/WindowSafeArea';
+import { isContextMenuKey, WorkspaceShortcutKeys } from '../common/WorkspaceShortcuts';
 import { VoiceRouteStatus } from '../voice/VoiceAudioRoute';
 import { CallState, VoiceSessionController, VoiceSessionSnapshot } from '../voice/VoiceSessionController';
 
 const TAG = 'OopzNativeVoice';
-const WIDE_BREAKPOINT_VP = 680;
-const PC_DOMAIN_BREAKPOINT_VP = 840;
-const PC_CHANNEL_BREAKPOINT_VP = 600;
-const PC_DOMAIN_RAIL_WIDTH = 64;
-const PC_CHANNEL_PANE_WIDTH = 224;
-const PC_CALL_BAR_COMPACT_VP = 506;
-const MOBILE_DOMAIN_RAIL_WIDTH = 56;
 const MOBILE_CHANNEL_PADDING = 8;
 const MOBILE_DOMAIN_TITLE_INDENT = 10;
-const COMPACT_CHAT_HEIGHT = 264;
-const MIN_CHAT_NAVIGATION_HEIGHT = 168;
+const CHAT_COMPOSER_ID = 'chat-composer-input';
+const CHANNEL_FOCUS_PREFIX = 'channel-entry-';
+const AREA_SWITCHER_ID = 'channel-area-switcher';
 type MobilePane = 'channels' | 'room' | 'account';
 
 interface MobileShellView {
@@ -123,6 +118,8 @@ struct NativeVoice {
   @State private channelCards: ChannelCard[] = [];
   @State private expandedChannels: string[] = [];
   @State private emojiPickerOpen: boolean = false;
+  @State private domainMenuOpen: boolean = false;
+  @State private channelMenuId: string = '';
   @State @Watch('onMediaInputMenuChange') private mediaInputMenuOpen: boolean = false;
   @State private roomMembers: RoomMemberModel[] = [];
   @State private chatMessageCount: number = 0;
@@ -130,6 +127,7 @@ struct NativeVoice {
   private chatCache?: OopzChatMessage[];
   @State private unreadChatChannelIds: string[] = [];
   @State private chatInput: string = '';
+  private chatComposerFocused: boolean = false;
   @State private chatReply?: OopzChatReference = undefined;
   @State private chatImage?: ChatImageDraft = undefined;
   private chatImagePayload?: OopzChatImage;
@@ -185,6 +183,7 @@ struct NativeVoice {
   @StorageProp('oopzIsPc') private isPc: boolean = false;
   @StorageProp('oopzWindowSafeArea') @Watch('onWindowGeometryChange')
   private safeArea: WindowSafeAreaState = new WindowSafeAreaState();
+  @State private layout: WindowLayout = resolveWindowLayout(deviceInfo.deviceType, 0, 0);
   @StorageProp('oopzMicGain') private micGain: number = DEFAULT_MIC_GAIN;
   @StorageProp('oopzAppForeground') @Watch('updateForeground') private foreground: boolean = false;
   @StorageProp('oopzSelfName') private selfName: string = '';
@@ -201,7 +200,7 @@ struct NativeVoice {
   private readonly channelOffsets: Map<string, number> = new Map<string, number>();
   private paneBeforeAccount: MobilePane = 'channels';
   private readonly mobilePaths: NavPathStack = new NavPathStack();
-  private lastWindowContentWidth: number = 0;
+  private readonly shortcutKeys = new WorkspaceShortcutKeys();
   private activePage: boolean = false;
   private adminPermissionRead: number = 0;
   private adminBack?: () => void;
@@ -211,7 +210,7 @@ struct NativeVoice {
 
   aboutToAppear(): void {
     this.activePage = true;
-    this.lastWindowContentWidth = this.safeArea.contentWidth;
+    this.onWindowGeometryChange();
     this.startupCoverEnabled = AppStorage.get<boolean>('oopzStartupCoverPending') === true;
     if (this.startupCoverEnabled) AppStorage.setOrCreate<boolean>('oopzStartupCoverPending', false);
     const context = this.getAbilityContext();
@@ -280,6 +279,7 @@ struct NativeVoice {
   }
 
   onPageHide(): void {
+    this.shortcutKeys.reset();
     if (this.isPc) windowSafeArea.setMergedCaption(false);
   }
 
@@ -299,13 +299,52 @@ struct NativeVoice {
   }
 
   private backToParent(): boolean {
-    if (this.hasChatAction()) {
-      if (!this.recallBusy) this.closeChatAction();
+    if (this.dismissTopLayer(false)) return true;
+    if (this.isPc && this.desktopPane !== 'room') {
+      this.desktopPane = 'room';
       return true;
     }
-    if (this.areaAdminOpen) {
-      if (this.adminBack !== undefined) this.adminBack();
-      else this.closeAreaAdmin();
+    if (this.mobilePane === 'account') {
+      this.setMobilePane(this.paneBeforeAccount);
+      return true;
+    }
+    if (this.mobilePane !== 'channels' && (!this.isPc || !this.layout.splitChannels)) {
+      this.setMobilePane('channels');
+      return true;
+    }
+    return false;
+  }
+
+  private workspaceLayerOpen(): boolean {
+    return this.hasChatAction() || this.channelMenuId.length > 0 || this.domainMenuOpen || this.emojiPickerOpen ||
+      this.mediaInputMenuOpen || this.areaAdminOpen;
+  }
+
+  private micGainVisible(): boolean {
+    return this.showMicGain && (this.isPc || this.isViewingActiveRoom());
+  }
+
+  private canCancelChatReply(): boolean {
+    return this.chatReply !== undefined && !this.sendingChat && this.chatPaneVisible();
+  }
+
+  private dismissTopLayer(includeReply: boolean): boolean {
+    if (this.hasChatAction()) {
+      if (!this.recallBusy) {
+        if (this.recallConfirming) this.recallConfirming = false;
+        else this.closeChatAction();
+      }
+      return true;
+    }
+    if (this.channelMenuId.length > 0) {
+      const id = this.channelMenuId;
+      this.channelMenuId = '';
+      this.restoreChannelFocus(id);
+      return true;
+    }
+    if (this.domainMenuOpen) {
+      this.domainMenuOpen = false;
+      this.restoreFocus(AREA_SWITCHER_ID);
       return true;
     }
     if (this.emojiPickerOpen) {
@@ -316,28 +355,74 @@ struct NativeVoice {
       this.mediaInputMenuOpen = false;
       return true;
     }
-    if (this.showMicGain && (this.isPc || this.isViewingActiveRoom())) {
+    if (this.areaAdminOpen) {
+      if (this.adminBack !== undefined) this.adminBack();
+      else this.closeAreaAdmin();
+      return true;
+    }
+    if (this.micGainVisible()) {
       this.showMicGain = false;
+      if (includeReply && !this.chatComposerFocused) this.restoreFocus(MIC_GAIN_BUTTON_ID);
       return true;
     }
-    if (this.isPc && this.desktopPane !== 'room') {
-      this.desktopPane = 'room';
-      return true;
-    }
-    if (this.mobilePane === 'account') {
-      this.setMobilePane(this.paneBeforeAccount);
-      return true;
-    }
-    if (this.mobilePane !== 'channels' && (!this.isPc || !this.isWide())) {
-      this.setMobilePane('channels');
+    if (includeReply && this.canCancelChatReply()) {
+      this.cancelChatReply();
       return true;
     }
     return false;
   }
 
-  private setMobilePane(pane: MobilePane): void {
+  private handleWorkspaceKey(event: KeyEvent): void {
+    const layerOpen = this.workspaceLayerOpen();
+    const action = this.shortcutKeys.read(event, {
+      enabled: this.activePage && this.foreground && this.signedIn && !this.showLogin,
+      editingText: this.chatComposerFocused,
+      layerOpen: layerOpen,
+      dismissible: layerOpen || this.micGainVisible() || this.canCancelChatReply(),
+      callActive: this.state === CallState.CONNECTED || this.state === CallState.RECONNECTING,
+      canFocusChannels: this.mobilePane !== 'account' && this.desktopPane === 'room' && this.channelCards.length > 0
+    });
+    if (action === undefined) return;
+    event.stopPropagation();
+    switch (action) {
+      case 'escape': this.dismissTopLayer(true); break;
+      case 'microphone': this.voice.toggleMicrophone(); break;
+      case 'speaker': this.voice.toggleSpeaker(); break;
+      case 'channels': this.focusChannelList(); break;
+      case 'held': break;
+    }
+  }
+
+  private focusChannelList(): void {
+    if (!this.layout.splitChannels) this.setMobilePane('channels', false);
+    this.restoreChannelFocus(this.selectedChannelObj?.channelId ?? this.channelCards[0]?.channelId ?? '');
+  }
+
+  private restoreChannelFocus(channelId: string): void {
+    const areaId = this.selectedAreaId;
+    this.restoreFocus(CHANNEL_FOCUS_PREFIX + channelId, () => this.selectedAreaId === areaId);
+  }
+
+  private restoreFocus(id: string, available: () => boolean = () => true): void {
+    setTimeout(() => {
+      if (!this.activePage || !this.foreground || this.workspaceLayerOpen() || this.chatComposerFocused || !available()) return;
+      this.requestFocus(id);
+    }, 32);
+  }
+
+  private requestFocus(id: string): boolean {
+    try {
+      this.getUIContext().getFocusController().requestFocus(id);
+      return true;
+    } catch {
+      // A destination or virtual list row can disappear before its focus is restored.
+      return false;
+    }
+  }
+
+  private setMobilePane(pane: MobilePane, animate: boolean = true): void {
     this.mobilePane = pane;
-    this.syncMobileNavigation();
+    this.syncMobileNavigation(animate);
   }
 
   private setAreaAdminOpen(open: boolean): void {
@@ -348,7 +433,7 @@ struct NativeVoice {
   }
 
   private syncMobileNavigation(animate: boolean = true): void {
-    if (this.isPc || this.isWide()) return;
+    if (this.isPc || this.layout.splitChannels) return;
     const desired: string[] = [];
     if (this.mobilePane === 'room' || (this.mobilePane === 'account' && this.paneBeforeAccount === 'room')) {
       desired.push('room');
@@ -380,6 +465,7 @@ struct NativeVoice {
   }
 
   private updateForeground(): void {
+    if (!this.foreground) this.shortcutKeys.reset();
     if (this.activePage && this.foreground) this.alignChatAfterLayout();
   }
 
@@ -389,33 +475,41 @@ struct NativeVoice {
 
   private onWindowGeometryChange(): void {
     const width = this.safeArea.contentWidth;
+    const height = this.safeArea.contentHeight;
     if (width <= 0) return;
-    if (this.isPc && this.lastWindowContentWidth >= PC_CHANNEL_BREAKPOINT_VP && width < PC_CHANNEL_BREAKPOINT_VP) {
-      this.setMobilePane(this.selectedChannelObj !== undefined ? 'room' : 'channels');
+    const next = resolveWindowLayout(deviceInfo.deviceType, width, height);
+    const previous = this.layout;
+    const splitChanged = next.splitChannels !== previous.splitChannels;
+    if (!splitChanged && next.widthClass === previous.widthClass && next.compactHeight === previous.compactHeight &&
+      next.desktopCallBar === previous.desktopCallBar && next.compactChat === previous.compactChat &&
+      next.hideChatNavigation === previous.hideChatNavigation) return;
+    const restoreComposer = splitChanged && !this.isPc && this.chatComposerFocused;
+    if (splitChanged) {
+      this.domainMenuOpen = false;
+      this.channelMenuId = '';
+      this.emojiPickerOpen = false;
+      if (this.isPc && !next.splitChannels && this.desktopPane === 'room' && this.selectedChannelObj !== undefined) {
+        this.mobilePane = 'room';
+      }
+      if (!this.isPc && this.chatLayoutObserver !== undefined && !this.followChatEnd) {
+        this.historyAnchor = this.captureChatAnchors()[0] ?? this.historyAnchor;
+        this.seekingHistoryAnchor = false;
+      }
     }
-    this.lastWindowContentWidth = width;
-  }
-
-  private isWide(): boolean {
-    return this.safeArea.contentWidth >= (this.isPc ? PC_CHANNEL_BREAKPOINT_VP : WIDE_BREAKPOINT_VP);
+    this.layout = next;
+    if (splitChanged) {
+      this.syncMobileNavigation(false);
+      if (restoreComposer) {
+        const channelId = this.selectedChannelId;
+        this.restoreFocus(CHAT_COMPOSER_ID, () => this.mobilePane === 'room' && this.selectedChannelId === channelId);
+      }
+      if (this.isPc && next.splitChannels && this.desktopPane === 'room' && !this.areaAdminOpen &&
+        this.selectedChannelObj?.type === 'TEXT' && this.chatMessageCount === 0) this.loadSelectedChat();
+    }
   }
 
   private showsMobileBottomBar(pane: MobilePane): boolean {
     return pane !== 'room' || this.selectedChannelObj?.type !== 'TEXT';
-  }
-
-  private compactChatComposer(): boolean {
-    return this.safeArea.keyboard.bottom > 0 && this.safeArea.contentHeight < COMPACT_CHAT_HEIGHT;
-  }
-
-  private showsDesktopDomainRail(): boolean {
-    return this.safeArea.contentWidth >= PC_DOMAIN_BREAKPOINT_VP;
-  }
-
-  private isDesktopCallBarCompact(): boolean {
-    const railWidth = this.showsDesktopDomainRail() ? PC_DOMAIN_RAIL_WIDTH : 0;
-    const channelWidth = this.isWide() ? PC_CHANNEL_PANE_WIDTH : 0;
-    return this.safeArea.contentWidth - railWidth - channelWidth < PC_CALL_BAR_COMPACT_VP;
   }
 
   private callStateText(): string {
@@ -471,7 +565,13 @@ struct NativeVoice {
       return false;
     }
     return this.callAreaId === this.selectedAreaId && this.callChannelId === this.selectedChannelId &&
-      (this.mobilePane === 'room' || (this.isPc && this.isWide()));
+      (this.mobilePane === 'room' || (this.isPc && this.layout.splitChannels));
+  }
+
+  private chatPaneVisible(): boolean {
+    return !this.areaAdminOpen && this.selectedChannelObj?.type === 'TEXT' &&
+      (!this.isPc || this.desktopPane === 'room') && (this.mobilePane === 'room' ||
+        (this.isPc && this.layout.splitChannels));
   }
 
   private selectedArea(): OopzArea | undefined {
@@ -657,7 +757,7 @@ struct NativeVoice {
       this.notice = channels.length > 0 ? '' : '该域暂无可用频道';
       this.syncViewModels();
       this.restoreChannelPosition();
-      if (this.selectedChannelObj?.type === 'TEXT' && this.isPc && this.isWide()) {
+      if (this.selectedChannelObj?.type === 'TEXT' && this.isPc && this.layout.splitChannels) {
         await this.loadSelectedChat();
       }
     } catch (error) {
@@ -914,10 +1014,8 @@ struct NativeVoice {
   }
 
   private alignChatAfterLayout(): void {
-    if (!this.activePage || !this.chatLayoutObserver || this.hasChatAction() || this.areaAdminOpen ||
-      this.selectedChannelObj?.type !== 'TEXT' || this.chatMessageCount === 0) return;
-    if (this.isPc && this.desktopPane !== 'room') return;
-    if (this.mobilePane !== 'room' && !(this.isPc && this.isWide())) return;
+    if (!this.activePage || !this.chatLayoutObserver || this.hasChatAction() || !this.chatPaneVisible() ||
+      this.chatMessageCount === 0) return;
     if (this.restoreHistoryAnchor()) return;
     const lastIndex = this.chatMessageCount - 1;
     const lastRect = this.chatScroller.getItemRect(lastIndex);
@@ -1027,6 +1125,10 @@ struct NativeVoice {
     const text = this.actionItem?.content.cleanText;
     this.closeChatAction();
     if (!text) return;
+    await this.copyText(text);
+  }
+
+  private async copyText(text: string): Promise<void> {
     try {
       await pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text));
     } catch {
@@ -1074,13 +1176,13 @@ struct NativeVoice {
       }
       this.updateChatEnd();
       if (!adjusted && this.chatAtEnd) this.followChatEnd = true;
-      if (this.isPc) {
+      if (this.foreground) {
         if (focusComposer) {
-          focusControl.requestFocus('chat-composer-input');
+          this.requestFocus(CHAT_COMPOSER_ID);
         } else {
           const index = this.chatMessages.indexOf(sourceKey);
           const key = index >= 0 && this.chatScroller.getItemRect(index).height > 0 ? sourceKey : anchor?.key;
-          if (key) focusControl.requestFocus('chat-message-' + key);
+          if (!key || !this.requestFocus('chat-message-' + key)) this.requestFocus('chat-timeline');
         }
       }
     }, 32);
@@ -1413,22 +1515,46 @@ struct NativeVoice {
       this.desktopUserButton(false)
       this.desktopUserButton(true)
     }
-    .width(PC_DOMAIN_RAIL_WIDTH)
+    .width(this.layout.domainRailWidth)
     .height('100%')
-    .padding({ top: 10, bottom: 12 })
+    .padding({ top: this.layout.compactHeight ? 4 : 10, bottom: this.layout.compactHeight ? 4 : 12 })
     .backgroundColor(getTheme(this.isDark).rail)
     .border({ width: { right: 1 }, color: getTheme(this.isDark).borderSubtle })
   }
 
   @Builder
-  private desktopDomainMenu() {
+  private domainMenu() {
     Menu() {
       ForEach(this.areas, (area: OopzArea) => {
         MenuItem({ content: area.name })
           .selected(area.areaId === this.selectedAreaId)
-          .onClick(() => { this.desktopPane = 'room'; this.selectArea(area.areaId, true); })
+          .onClick(() => {
+            this.domainMenuOpen = false;
+            this.desktopPane = 'room';
+            this.selectArea(area.areaId, true);
+          })
       }, (area: OopzArea) => area.areaId)
     }
+    .onKeyEvent((event: KeyEvent) => { this.handleWorkspaceKey(event); })
+  }
+
+  @Builder
+  private channelContextMenu(channel: ChannelCard) {
+    Menu() {
+      MenuItem({ content: '打开频道' }).onClick(() => {
+        this.channelMenuId = '';
+        this.desktopPane = 'room';
+        this.selectChannel(channel.channelId);
+        if (this.layout.splitChannels) this.restoreChannelFocus(channel.channelId);
+        else this.restoreFocus(DESKTOP_BACK_TO_CHANNELS_ID);
+      })
+      MenuItem({ content: '复制频道名称' }).onClick(() => {
+        this.channelMenuId = '';
+        this.restoreChannelFocus(channel.channelId);
+        this.copyText(channel.name);
+      })
+    }
+    .onKeyEvent((event: KeyEvent) => { this.handleWorkspaceKey(event); })
   }
 
   @Builder
@@ -1451,7 +1577,7 @@ struct NativeVoice {
           SymbolGlyph($r('sys.symbol.waveform')).fontSize(14).fontColor([getTheme(this.isDark).speaking])
         }
         if (this.hasUnreadChat(ch)) {
-          Circle().width(8).height(8).fill(getTheme(this.isDark).dangerFill)
+          Row().width(8).height(8).borderRadius(4).backgroundColor(getTheme(this.isDark).dangerFill)
         }
         if (ch.onlineCount > 0) {
           Text(String(ch.onlineCount)).fontSize(11).fontColor(getTheme(this.isDark).textSecondary)
@@ -1463,18 +1589,34 @@ struct NativeVoice {
     .width('100%')
     .height(35)
     .padding(0)
+    .id(CHANNEL_FOCUS_PREFIX + ch.channelId)
     .borderRadius(7)
     .backgroundColor(ch.isSelected ? getTheme(this.isDark).accentSoft : Color.Transparent)
     .accessibilityText(`${ch.name}${ch.inCall ? '，通话中' : ''}${ch.isSelected ? '，正在浏览' : ''}` +
       (this.hasUnreadChat(ch) ? '，有未读消息' : ''))
     .hoverEffect(HoverEffect.Highlight)
     .onClick(() => { this.desktopPane = 'room'; this.selectChannel(ch.channelId); })
+    .onMouse((event: MouseEvent) => {
+      if (event.button === MouseButton.Right && event.action === MouseAction.Release) {
+        this.channelMenuId = ch.channelId;
+        event.stopPropagation();
+      }
+    })
+    .onKeyEvent((event: KeyEvent) => {
+      if (isContextMenuKey(event)) {
+        this.channelMenuId = ch.channelId;
+        event.stopPropagation();
+      }
+    })
+    .bindContextMenu(this.channelMenuId === ch.channelId, this.channelContextMenu(ch), {
+      onDisappear: () => { if (this.channelMenuId === ch.channelId) this.channelMenuId = ''; }
+    })
   }
 
   private closeAreaAdmin(): void {
     this.setAreaAdminOpen(false);
     this.adminBack = undefined;
-    if (this.isPc && !this.isWide() && this.selectedChannelObj !== undefined) this.setMobilePane('room');
+    if (this.isPc && !this.layout.splitChannels && this.selectedChannelObj !== undefined) this.setMobilePane('room');
   }
 
   @Builder
@@ -1504,8 +1646,8 @@ struct NativeVoice {
   }
 
   @Builder
-  private desktopAreaTitle() {
-    if (this.showsDesktopDomainRail() || !this.isWide() || this.areas.length === 0) {
+  private areaTitle() {
+    if (this.layout.domainRailWidth > 0 || this.areas.length <= 1) {
       Text(this.selectedAreaObj?.name ?? '频道')
         .fontSize(16)
         .fontWeight(FontWeight.Bold)
@@ -1531,11 +1673,15 @@ struct NativeVoice {
       .width('100%')
       .height(34)
       .padding(0)
+      .id(AREA_SWITCHER_ID)
       .borderRadius(7)
       .backgroundColor(Color.Transparent)
       .accessibilityText(`${this.selectedAreaObj?.name ?? '频道'}，切换域`)
       .hoverEffect(HoverEffect.Highlight)
-      .bindMenu(this.desktopDomainMenu())
+      .onClick(() => { this.domainMenuOpen = !this.domainMenuOpen; })
+      .bindMenu(this.domainMenuOpen, this.domainMenu, {
+        onDisappear: () => { this.domainMenuOpen = false; }
+      })
     }
   }
 
@@ -1554,9 +1700,9 @@ struct NativeVoice {
 
   @Builder
   private desktopChannelPane() {
-    Column({ space: 8 }) {
+    Column({ space: this.layout.compactHeight ? 2 : 8 }) {
       Row({ space: 4 }) {
-        Column() { this.desktopAreaTitle() }
+        Column() { this.areaTitle() }
           .alignItems(HorizontalAlign.Start).layoutWeight(1)
         if (this.canManageArea) { this.adminEntry() }
       }.width('100%')
@@ -1568,7 +1714,7 @@ struct NativeVoice {
           .fontColor(getTheme(this.isDark).textMuted)
           .padding(5)
       } else {
-        Scroll() {
+        Scroll(this.channelScroller) {
           Column({ space: 2 }) {
             ForEach(this.desktopChannelItems(), (item: ChannelListItem) => {
               if (item.channel !== undefined) {
@@ -1588,43 +1734,49 @@ struct NativeVoice {
         .layoutWeight(1)
         .width('100%')
         .align(Alignment.TopStart)
+        .onAppear(() => { this.restoreChannelPosition(); })
+        .onScrollStop(() => { this.rememberChannelPosition(); })
       }
     }
     .height('100%')
     .width('100%')
-    .padding({ left: 8, right: 8, top: 8, bottom: 10 })
+    .padding({ left: 8, right: 8, top: this.layout.compactHeight ? 3 : 8, bottom: this.layout.compactHeight ? 4 : 10 })
     .alignItems(HorizontalAlign.Start)
     .backgroundColor(getTheme(this.isDark).canvasTint)
   }
 
   @Builder
-  private desktopCallSummary() {
+  private desktopCallSummary(iconOnly: boolean) {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 8 }) {
         SymbolGlyph($r('sys.symbol.waveform'))
           .fontSize(19)
           .fontColor([this.isInCall() ? getTheme(this.isDark).accent : getTheme(this.isDark).textMuted])
-        Column({ space: 2 }) {
-          Text(this.isInCall() ? (this.activeCallName || this.callTitle || '语音频道') : '未连接语音')
-            .fontSize(13)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(getTheme(this.isDark).text)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-          if (this.isInCall()) {
-            Text(this.callStateText())
-              .fontSize(11)
-              .fontColor(this.state === CallState.CONNECTED ? getTheme(this.isDark).speaking : getTheme(this.isDark).textMuted)
+        if (!iconOnly) {
+          Column({ space: 2 }) {
+            Text(this.isInCall() ? (this.activeCallName || this.callTitle || '语音频道') : '未连接语音')
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(getTheme(this.isDark).text)
               .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            if (this.isInCall() && !this.layout.compactHeight) {
+              Text(this.callStateText())
+                .fontSize(11)
+                .fontColor(this.state === CallState.CONNECTED ? getTheme(this.isDark).speaking : getTheme(this.isDark).textMuted)
+                .maxLines(1)
+            }
           }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
         }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start)
       }
       .width('100%')
+      .justifyContent(iconOnly ? FlexAlign.Center : FlexAlign.Start)
     }
-    .layoutWeight(1)
-    .height(42)
+    .layoutWeight(iconOnly ? 0 : 1)
+    .width(iconOnly ? 34 : undefined)
+    .height(this.layout.compactHeight && !iconOnly ? 36 : 42)
     .padding({ left: 3, right: 3 })
     .borderRadius(8)
     .backgroundColor(Color.Transparent)
@@ -1671,38 +1823,37 @@ struct NativeVoice {
           .width('100%')
           .padding({ left: 10, right: 10, top: 4 })
         }
-        if (this.isDesktopCallBarCompact()) {
+        if (this.layout.desktopCallBar === 'stacked' && this.isInCall()) {
           Row({ space: 5 }) {
-            if (!this.showsDesktopDomainRail()) {
+            if (this.layout.domainRailWidth === 0) {
               this.desktopUserButton(false)
               this.desktopUserButton(true)
             }
-            this.desktopCallSummary()
+            this.desktopCallSummary(false)
           }
           .width('100%')
           .padding({ left: 8, right: 8, top: 2 })
 
           Row() {
-            if (this.isInCall()) {
-              this.callActions(this.isDesktopCallBarCompact())
-            }
+            this.callActions(true)
           }
           .width('100%')
           .padding({ left: 8, right: 8, bottom: 6 })
           .justifyContent(FlexAlign.End)
         } else {
-          Row({ space: 8 }) {
-            if (!this.showsDesktopDomainRail()) {
+          Row({ space: this.layout.desktopCallBar === 'compact' ? 3 : 8 }) {
+            if (this.layout.domainRailWidth === 0) {
               this.desktopUserButton(false)
               this.desktopUserButton(true)
             }
-            this.desktopCallSummary()
+            this.desktopCallSummary(this.isInCall() && this.layout.desktopCallBar === 'compact')
             if (this.isInCall()) {
-              this.callActions(this.isDesktopCallBarCompact())
+              this.callActions(this.layout.desktopCallBar !== 'inline')
             }
           }
           .width('100%')
-          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+          .padding({ left: this.layout.compactHeight ? 5 : 10, right: this.layout.compactHeight ? 5 : 10,
+            top: this.layout.compactHeight ? 2 : 5, bottom: this.layout.compactHeight ? 2 : 5 })
         }
       }
       .width('100%')
@@ -1712,13 +1863,14 @@ struct NativeVoice {
       .clip(true)
     }
     .width('100%')
-    .padding({ left: 10, right: 10, top: 5, bottom: 10 })
+    .padding({ left: this.layout.compactHeight ? 4 : 10, right: this.layout.compactHeight ? 4 : 10,
+      top: this.layout.compactHeight ? 2 : 5, bottom: this.layout.compactHeight ? 4 : 10 })
   }
 
   @Builder
   private headerBar($$: MobileShellView) {
     Row({ space: 9 }) {
-      if ($$.pane === 'room') {
+      if ($$.pane === 'room' && !this.layout.splitChannels) {
         Button({ type: ButtonType.Normal }) {
           SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(17).fontColor([getTheme(this.isDark).text])
         }
@@ -1729,21 +1881,25 @@ struct NativeVoice {
         .accessibilityText('返回频道列表')
         .onClick(() => { this.backToParent(); })
       }
-      Text($$.pane === 'room' && !this.isWide()
-        ? (this.selectedChannelObj?.name ?? '频道')
-        : (this.selectedAreaObj?.name ?? '频道'))
-        .layoutWeight(1)
-        .fontSize(18)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(getTheme(this.isDark).text)
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-      if ($$.pane === 'channels' && this.canManageArea) { this.adminEntry() }
+      if (this.layout.splitChannels && this.layout.domainRailWidth === 0 && this.areas.length > 1) {
+        Column() { this.areaTitle() }.layoutWeight(1)
+      } else {
+        Text($$.pane === 'room' && !this.layout.splitChannels
+          ? (this.selectedChannelObj?.name ?? '频道')
+          : (this.selectedAreaObj?.name ?? '频道'))
+          .layoutWeight(1)
+          .fontSize(18)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(getTheme(this.isDark).text)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      if (this.canManageArea && ($$.pane === 'channels' || this.layout.splitChannels)) { this.adminEntry() }
     }
     .width('100%')
     .height(50)
     .padding({
-      left: $$.pane === 'channels'
+      left: $$.pane === 'channels' && (!this.layout.splitChannels || this.layout.domainRailWidth > 0)
         ? MOBILE_DOMAIN_RAIL_WIDTH + MOBILE_CHANNEL_PADDING + MOBILE_DOMAIN_TITLE_INDENT : 12,
       right: 10,
       top: 6,
@@ -1778,6 +1934,7 @@ struct NativeVoice {
           .border({ width: 1.5, color: area.areaId === this.selectedAreaId ? getTheme(this.isDark).accent :
             Color.Transparent, radius: AppSpacing.radiusSm + 3 })
           .accessibilityText(area.areaId === this.selectedAreaId ? `${area.name}，当前域` : area.name)
+          .hoverEffect(HoverEffect.Highlight)
           .onClick(() => { this.selectArea(area.areaId); })
         }, (area: OopzArea) => area.areaId)
       }
@@ -1838,7 +1995,7 @@ struct NativeVoice {
               .fontSize(11)
               .fontColor(getTheme(this.isDark).textMuted)
           } else if (this.hasUnreadChat(channel)) {
-            Circle().width(8).height(8).fill(getTheme(this.isDark).dangerFill)
+            Row().width(8).height(8).borderRadius(4).backgroundColor(getTheme(this.isDark).dangerFill)
           }
         }
         .width('100%')
@@ -1846,9 +2003,11 @@ struct NativeVoice {
       .layoutWeight(1)
       .height(40)
       .padding({ left: 8, right: 6 })
+      .id(CHANNEL_FOCUS_PREFIX + channel.channelId)
       .borderRadius(AppSpacing.radiusSm)
       .backgroundColor(Color.Transparent)
       .accessibilityText(channel.name + (this.hasUnreadChat(channel) ? '，有未读消息' : ''))
+      .hoverEffect(HoverEffect.Highlight)
       .onClick(() => { this.selectChannel(channel.channelId); })
       if (!channel.isText && channel.members.length > 0) {
         Button({ type: ButtonType.Normal }) {
@@ -1936,7 +2095,7 @@ struct NativeVoice {
     }
     .scrollBar(BarState.Off)
     .width('100%')
-    .height('100%')
+    .layoutWeight(1)
     .align(Alignment.TopStart)
     .onAppear(() => { this.restoreChannelPosition(); })
     .onScrollStop(() => { this.rememberChannelPosition(); })
@@ -1962,25 +2121,29 @@ struct NativeVoice {
   @Builder
   private chatChannelHeader() {
     Row({ space: 10 }) {
-      Column() {
-        Text('#').fontSize(16).fontWeight(FontWeight.Bold).fontColor(getTheme(this.isDark).accent)
+      if (!this.layout.compactChat) {
+        Column() {
+          Text('#').fontSize(16).fontWeight(FontWeight.Bold).fontColor(getTheme(this.isDark).accent)
+        }
+        .width(34)
+        .height(34)
+        .borderRadius(10)
+        .backgroundColor(getTheme(this.isDark).accentSoft)
+        .justifyContent(FlexAlign.Center)
       }
-      .width(34)
-      .height(34)
-      .borderRadius(10)
-      .backgroundColor(getTheme(this.isDark).accentSoft)
-      .justifyContent(FlexAlign.Center)
 
       Column({ space: 2 }) {
         Text(this.selectedChannelObj?.name ?? '')
-          .fontSize(17)
+          .fontSize(this.layout.compactChat ? 14 : 17)
           .fontWeight(FontWeight.Bold)
           .fontColor(getTheme(this.isDark).text)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text(`${this.selectedAreaObj?.name ?? ''} · 文字聊天区`)
-          .fontSize(11)
-          .fontColor(getTheme(this.isDark).textMuted)
+        if (!this.layout.compactChat) {
+          Text(`${this.selectedAreaObj?.name ?? ''} · 文字聊天区`)
+            .fontSize(11)
+            .fontColor(getTheme(this.isDark).textMuted)
+        }
       }
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start)
@@ -1996,7 +2159,7 @@ struct NativeVoice {
         .onClick(() => { this.loadOlderMessages(); })
     }
     .width('100%')
-    .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+    .padding({ left: 14, right: 14, top: this.layout.compactChat ? 2 : 10, bottom: this.layout.compactChat ? 2 : 10 })
     .borderRadius(16)
     .backgroundColor(getTheme(this.isDark).surface)
     .border({ width: 1, color: getTheme(this.isDark).borderSubtle })
@@ -2009,17 +2172,22 @@ struct NativeVoice {
         reference: chatReferenceView(this.chatReply, this.store.isChatMessageRecalled(this.selectedChannelId,
           this.chatReply.messageId), (uid: string): OopzPersonInfo | undefined => this.chatPerson(uid)),
         isDark: this.isDark, inComposer: true, canRemove: !this.sendingChat,
-        onRemove: () => { this.chatReply = undefined; this.notice = ''; }
+        onRemove: () => { this.cancelChatReply(); }
       })
     }
+  }
+
+  private cancelChatReply(): void {
+    this.chatReply = undefined;
+    this.notice = '';
   }
 
   @Builder
   private chatImageDraft() {
     if (this.chatImage !== undefined) {
-      Row({ space: 8 }) {
+      Row({ space: this.layout.compactChat ? 4 : 8 }) {
         Image(this.chatImage.previewUri)
-          .width(this.compactChatComposer() ? 30 : 46).height(this.compactChatComposer() ? 30 : 46)
+          .width(this.layout.compactChat ? 30 : 46).height(this.layout.compactChat ? 30 : 46)
           .borderRadius(6).objectFit(ImageFit.Contain).draggable(false).accessibilityText('待发送图片预览')
         Text(this.chatImage.name).layoutWeight(1).fontSize(13).maxLines(1)
           .fontColor(getTheme(this.isDark).text).textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -2034,8 +2202,8 @@ struct NativeVoice {
 
   @Builder
   private textChatPane() {
-    Column({ space: this.compactChatComposer() ? 4 : 10 }) {
-      if (!this.compactChatComposer()) {
+    Column({ space: this.layout.compactChat ? 4 : 10 }) {
+      if (!this.layout.compactChat || (this.isPc && !this.layout.hideChatNavigation)) {
         this.chatChannelHeader()
       }
       ChatTimeline({
@@ -2069,11 +2237,11 @@ struct NativeVoice {
 
       if (this.notice.length > 0) {
         Text(this.notice).fontSize(12).fontColor(getTheme(this.isDark).warn)
-          .maxLines(this.compactChatComposer() ? 1 : 3)
+          .maxLines(this.layout.compactChat ? 1 : 3)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
 
-      if (this.compactChatComposer() && this.chatReply !== undefined && this.chatImage !== undefined) {
+      if (this.layout.compactChat && this.chatReply !== undefined && this.chatImage !== undefined) {
         Row({ space: 6 }) {
           Column() { this.chatReplyDraft() }.layoutWeight(1)
           Column() { this.chatImageDraft() }.layoutWeight(1)
@@ -2083,7 +2251,7 @@ struct NativeVoice {
         this.chatImageDraft()
       }
 
-      Row({ space: 8 }) {
+      Row({ space: this.layout.compactChat ? 4 : 8 }) {
         Button({ type: ButtonType.Normal }) {
           if (this.pickingChatImage) {
             LoadingProgress().width(20).height(20).color(getTheme(this.isDark).accent)
@@ -2091,7 +2259,7 @@ struct NativeVoice {
             SymbolGlyph($r('sys.symbol.picture')).fontSize(21).fontColor([getTheme(this.isDark).text])
           }
         }
-        .width(46).height(42).padding(0).borderRadius(12)
+        .width(this.layout.compactChat ? 36 : 46).height(42).padding(0).borderRadius(12)
         .backgroundColor(getTheme(this.isDark).surfaceAlt)
         .accessibilityText(this.pickingChatImage ? '正在选择图片' : '选择图片')
         .enabled(!this.sendingChat && !this.pickingChatImage)
@@ -2101,7 +2269,7 @@ struct NativeVoice {
           placeholder: `发消息到 #${this.selectedChannelObj?.name ?? '频道'}`,
           text: this.chatInput
         })
-          .id('chat-composer-input')
+          .id(CHAT_COMPOSER_ID)
           .layoutWeight(1)
           .height(42)
           .borderRadius(14)
@@ -2111,6 +2279,14 @@ struct NativeVoice {
           .placeholderColor(getTheme(this.isDark).textMuted)
           .backgroundColor(getTheme(this.isDark).surfaceAlt)
           .enterKeyType(EnterKeyType.Send)
+          .onFocus(() => { this.chatComposerFocused = true; })
+          .onBlur(() => { this.chatComposerFocused = false; })
+          .onDisAppear(() => { this.chatComposerFocused = false; })
+          .onKeyPreIme((event: KeyEvent): boolean => {
+            // Release the shortcut even when the input method consumes the key-up event.
+            if (event.type === KeyType.Up) this.shortcutKeys.release(event.keyCode);
+            return false;
+          })
           .onChange((val: string) => { this.chatInput = val; })
           .onSubmit(() => { this.sendChatMessage(); })
 
@@ -2119,7 +2295,7 @@ struct NativeVoice {
           isOpen: $emojiPickerOpen,
           fontReady: this.oopzEmojiFontReady,
           fontLoading: this.oopzEmojiFontLoading,
-          compactPalette: this.compactChatComposer(),
+          compactPalette: this.layout.compactChat,
           onPick: (emoji: string) => { this.chatInput += emoji; },
           onOpenChange: (open: boolean) => {
             this.store.setGripInteractionActive('voice-emoji', open);
@@ -2135,7 +2311,7 @@ struct NativeVoice {
               .fontColor([getTheme(this.isDark).accentText])
           }
         }
-        .width(60).height(42).padding(0).borderRadius(14)
+        .width(this.layout.compactChat ? 44 : 60).height(42).padding(0).borderRadius(14)
         .backgroundColor(getTheme(this.isDark).accent)
         .accessibilityText(this.sendingChat ? '正在发送' : '发送消息')
         .enabled(!this.sendingChat && !this.pickingChatImage &&
@@ -2143,7 +2319,7 @@ struct NativeVoice {
         .onClick(() => { this.sendChatMessage(); })
       }
       .width('100%')
-      .padding(8)
+      .padding(this.layout.compactChat ? 4 : 8)
       .borderRadius(18)
       .backgroundColor(getTheme(this.isDark).surface)
       .border({ width: 1, color: getTheme(this.isDark).borderSubtle })
@@ -2151,17 +2327,17 @@ struct NativeVoice {
     .width('100%')
     .height('100%')
     .padding({
-      left: 16,
-      right: 16,
-      top: this.compactChatComposer() ? 2 : 14,
-      bottom: this.compactChatComposer() ? 2 : 8
+      left: this.layout.compactChat ? 8 : 16,
+      right: this.layout.compactChat ? 8 : 16,
+      top: this.layout.compactChat ? 2 : 14,
+      bottom: this.layout.compactChat ? 2 : 8
     })
   }
 
   @Builder
   private desktopRoomHeader() {
     Stack({ alignContent: Alignment.Start }) {
-      if ((this.selectedAreaObj?.banner ?? '').length > 0) {
+      if (!this.layout.compactHeight && (this.selectedAreaObj?.banner ?? '').length > 0) {
         Image(this.selectedAreaObj?.banner ?? '')
           .width('100%')
           .height('100%')
@@ -2174,27 +2350,19 @@ struct NativeVoice {
             direction: GradientDirection.Right,
             colors: [
               [getTheme(this.isDark).bg, 0],
-              [getTheme(this.isDark).bg, 0.24],
-              [Color.Transparent, 0.92]
+              [getTheme(this.isDark).bg, 0.6],
+              [Color.Transparent, 1]
             ]
-          })
-          .hitTestBehavior(HitTestMode.None)
-        Row()
-          .width('100%')
-          .height('100%')
-          .linearGradient({
-            direction: GradientDirection.Bottom,
-            colors: [[Color.Transparent, 0.25], [getTheme(this.isDark).bg, 1]]
           })
           .hitTestBehavior(HitTestMode.None)
       }
 
       Column({ space: 5 }) {
         Text(this.selectedChannelObj?.name ?? '')
-          .fontSize(26)
+          .fontSize(this.layout.compactHeight ? 18 : 26)
           .fontWeight(FontWeight.Bold)
           .fontColor(getTheme(this.isDark).text)
-          .maxLines(2)
+          .maxLines(this.layout.compactHeight ? 1 : 2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
         Row({ space: 7 }) {
           if (this.isViewingActiveRoom()) {
@@ -2208,12 +2376,12 @@ struct NativeVoice {
             .fontColor(getTheme(this.isDark).textSecondary)
         }
       }
-      .width('100%')
+      .width(!this.layout.compactHeight && (this.selectedAreaObj?.banner ?? '').length > 0 ? '60%' : '100%')
       .padding({ left: 10, right: 10 })
       .alignItems(HorizontalAlign.Start)
     }
     .width('100%')
-    .height(116)
+    .height(this.layout.compactHeight ? 58 : 116)
     .clip(true)
     .backgroundColor(getTheme(this.isDark).bg)
     .border({ width: { bottom: 1 }, color: getTheme(this.isDark).borderSubtle })
@@ -2222,56 +2390,34 @@ struct NativeVoice {
   @Builder
   private voiceRoomPane() {
     Scroll() {
-      Column({ space: 14 }) {
+      Column({ space: this.layout.compactHeight ? 8 : 14 }) {
         if (this.isPc) {
           this.desktopRoomHeader()
         } else {
-          // Hero Cover Card with Area Banner + Directional Gradient Scrim
           Stack({ alignContent: Alignment.BottomStart }) {
-            if ((this.selectedAreaObj?.banner ?? '').length > 0) {
-              Image(this.selectedAreaObj?.banner ?? '')
-                .width('100%')
-                .height(152)
-                .borderRadius(20)
-                .objectFit(ImageFit.Cover)
-            } else if ((this.selectedAreaObj?.avatar ?? '').length > 0) {
-              Image(this.selectedAreaObj?.avatar ?? '')
-                .width('100%')
-                .height(152)
-                .borderRadius(20)
-                .objectFit(ImageFit.Cover)
-            } else {
+            if ((this.selectedAreaObj?.banner || this.selectedAreaObj?.avatar || '').length > 0) {
+              Image(this.selectedAreaObj?.banner || this.selectedAreaObj?.avatar || '')
+                .width('100%').height('100%').objectFit(ImageFit.Cover)
               Column()
-                .width('100%')
-                .height(152)
-                .borderRadius(20)
+                .width('100%').height('100%')
                 .linearGradient({
-                  angle: 135,
-                  colors: [[getTheme(this.isDark).tint, 0.0], [getTheme(this.isDark).surfaceSolid, 1.0]]
+                  direction: GradientDirection.Top,
+                  colors: [
+                    [RoomCoverColors.scrimBottom, 0],
+                    [RoomCoverColors.scrimMiddle, 0.72],
+                    [RoomCoverColors.scrimTop, 1]
+                  ]
                 })
             }
-
-            Column()
-              .width('100%')
-              .height(152)
-              .borderRadius(20)
-              .linearGradient({
-                direction: GradientDirection.Top,
-                colors: [
-                  [getTheme(this.isDark).scrimStart, 0.0],
-                  [getTheme(this.isDark).scrimMid, 0.55],
-                  [getTheme(this.isDark).scrimEnd, 1.0]
-                ]
-              })
-
             Column({ space: 4 }) {
               Text(`${this.selectedAreaObj?.name ?? ''} · ${this.selectedChannelObj?.group ?? '语音频道'}`)
                 .fontSize(12)
-                .fontColor('#DAE4F2')
+                .fontColor(RoomCoverColors.detail)
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
               Text(this.selectedChannelObj?.name ?? '')
                 .fontSize(24)
                 .fontWeight(FontWeight.Bold)
-                .fontColor('#FFFFFF')
+                .fontColor(RoomCoverColors.title)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
               Row({ space: 6 }) {
@@ -2280,29 +2426,29 @@ struct NativeVoice {
                     .width(8)
                     .height(8)
                     .borderRadius(4)
-                    .backgroundColor(getTheme(this.isDark).speaking)
+                    .backgroundColor(RoomCoverColors.speaking)
                   Text(this.state === CallState.CONNECTED ? '语音已连接' :
                     (this.state === CallState.JOINING ? '正在加入…' :
                       (this.state === CallState.RECONNECTING ? '重新连接中…' : '正在退出…')))
                     .fontSize(13)
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(getTheme(this.isDark).speaking)
+                    .fontColor(RoomCoverColors.speaking)
                 } else {
                   Text(`${this.roomMembers.length} / ${this.selectedChannelObj?.maxMember ?? 50} 人 · ${this.selectedChannelObj?.voiceQuality ?? '64k'}`)
                     .fontSize(12)
-                    .fontColor('#DAE4F2')
+                    .fontColor(RoomCoverColors.detail)
                 }
               }
             }
             .width('100%')
-            .padding(18)
+            .padding(this.layout.compactHeight ? 12 : 16)
             .alignItems(HorizontalAlign.Start)
           }
           .width('100%')
-          .height(152)
-          .border({ width: 1, color: getTheme(this.isDark).specularBorder })
-          .borderRadius(20)
-          .shadow({ radius: 22, color: getTheme(this.isDark).shadowColor, offsetY: 8 })
+          .height(this.layout.compactHeight ? 110 : 152)
+          .backgroundColor(RoomCoverColors.surface)
+          .borderRadius(AppSpacing.radius)
+          .clip(true)
         }
 
         if (this.isViewingActiveRoom()) {
@@ -2359,7 +2505,7 @@ struct NativeVoice {
               .borderRadius(14)
               .backgroundColor(getTheme(this.isDark).surface)
               .fontColor(getTheme(this.isDark).text)
-              .border({ width: 1, color: getTheme(this.isDark).specularBorder })
+              .border({ width: 1, color: getTheme(this.isDark).border })
               .enabled(this.callAreaId.length > 0)
               .onClick(() => { this.jumpToActiveRoom(); })
           }
@@ -2442,19 +2588,22 @@ struct NativeVoice {
   private desktopShell() {
     Column() {
       DesktopVoiceHeader({
-        showBack: !this.isWide() && this.desktopPane === 'room' && this.mobilePane === 'room',
-        onBack: () => { this.backToParent(); }
+        showBack: !this.layout.splitChannels && this.desktopPane === 'room' && this.mobilePane === 'room',
+        compactWidth: this.layout.widthClass === 'compact',
+        onBack: () => {
+          if (!this.dismissTopLayer(false)) this.focusChannelList();
+        }
       })
 
       Row() {
-        if (this.showsDesktopDomainRail()) {
+        if (this.layout.domainRailWidth > 0) {
           this.desktopDomainRail()
         }
-        if (this.isWide()) {
+        if (this.layout.splitChannels) {
           Column() {
             this.desktopChannelPane()
           }
-          .width(PC_CHANNEL_PANE_WIDTH)
+          .width(this.layout.channelPaneWidth)
           .height('100%')
           .border({ width: { right: 1 }, color: getTheme(this.isDark).borderSubtle })
         }
@@ -2469,7 +2618,7 @@ struct NativeVoice {
                 settingsFirst: this.desktopPane === 'settings',
                 onClose: () => { this.desktopPane = 'room'; }
               })
-            } else if (!this.isWide() && this.mobilePane !== 'room') {
+            } else if (!this.layout.splitChannels && this.mobilePane !== 'room') {
               this.desktopChannelPane()
             } else {
               this.roomDetailPane()
@@ -2496,7 +2645,7 @@ struct NativeVoice {
   private mobileShell($$: MobileShellView) {
     Column() {
       if ($$.pane !== 'account' && (this.showsMobileBottomBar($$.pane) ||
-        !this.compactChatComposer() || this.safeArea.contentHeight >= MIN_CHAT_NAVIGATION_HEIGHT)) {
+        !this.layout.hideChatNavigation)) {
         this.headerBar({ pane: $$.pane })
       }
 
@@ -2506,14 +2655,16 @@ struct NativeVoice {
             embedded: true,
             onClose: () => { this.backToParent(); }
           })
-        } else if (this.isWide()) {
+        } else if (this.layout.splitChannels) {
           Row() {
-            this.mobileDomainRail()
+            if (this.layout.domainRailWidth > 0) this.mobileDomainRail()
             Column() {
               this.mobileChannelBrowser()
             }
-            .width(226)
+            .width(this.layout.channelPaneWidth)
             .height('100%')
+            .backgroundColor(getTheme(this.isDark).canvasTint)
+            .border({ width: { right: 1 }, color: getTheme(this.isDark).borderSubtle })
             Column() {
               if ($$.pane === 'room') {
                 this.roomDetailPane()
@@ -2594,7 +2745,7 @@ struct NativeVoice {
             LoginForm({ onSignedIn: () => { this.openSignedIn(); } })
           } else if (this.isPc) {
             this.desktopShell()
-          } else if (!this.isWide()) {
+          } else if (!this.layout.splitChannels) {
             this.mobileNavigation()
           } else if (this.areaAdminOpen) {
             this.adminPanel()
@@ -2610,7 +2761,8 @@ struct NativeVoice {
       if (this.previewImage !== undefined) {
         ChatImagePreview({
           imageUrl: this.previewImage.url, imageName: this.previewImage.displayName || '图片',
-          isDesktop: this.isPc, onClose: () => { this.closeChatAction(); }
+          isDesktop: this.isPc, compactWidth: this.layout.widthClass === 'compact',
+          compactHeight: this.layout.compactHeight, onClose: () => { this.closeChatAction(); }
         })
       } else if (this.actionItem !== undefined) {
         ChatMessageActions({
@@ -2629,11 +2781,8 @@ struct NativeVoice {
     }
     .width('100%')
     .height('100%')
-    .onKeyEvent((event: KeyEvent): boolean => {
-      if (event.type !== KeyType.Down || event.keyCode !== KeyCode.KEYCODE_ESCAPE || !this.hasChatAction()) return false;
-      if (!this.recallBusy) this.closeChatAction();
-      return true;
-    })
+    .focusable(true)
+    .onKeyEvent((event: KeyEvent) => { this.handleWorkspaceKey(event); })
   }
 
   build() {

@@ -1,11 +1,14 @@
 import { audio } from '@kit.AudioKit';
 import { AVInputCastPicker, AVCastPickerState } from '@kit.AVSessionKit';
+import { LengthMetrics } from '@kit.ArkUI';
 import { supportsApi } from '../common/PlatformCompat';
 import { AppSpacing, getTheme, nativePopupMaterial } from '../common/Theme';
 import { AppStore } from '../store/AppStore';
 import { voiceDeviceName, VoiceRouteStatus } from '../voice/VoiceAudioRoute';
 import { CallState, VoiceSessionController } from '../voice/VoiceSessionController';
 import { VoiceOutputPicker } from './VoiceDevices';
+
+export const MIC_GAIN_BUTTON_ID = 'voice-mic-gain';
 
 @Component
 export struct VoiceCallControls {
@@ -95,7 +98,8 @@ export struct VoiceCallControls {
   }
 
   build() {
-    Row({ space: 6 }) {
+    Flex({ wrap: FlexWrap.Wrap, justifyContent: this.isPc ? FlexAlign.End : FlexAlign.Center,
+      space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(4) } }) {
       Row() {
         Button({ type: ButtonType.Normal }) {
           SymbolGlyph(this.muted ? $r('sys.symbol.mic_slash') : $r('sys.symbol.mic'))
@@ -152,12 +156,14 @@ export struct VoiceCallControls {
         SymbolGlyph($r('sys.symbol.waveform')).fontSize(17)
           .fontColor([this.showMicGain ? getTheme(this.isDark).accent : getTheme(this.isDark).text])
       }
+      .id(MIC_GAIN_BUTTON_ID)
       .width(40)
       .height(42)
       .padding(0)
       .borderRadius(AppSpacing.radius)
       .backgroundColor(this.showMicGain ? getTheme(this.isDark).accentSoft : getTheme(this.isDark).surfaceAlt)
       .accessibilityText('调节麦克风发送音量')
+      .hoverEffect(HoverEffect.Highlight)
       .onClick(() => { this.showMicGain = !this.showMicGain; })
 
       Button({ type: ButtonType.Capsule }) {
@@ -177,5 +183,7 @@ export struct VoiceCallControls {
       .hoverEffect(HoverEffect.Highlight)
       .onClick(() => { this.voice.leave(); })
     }
+    .width('100%')
+    .constraintSize({ maxWidth: this.compact ? (this.isPc ? 256 : 232) : 286 })
   }
 }

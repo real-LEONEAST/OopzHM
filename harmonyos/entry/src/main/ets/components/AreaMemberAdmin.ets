@@ -354,7 +354,7 @@ export struct AreaMemberAdmin {
         Text(this.resultText).fontSize(13).fontColor(getTheme(this.isDark).accent)
       }
       if (this.errorText) {
-        Text(this.errorText).fontSize(13).fontColor(getTheme(this.isDark).warn)
+        Text(this.errorText).fontSize(13).fontColor(getTheme(this.isDark).dangerForeground)
       }
       if (this.loading || this.writing) {
         LoadingProgress().width(24).height(24).color(getTheme(this.isDark).accent)

@@ -12,7 +12,6 @@ export interface ThemePalette {
   tint: string;
   border: string;
   borderSubtle: string;
-  specularBorder: string;
   accent: string;
   accentSoft: string;
   accentText: string;
@@ -23,11 +22,9 @@ export interface ThemePalette {
   textMuted: string;
   dangerFill: string;
   dangerText: string;
+  dangerForeground: string;
   warn: string;
   warnSoft: string;
-  scrimStart: string;
-  scrimMid: string;
-  scrimEnd: string;
   shadowColor: string;
   isDark: boolean;
 }
@@ -40,9 +37,8 @@ export const DARK_THEME: ThemePalette = {
   surfaceSolid: '#212528',
   surfaceAlt: '#2C3134',
   tint: '#293A37',
-  border: '#41474B',
-  borderSubtle: '#33383B',
-  specularBorder: '#47CBEEE3',
+  border: '#545D61',
+  borderSubtle: '#3D4548',
   accent: '#A5E4D0',
   accentSoft: '#2B403C',
   accentText: '#142B25',
@@ -53,11 +49,9 @@ export const DARK_THEME: ThemePalette = {
   textMuted: '#A5AEAA',
   dangerFill: '#AA3547',
   dangerText: '#FFF6F6',
+  dangerForeground: '#FFB8B4',
   warn: '#F0C17C',
   warnSoft: '#3F3428',
-  scrimStart: '#EB181B1E',
-  scrimMid: '#85181B1E',
-  scrimEnd: '#1A181B1E',
   shadowColor: '#42000000',
   isDark: true
 };
@@ -67,12 +61,11 @@ export const LIGHT_THEME: ThemePalette = {
   rail: '#E8EAEB',
   canvasTint: '#F0F1F1',
   surface: '#F3F2EF',
-  surfaceSolid: '#FCFBF8',
+  surfaceSolid: '#FFFFFF',
   surfaceAlt: '#E9E9E6',
   tint: '#E4EEE9',
-  border: '#D5D8D5',
-  borderSubtle: '#E0E1DE',
-  specularBorder: '#F0FFFFFF',
+  border: '#BFC5C1',
+  borderSubtle: '#D3D7D3',
   accent: '#136451',
   accentSoft: '#D8EAE4',
   accentText: '#FFFFFF',
@@ -83,14 +76,33 @@ export const LIGHT_THEME: ThemePalette = {
   textMuted: '#596360',
   dangerFill: '#AC3748',
   dangerText: '#FFFFFF',
+  dangerForeground: '#942838',
   warn: '#8A591F',
   warnSoft: '#F5EADB',
-  scrimStart: '#CC0F172A',
-  scrimMid: '#660F172A',
-  scrimEnd: '#140F172A',
   shadowColor: '#1A0F172A',
   isDark: false
 };
+
+export class RoomCoverColors {
+  static readonly surface: string = '#22312E';
+  static readonly title: string = '#FFFFFF';
+  static readonly detail: string = '#E0E9E5';
+  static readonly speaking: string = '#A5ECCC';
+  static readonly scrimBottom: string = '#F0212D2A';
+  static readonly scrimMiddle: string = '#DF212D2A';
+  static readonly scrimTop: string = '#39212D2A';
+}
+
+export class MediaViewerColors {
+  static readonly surface: string = '#161B1B';
+  static readonly scrim: string = '#A6121616';
+  static readonly control: string = '#313B39';
+  static readonly border: string = '#5A6462';
+  static readonly text: string = '#F4F7F6';
+  static readonly progress: string = '#A5E4D0';
+}
+
+export const DIALOG_SCRIM = '#64000000';
 
 export function getTheme(isDark: boolean): ThemePalette {
   return isDark ? DARK_THEME : LIGHT_THEME;

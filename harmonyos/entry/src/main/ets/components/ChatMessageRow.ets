@@ -1,6 +1,7 @@
 import { KeyCode } from '@kit.InputKit';
-import { AppSpacing, getTheme } from '../common/Theme';
+import { AppSpacing, DIALOG_SCRIM, getTheme } from '../common/Theme';
 import { WindowSafeAreaState } from '../common/WindowSafeArea';
+import { isContextMenuKey } from '../common/WorkspaceShortcuts';
 import { OOPZ_EMOJI_FONT_FAMILY } from '../oopz/OopzEmojiFont';
 import { OopzChatAttachment } from '../oopz/OopzSession';
 import { WindowBackground } from './WindowBackground';
@@ -28,8 +29,11 @@ export struct ChatReferenceStrip {
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       if (this.inComposer) {
-        Button('×').width(34).height(34).fontSize(18).backgroundColor(Color.Transparent)
-          .fontColor(getTheme(this.isDark).textSecondary).accessibilityText('取消引用')
+        Button({ type: ButtonType.Normal }) {
+          SymbolGlyph($r('sys.symbol.xmark')).fontSize(14).fontColor([getTheme(this.isDark).textSecondary])
+        }
+          .width(34).height(34).padding(0).backgroundColor(Color.Transparent)
+          .accessibilityText('取消引用').hoverEffect(HoverEffect.Highlight)
           .enabled(this.canRemove).onClick(() => { this.onRemove(); })
       }
     }.width('100%').constraintSize(this.inComposer ? {} : { maxWidth: 260 })
@@ -46,6 +50,7 @@ export struct ChatMessageRow {
   @Prop isDesktop: boolean = false;
   onMessageMenu: (item: ChatMessageItem, windowX: number, windowY: number) => void = () => {};
   onPreview: (item: ChatMessageItem, att: OopzChatAttachment) => void = () => {};
+  @State private hovered: boolean = false;
   private readonly textController: TextController = new TextController();
   private selectionMenuTimer: number = -1;
 
@@ -74,6 +79,14 @@ export struct ChatMessageRow {
     }
   }
 
+  private handleContextKey(event: KeyEvent): void {
+    if (!this.hasActions() || !isContextMenuKey(event)) return;
+    const ui = this.getUIContext();
+    const rect = ui.getComponentUtils().getRectangleById('chat-message-' + this.item.key);
+    this.onMessageMenu(this.item, ui.px2vp(rect.windowOffset.x), ui.px2vp(rect.windowOffset.y + rect.size.height));
+    event.stopPropagation();
+  }
+
   @Builder
   private textBubble() {
     Text(undefined, { controller: this.textController }) {
@@ -98,7 +111,7 @@ export struct ChatMessageRow {
       .padding({ left: 12, right: 12, top: 8, bottom: 8 })
       .borderRadius(AppSpacing.radiusSm)
       .backgroundColor(this.item.content.isSelf ? getTheme(this.isDark).tint : getTheme(this.isDark).surface)
-      .border({ width: 1, color: getTheme(this.isDark).borderSubtle })
+      .border({ width: 1, color: this.hovered ? getTheme(this.isDark).border : getTheme(this.isDark).borderSubtle })
   }
 
   @Builder
@@ -124,6 +137,7 @@ export struct ChatMessageRow {
       Stack() { this.thumbnail(att) }
         .focusable(true).borderRadius(12)
         .accessibilityText('查看大图：' + (att.displayName || '图片附件'))
+        .hoverEffect(HoverEffect.Highlight)
         .onMouse((event: MouseEvent) => { this.handleMouse(event); })
         .onClick(() => { this.onPreview(this.item, att); })
     } else {
@@ -199,7 +213,9 @@ export struct ChatMessageRow {
     .alignItems(VerticalAlign.Top)
     .padding({ top: 4, bottom: 4 })
     .id('chat-message-' + this.item.key).focusable(true)
+    .onHover((hovered: boolean) => { this.hovered = hovered; })
     .onMouse((event: MouseEvent) => { this.handleMouse(event); })
+    .onKeyEvent((event: KeyEvent) => { this.handleContextKey(event); })
   }
 }
 
@@ -279,31 +295,25 @@ export struct ChatMessageActions {
     return Math.min(MENU_WIDTH, Math.max(1, this.menuRightBoundary() - MENU_EDGE * 2));
   }
 
-  private onOverlayKey(event: KeyEvent): boolean {
-    if (event.type !== KeyType.Down) return false;
-    if (event.keyCode === KeyCode.KEYCODE_ESCAPE) {
-      if (!this.busy) this.onDismiss();
-    } else if (event.keyCode === KeyCode.KEYCODE_TAB) {
-      if (!this.busy) {
-        const items = this.menuItems();
-        const index = items.indexOf(this.focusedItem);
-        const direction = event.getModifierKeyState?.(['Shift']) ? -1 : 1;
-        const next = index < 0 ? 0 : (index + direction + items.length) % items.length;
-        this.getUIContext().getFocusController().requestFocus(items[next]);
-      }
-    } else {
-      return false;
+  private onOverlayKey(event: KeyEvent): void {
+    if (event.type !== KeyType.Down || event.keyCode !== KeyCode.KEYCODE_TAB) return;
+    if (!this.busy) {
+      const items = this.menuItems();
+      const index = items.indexOf(this.focusedItem);
+      const direction = event.getModifierKeyState?.(['Shift']) ? -1 : 1;
+      const next = index < 0 ? 0 : (index + direction + items.length) % items.length;
+      this.getUIContext().getFocusController().requestFocus(items[next]);
     }
     event.stopPropagation();
-    return true;
   }
 
   @Builder
   private menuButton(label: string, key: string, action: () => void) {
     Button(label, { type: ButtonType.Normal }).id(key)
       .width('100%').height(MENU_ROW_HEIGHT).borderRadius(8).backgroundColor(Color.Transparent)
-      .fontColor(key === MENU_RECALL ? (this.isDark ? '#FFB4AF' : getTheme(this.isDark).dangerFill) :
+      .fontColor(key === MENU_RECALL ? getTheme(this.isDark).dangerForeground :
         getTheme(this.isDark).text)
+      .hoverEffect(HoverEffect.Highlight)
       .onFocus(() => { this.focusedItem = key; }).onClick(action)
   }
 
@@ -345,7 +355,7 @@ export struct ChatMessageActions {
 
   build() {
     Stack({ alignContent: this.confirming ? Alignment.Center : (this.isDesktop ? Alignment.TopStart : Alignment.Bottom) }) {
-      WindowBackground({ color: '#64000000' })
+      WindowBackground({ color: DIALOG_SCRIM })
       Column().width('100%').height('100%')
         .onClick(() => { if (!this.confirming && !this.busy) this.onDismiss(); })
       if (this.confirming) {
@@ -371,6 +381,6 @@ export struct ChatMessageActions {
         this.originX = Number(area.globalPosition.x ?? 0);
         this.originY = Number(area.globalPosition.y ?? 0);
       })
-      .onKeyEvent((event: KeyEvent): boolean => this.onOverlayKey(event))
+      .onKeyEvent((event: KeyEvent) => { this.onOverlayKey(event); })
   }
 }

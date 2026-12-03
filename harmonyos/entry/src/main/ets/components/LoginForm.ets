@@ -59,7 +59,7 @@ export struct LoginForm {
         .backgroundColor(getTheme(this.isDark).surfaceAlt)
         .height(46)
         .borderRadius(12)
-        .border({ width: 1, color: getTheme(this.isDark).borderSubtle })
+        .border({ width: 1, color: getTheme(this.isDark).border })
         .onChange(changed)
     }
     .width('100%')
@@ -99,7 +99,7 @@ export struct LoginForm {
             .onClick(() => { this.doLogin(); })
 
           if (this.notice.length > 0) {
-            Text(this.notice).fontSize(13).fontColor(getTheme(this.isDark).warn)
+            Text(this.notice).fontSize(13).fontColor(getTheme(this.isDark).dangerForeground)
           }
 
           Text('会话凭据采用系统 Asset Store 加密保存于本机。')
@@ -109,7 +109,7 @@ export struct LoginForm {
         .width('100%')
         .constraintSize({ maxWidth: 410 })
         .padding(AppSpacing.page)
-        .backgroundColor(getTheme(this.isDark).surface)
+        .backgroundColor(getTheme(this.isDark).surfaceSolid)
         .borderRadius(22)
         .border({ width: 1, color: getTheme(this.isDark).borderSubtle })
         .shadow({ radius: 28, color: getTheme(this.isDark).shadowColor, offsetY: 12 })

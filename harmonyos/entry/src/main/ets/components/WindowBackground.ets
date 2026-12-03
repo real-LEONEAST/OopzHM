@@ -1,6 +1,8 @@
+import { DARK_THEME } from '../common/Theme';
+
 @Component
 export struct WindowBackground {
-  @Prop color: string = '#181B1E';
+  @Prop color: string = DARK_THEME.bg;
 
   build() {
     Column()
