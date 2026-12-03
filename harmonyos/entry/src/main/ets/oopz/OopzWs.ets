@@ -6,13 +6,14 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { webSocket } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { OOPZ_APP_VERSION_NUMBER, OOPZ_PLATFORM } from './OopzKeyMaterial';
-import { inflateZlib } from './Inflate';
+import { hasZlibHeader, inflateZlib } from './Inflate';
 import { parseChatMessageRaw } from './OopzSession';
 import type { ChatMessageRaw, OopzChatMessage, OopzCred } from './OopzSession';
 
 const TAG: string = 'OopzWs';
 const WS_URL: string = 'wss://ws.oopz.cn';
 const HEARTBEAT_MS: number = 10000;
+const utf8Decoder = util.TextDecoder.create('utf-8');
 const USER_AGENT: string =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36';
 
@@ -150,25 +151,26 @@ function asWsStr(value: string | number | undefined | null): string {
   return '';
 }
 
+function decodeUtf8(bytes: Uint8Array): string {
+  try {
+    return utf8Decoder.decodeToString(bytes);
+  } catch {
+    return '';
+  }
+}
+
 function decodeWsPayload(value: string | ArrayBuffer): string {
   if (typeof value === 'string') {
     return value as string;
   }
   const bytes = new Uint8Array(value as ArrayBuffer);
-  let raw = '';
+  // A zlib frame does not need an initial UTF-8 decode of its compressed bytes.
+  const raw = hasZlibHeader(bytes) ? undefined : decodeUtf8(bytes);
+  if (raw?.trimStart().startsWith('{')) return raw;
   try {
-    raw = util.TextDecoder.create('utf-8').decodeToString(bytes);
-    if (raw.trim().startsWith('{')) {
-      return raw;
-    }
+    return utf8Decoder.decodeToString(inflateZlib(bytes));
   } catch {
-    raw = '';
-  }
-  try {
-    const inflated = inflateZlib(bytes);
-    return util.TextDecoder.create('utf-8').decodeToString(inflated);
-  } catch {
-    return raw;
+    return raw ?? decodeUtf8(bytes);
   }
 }
 
@@ -408,27 +410,27 @@ export class OopzWsClient {
   }
 
   private handleMessage(rawText: string): void {
-    let frame: WsInboundFrame;
+    let frame: WsInboundFrame | null;
     try {
-      frame = JSON.parse(rawText) as WsInboundFrame;
+      frame = JSON.parse(rawText) as WsInboundFrame | null;
     } catch {
       return;
     }
-    const event = frame.event;
-    if (event === undefined || event === 253 || event === 254) {
+    const event = frame?.event;
+    if (frame === null || event === undefined || event === 253 || event === 254) {
       return;
     }
-    let bodyObj: Object | undefined = undefined;
+    let bodyObj: Object | null | undefined = undefined;
     if (typeof frame.body === 'string') {
       try {
-        bodyObj = JSON.parse(frame.body as string) as Object;
+        bodyObj = JSON.parse(frame.body as string) as Object | null;
       } catch {
         bodyObj = undefined;
       }
     } else if (frame.body !== undefined && frame.body !== null) {
       bodyObj = frame.body as Object;
     }
-    if (bodyObj === undefined) {
+    if (bodyObj === undefined || bodyObj === null) {
       return;
     }
 

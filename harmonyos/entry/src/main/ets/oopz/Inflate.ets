@@ -236,15 +236,12 @@ function inflateUncompressedBlock(d: InflateState): number {
   return 0;
 }
 
+export function hasZlibHeader(data: Uint8Array): boolean {
+  return data.length >= 2 && (data[0] & 0x0f) === 8 && (((data[0] << 8) | data[1]) % 31) === 0;
+}
+
 export function inflateZlib(data: Uint8Array): Uint8Array {
-  let start = 0;
-  if (data.length >= 2) {
-    const cmf = data[0];
-    const flg = data[1];
-    if ((cmf & 0x0f) === 8 && (((cmf << 8) | flg) % 31) === 0) {
-      start = 2;
-    }
-  }
+  const start = hasZlibHeader(data) ? 2 : 0;
   const dest = new Uint8Array(65536);
   const d = new InflateState(data, dest, start);
   let bfinal = 0;
