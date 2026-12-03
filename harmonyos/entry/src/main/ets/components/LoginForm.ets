@@ -2,6 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AppStore } from '../store/AppStore';
 import { AppSpacing, getTheme } from '../common/Theme';
+import { WindowSafeAreaState } from '../common/WindowSafeArea';
 
 const TAG = 'OopzLogin';
 
@@ -13,6 +14,7 @@ export struct LoginForm {
   @State private busy: boolean = false;
   @State private notice: string = '';
   @StorageProp('oopzIsDark') private isDark: boolean = true;
+  @StorageProp('oopzWindowSafeArea') private safeArea: WindowSafeAreaState = new WindowSafeAreaState();
   private readonly store: AppStore = AppStore.get();
 
   private context(): common.UIAbilityContext | undefined {
@@ -65,7 +67,7 @@ export struct LoginForm {
   }
 
   build() {
-    Stack() {
+    Scroll() {
       Column() {
         Column({ space: 16 }) {
           Row({ space: 12 }) {
@@ -114,12 +116,12 @@ export struct LoginForm {
         .alignItems(HorizontalAlign.Start)
       }
       .width('100%')
-      .height('100%')
-      .padding(16)
+      .constraintSize({ minHeight: '100%' })
+      .padding({ left: 16 + this.safeArea.contentLeft, right: 16 + this.safeArea.contentRight, top: 16, bottom: 16 })
       .justifyContent(FlexAlign.Center)
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(getTheme(this.isDark).bg)
+    .align(Alignment.Top)
   }
 }

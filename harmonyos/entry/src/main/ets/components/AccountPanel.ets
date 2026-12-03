@@ -12,7 +12,6 @@ const TAG = 'OopzAccount';
 export struct AccountPanel {
   @Prop embedded: boolean = false;
   @Prop settingsFirst: boolean = false;
-  @Prop bottomInset: number = 0;
   onClose: () => void = () => {};
   @StorageProp('oopzIsDark') private isDark: boolean = true;
   @StorageProp('oopzThemeMode') private themeMode: string = 'system';
@@ -408,8 +407,7 @@ export struct AccountPanel {
       }
       .width('100%')
       .constraintSize({ maxWidth: 620 })
-      .padding({ top: 20, bottom: 20 + this.bottomInset,
-        left: AppSpacing.page, right: AppSpacing.page })
+      .padding({ top: 20, bottom: 20, left: AppSpacing.page, right: AppSpacing.page })
       .alignItems(HorizontalAlign.Start)
     }
     .width('100%')

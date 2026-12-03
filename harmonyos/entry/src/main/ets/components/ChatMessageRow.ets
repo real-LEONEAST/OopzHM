@@ -1,7 +1,9 @@
 import { KeyCode } from '@kit.InputKit';
 import { AppSpacing, getTheme } from '../common/Theme';
+import { WindowSafeAreaState } from '../common/WindowSafeArea';
 import { OOPZ_EMOJI_FONT_FAMILY } from '../oopz/OopzEmojiFont';
 import { OopzChatAttachment } from '../oopz/OopzSession';
+import { WindowBackground } from './WindowBackground';
 
 export interface ChatMessageItem {
   key: string;
@@ -261,6 +263,7 @@ export struct ChatMessageActions {
   onChooseRecall: () => void = () => {};
   onSubmit: () => void = () => {};
 
+  @StorageProp('oopzWindowSafeArea') private safeArea: WindowSafeAreaState = new WindowSafeAreaState();
   @State private viewportWidth: number = MENU_WIDTH + MENU_EDGE * 2;
   @State private viewportHeight: number = 200;
   @State private originX: number = 0;
@@ -292,6 +295,21 @@ export struct ChatMessageActions {
   private menuHeight(): number {
     const count = this.menuItems().length;
     return count * MENU_ROW_HEIGHT + (count - 1) * MENU_SPACING + MENU_PADDING * 2;
+  }
+
+  private menuTop(): number {
+    return Math.max(MENU_EDGE, Math.min(this.windowY - this.originY, this.viewportHeight - this.menuHeight() - MENU_EDGE));
+  }
+
+  private menuRightBoundary(): number {
+    if (this.menuTop() + this.originY >= this.safeArea.captionBottom || this.safeArea.captionRight === 0) {
+      return this.viewportWidth;
+    }
+    return Math.min(this.viewportWidth, this.safeArea.width - this.safeArea.captionRight - this.originX);
+  }
+
+  private menuWidth(): number {
+    return Math.min(MENU_WIDTH, Math.max(1, this.menuRightBoundary() - MENU_EDGE * 2));
   }
 
   private onOverlayKey(event: KeyEvent): boolean {
@@ -360,19 +378,24 @@ export struct ChatMessageActions {
 
   build() {
     Stack({ alignContent: this.confirming ? Alignment.Center : (this.isDesktop ? Alignment.TopStart : Alignment.Bottom) }) {
-      Column().width('100%').height('100%').backgroundColor('#64000000')
+      WindowBackground({ color: '#64000000' })
+      Column().width('100%').height('100%')
         .onClick(() => { if (!this.confirming && !this.busy) this.onDismiss(); })
       if (this.confirming) {
-        this.confirmation()
+        Column() { this.confirmation() }
+          .width('100%')
+          .padding({ left: this.safeArea.contentLeft, right: this.safeArea.contentRight })
       } else if (this.isDesktop) {
         Column() { this.menu() }
-          .width(Math.min(MENU_WIDTH, Math.max(1, this.viewportWidth - MENU_EDGE * 2)))
+          .width(this.menuWidth())
           .position({
-            x: Math.max(MENU_EDGE, Math.min(this.windowX - this.originX, this.viewportWidth - MENU_WIDTH - MENU_EDGE)),
-            y: Math.max(MENU_EDGE, Math.min(this.windowY - this.originY, this.viewportHeight - this.menuHeight() - MENU_EDGE))
+            x: Math.max(MENU_EDGE, Math.min(this.windowX - this.originX,
+              this.menuRightBoundary() - this.menuWidth() - MENU_EDGE)),
+            y: this.menuTop()
           })
       } else {
-        Column() { this.menu() }.width('100%').padding({ left: 10, right: 10, bottom: 10 })
+        Column() { this.menu() }.width('100%')
+          .padding({ left: 10 + this.safeArea.contentLeft, right: 10 + this.safeArea.contentRight, bottom: 10 })
       }
     }.width('100%').height('100%').id(MENU_OVERLAY).focusable(true)
       .onAreaChange((_previous: Area, area: Area) => {

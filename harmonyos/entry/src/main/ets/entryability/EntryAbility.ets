@@ -1,9 +1,10 @@
 import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
-import { window } from '@kit.ArkUI';
+import { KeyboardAvoidMode, window } from '@kit.ArkUI';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { IS_MATE90_EMULATOR } from '../common/BuildFlags';
 import { getTheme } from '../common/Theme';
+import { windowSafeArea } from '../common/WindowSafeArea';
 import { PcTrayManager } from '../desktop/PcTrayManager';
 import { AppStore } from '../store/AppStore';
 
@@ -12,6 +13,16 @@ const LOG_TAG = 'OopzVoiceTest';
 export default class EntryAbility extends UIAbility {
   private page = 'pages/NativeVoice';
   private mainWindow?: window.Window;
+  private windowStage?: window.WindowStage;
+  private contentLoaded: boolean = false;
+  private readonly onWindowStageEvent = (event: window.WindowStageEventType): void => {
+    hilog.info(0x0, LOG_TAG, 'Window stage event: %{public}d', event);
+    if (event === window.WindowStageEventType.SHOWN) windowSafeArea.refresh();
+    if (deviceInfo.deviceType === '2in1') {
+      if (event === window.WindowStageEventType.SHOWN) AppStore.get().setForeground(true);
+      if (event === window.WindowStageEventType.HIDDEN) AppStore.get().setForeground(false);
+    }
+  };
 
   private syncThemeColors(systemColorMode?: ConfigurationConstant.ColorMode): void {
     if (systemColorMode === ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT ||
@@ -25,18 +36,21 @@ export default class EntryAbility extends UIAbility {
     if (mainWindow === undefined) return;
 
     const theme = getTheme(isDark);
-    try {
-      mainWindow.setWindowBackgroundColor(theme.bg);
-    } catch (error) {
-      hilog.warn(0x0, LOG_TAG, 'Unable to update window background, code=%{public}d', (error as BusinessError).code);
+    if (this.contentLoaded) {
+      try {
+        mainWindow.setWindowBackgroundColor(theme.bg);
+      } catch (error) {
+        hilog.warn(0x0, LOG_TAG, 'Unable to update window background, code=%{public}d', (error as BusinessError).code);
+      }
     }
     if (deviceInfo.deviceType === '2in1') return;
+    const barText = '#FF' + theme.text.slice(1);
     try {
       mainWindow.setWindowSystemBarProperties({
         statusBarColor: theme.bg,
-        statusBarContentColor: theme.text,
+        statusBarContentColor: barText,
         navigationBarColor: theme.bg,
-        navigationBarContentColor: theme.text
+        navigationBarContentColor: barText
       }).catch((error: BusinessError) => {
         hilog.warn(0x0, LOG_TAG, 'Unable to update system bars, code=%{public}d', error.code);
       });
@@ -72,6 +86,7 @@ export default class EntryAbility extends UIAbility {
 
   onConfigurationUpdate(newConfig: Configuration): void {
     this.syncThemeColors(newConfig.colorMode);
+    windowSafeArea.refresh();
   }
 
   onForeground(): void {
@@ -87,33 +102,64 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
+    this.windowStage = windowStage;
+    this.contentLoaded = false;
     try {
       this.mainWindow = windowStage.getMainWindowSync();
+      windowSafeArea.attach(this.mainWindow);
     } catch {
       this.mainWindow = undefined;
     }
-    AppStore.get().setThemeListener((isDark: boolean) => { this.applyWindowTheme(isDark); });
+    const store = AppStore.get();
+    store.setThemeListener((isDark: boolean) => { this.applyWindowTheme(isDark); });
     try {
-      windowStage.on('windowStageEvent', (event: window.WindowStageEventType) => {
-        hilog.info(0x0, LOG_TAG, 'Window stage event: %{public}d', event);
-        if (deviceInfo.deviceType === '2in1') {
-          if (event === window.WindowStageEventType.SHOWN) AppStore.get().setForeground(true);
-          if (event === window.WindowStageEventType.HIDDEN) AppStore.get().setForeground(false);
-        }
-      });
+      windowStage.on('windowStageEvent', this.onWindowStageEvent);
     } catch (error) {
       hilog.warn(0x0, LOG_TAG, 'Unable to observe the window stage, code=%{public}d', (error as BusinessError).code);
     }
     PcTrayManager.get().init(this.context, windowStage).catch(() => {});
-    AppStorage.setOrCreate<boolean>('oopzStartupCoverPending', this.page === 'pages/NativeVoice');
-    windowStage.loadContent(this.page).then(() => {
-      this.applyWindowTheme(AppStorage.get<boolean>('oopzIsDark') ?? true);
-    }).catch((error: BusinessError) => {
+    this.loadWindowContent(windowStage, store).catch((error: BusinessError) => {
       hilog.error(0x0, LOG_TAG, 'Unable to load the test page, code=%{public}d', error.code);
     });
   }
 
+  private async loadWindowContent(windowStage: window.WindowStage, store: AppStore): Promise<void> {
+    const nativePage = this.page === 'pages/NativeVoice';
+    if (nativePage) await store.loadUiPrefs(this.context);
+    if (this.windowStage !== windowStage) return;
+
+    this.applyWindowTheme(AppStorage.get<boolean>('oopzIsDark') ?? true);
+    AppStorage.setOrCreate<boolean>('oopzStartupCoverPending', nativePage);
+    try {
+      await windowStage.loadContent(this.page);
+    } catch (error) {
+      hilog.error(0x0, LOG_TAG, 'Unable to load the test page, code=%{public}d', (error as BusinessError).code);
+      return;
+    }
+    if (this.windowStage !== windowStage) return;
+
+    this.contentLoaded = true;
+    if (nativePage) {
+      try {
+        // ArkUI resizes the page so the chat timeline yields space to the composer.
+        this.mainWindow?.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
+      } catch (error) {
+        hilog.warn(0x0, LOG_TAG, 'Unable to set keyboard avoidance, code=%{public}d', (error as BusinessError).code);
+      }
+    }
+    windowSafeArea.refresh();
+    this.applyWindowTheme(AppStorage.get<boolean>('oopzIsDark') ?? true);
+  }
+
   onWindowStageDestroy(): void {
+    try {
+      this.windowStage?.off('windowStageEvent', this.onWindowStageEvent);
+    } catch {
+      // The stage may already be closed.
+    }
+    this.windowStage = undefined;
+    this.contentLoaded = false;
+    windowSafeArea.detach();
     AppStore.get().setThemeListener();
     this.mainWindow = undefined;
   }

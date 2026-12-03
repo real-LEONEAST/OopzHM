@@ -29,6 +29,7 @@ export struct ChatEmojiPicker {
   @Prop isDark: boolean = true;
   @Prop fontReady: boolean = false;
   @Prop fontLoading: boolean = false;
+  @Prop compactPalette: boolean = false;
   @Link @Watch('notifyOpenChange') isOpen: boolean;
   onPick: (emoji: string) => void = () => {};
   onOpenChange: (open: boolean) => void = () => {};
@@ -42,29 +43,42 @@ export struct ChatEmojiPicker {
   }
 
   @Builder
+  private emojiButtons() {
+    ForEach(CHAT_EMOJIS, (item: ChatEmoji) => {
+      Button({ type: ButtonType.Normal }) {
+        Text(item.value)
+          .fontFamily(OOPZ_EMOJI_FONT_FAMILY)
+          .fontSize(24)
+      }
+      .width(44)
+      .height(44)
+      .padding(0)
+      .borderRadius(12)
+      .backgroundColor(Color.Transparent)
+      .accessibilityText(item.label)
+      .onClick(() => {
+        this.onPick(item.value);
+        this.isOpen = false;
+      })
+    }, (item: ChatEmoji) => item.value)
+  }
+
+  @Builder
   private emojiPalette() {
     Column() {
       if (this.fontReady) {
-        Flex({ wrap: FlexWrap.Wrap }) {
-          ForEach(CHAT_EMOJIS, (item: ChatEmoji) => {
-            Button({ type: ButtonType.Normal }) {
-              Text(item.value)
-                .fontFamily(OOPZ_EMOJI_FONT_FAMILY)
-                .fontSize(24)
-            }
-            .width(44)
-            .height(44)
-            .padding(0)
-            .borderRadius(12)
-            .backgroundColor(Color.Transparent)
-            .accessibilityText(item.label)
-            .onClick(() => {
-              this.onPick(item.value);
-              this.isOpen = false;
-            })
-          }, (item: ChatEmoji) => item.value)
+        if (this.compactPalette) {
+          Scroll() {
+            Row() { this.emojiButtons() }
+          }
+          .width('100%')
+          .height(44)
+          .scrollable(ScrollDirection.Horizontal)
+          .scrollBar(BarState.Off)
+        } else {
+          Flex({ wrap: FlexWrap.Wrap }) { this.emojiButtons() }
+            .width('100%')
         }
-        .width('100%')
       } else {
         Text(this.fontLoading ? '正在加载表情…' : '暂时无法加载 Oopz 表情')
           .fontSize(13)
@@ -82,6 +96,7 @@ export struct ChatEmojiPicker {
       builder: () => { this.emojiPalette(); },
       placement: Placement.Top,
       enableArrow: false,
+      focusable: false,
       systemMaterial: material,
       popupColor: material === undefined ? getTheme(this.isDark).surfaceSolid : undefined,
       onStateChange: (event) => {

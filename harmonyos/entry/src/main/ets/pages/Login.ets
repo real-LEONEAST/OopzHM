@@ -1,6 +1,8 @@
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { LoginForm } from '../components/LoginForm';
+import { WindowBackground } from '../components/WindowBackground';
+import { getTheme } from '../common/Theme';
 import { AppStore } from '../store/AppStore';
 
 const TAG = 'OopzLogin';
@@ -35,6 +37,7 @@ struct Login {
   build() {
     WithTheme({ colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT }) {
       Stack() {
+        WindowBackground({ color: getTheme(this.isDark).bg })
         LoginForm({ onSignedIn: () => { this.goVoice(); } })
       }
       .width('100%')

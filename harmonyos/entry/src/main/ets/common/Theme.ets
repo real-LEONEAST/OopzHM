@@ -25,15 +25,10 @@ export interface ThemePalette {
   dangerText: string;
   warn: string;
   warnSoft: string;
-  glass: string;
-  glassStrong: string;
-  glowTop: string;
-  glowBottom: string;
   scrimStart: string;
   scrimMid: string;
   scrimEnd: string;
   shadowColor: string;
-  blurColorMode: ThemeColorMode;
   isDark: boolean;
 }
 
@@ -60,15 +55,10 @@ export const DARK_THEME: ThemePalette = {
   dangerText: '#FFF6F6',
   warn: '#F0C17C',
   warnSoft: '#3F3428',
-  glass: '#D0222629',
-  glassStrong: '#EB222629',
-  glowTop: '#22A5E4D0',
-  glowBottom: '#12D8BBA0',
   scrimStart: '#EB181B1E',
   scrimMid: '#85181B1E',
   scrimEnd: '#1A181B1E',
   shadowColor: '#42000000',
-  blurColorMode: ThemeColorMode.DARK,
   isDark: true
 };
 
@@ -95,15 +85,10 @@ export const LIGHT_THEME: ThemePalette = {
   dangerText: '#FFFFFF',
   warn: '#8A591F',
   warnSoft: '#F5EADB',
-  glass: '#DEF9F8F4',
-  glassStrong: '#F0FCFBF8',
-  glowTop: '#188AC8B5',
-  glowBottom: '#18DFC1A5',
   scrimStart: '#CC0F172A',
   scrimMid: '#660F172A',
   scrimEnd: '#140F172A',
   shadowColor: '#1A0F172A',
-  blurColorMode: ThemeColorMode.LIGHT,
   isDark: false
 };
 
