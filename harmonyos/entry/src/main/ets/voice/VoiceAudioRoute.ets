@@ -10,8 +10,8 @@ import type { VoiceMode } from '../common/VoiceMode';
 
 const AUDIO_DEVICE_CAPABILITY = 'SystemCapability.Multimedia.Audio.Device';
 const AUDIO_CORE_CAPABILITY = 'SystemCapability.Multimedia.Audio.Core';
-const AUDIO_RENDERER_CAPABILITY = 'SystemCapability.Multimedia.Audio.Renderer';
 const AUDIO_CAPTURER_CAPABILITY = 'SystemCapability.Multimedia.Audio.Capturer';
+const AUDIO_INTERRUPT_CAPABILITY = 'SystemCapability.Multimedia.Audio.Interrupt';
 const TAG = 'OopzAudioRoute';
 // HarmonyOS can report the separate NearLink microphone descriptor on a phone.
 const NEARLINK_INPUT_TYPE = 32;
@@ -139,6 +139,7 @@ export class VoiceAudioRoute {
     this.refresh();
   };
   private readonly onSessionFocus = (event: audio.AudioSessionStateChangedEvent): void => {
+    if (this.onFocus === undefined || !supportsApi(20, AUDIO_CORE_CAPABILITY)) return;
     switch (event.stateChangeHint) {
       case audio.AudioSessionStateChangeHint.AUDIO_SESSION_STATE_CHANGE_HINT_PAUSE:
       case audio.AudioSessionStateChangeHint.AUDIO_SESSION_STATE_CHANGE_HINT_STOP:
@@ -154,6 +155,7 @@ export class VoiceAudioRoute {
     this.refresh();
   };
   private readonly onStreamFocus = (event: audio.InterruptEvent): void => {
+    if (this.onFocus === undefined) return;
     if (event.eventType === audio.InterruptType.INTERRUPT_TYPE_BEGIN &&
       (event.hintType === audio.InterruptHint.INTERRUPT_HINT_PAUSE ||
         event.hintType === audio.InterruptHint.INTERRUPT_HINT_STOP)) {
@@ -238,7 +240,7 @@ export class VoiceAudioRoute {
   observeCallStreams(renderer: audio.AudioRenderer, capturer?: audio.AudioCapturer): void {
     if (this.context === undefined || this.onFocus === undefined) return;
     // The native VoIP pipeline owns these streams. The standard SDK exposes session focus instead.
-    if (this.focusRenderer === undefined && supportsApi(9, AUDIO_RENDERER_CAPABILITY)) {
+    if (this.focusRenderer === undefined && supportsApi(9, AUDIO_INTERRUPT_CAPABILITY)) {
       try {
         renderer.on('audioInterrupt', this.onStreamFocus);
         this.focusRenderer = renderer;
@@ -246,7 +248,7 @@ export class VoiceAudioRoute {
         hilog.debug(0x0, TAG, 'Renderer focus monitoring unavailable');
       }
     }
-    if (capturer !== undefined && this.focusCapturer === undefined && supportsApi(10, AUDIO_CAPTURER_CAPABILITY)) {
+    if (capturer !== undefined && this.focusCapturer === undefined && supportsApi(10, AUDIO_INTERRUPT_CAPABILITY)) {
       try {
         capturer.on('audioInterrupt', this.onStreamFocus);
         this.focusCapturer = capturer;
@@ -271,10 +273,13 @@ export class VoiceAudioRoute {
         hilog.debug(0x0, TAG, 'Session focus observer already released');
       }
     }
-    try {
-      this.focusRenderer?.off('audioInterrupt', this.onStreamFocus);
-    } catch {
-      hilog.debug(0x0, TAG, 'Renderer focus observer already released');
+    // On API 13–17 the renderer unregisters this event when the VoIP engine releases the stream.
+    if (supportsApi(18, AUDIO_INTERRUPT_CAPABILITY)) {
+      try {
+        this.focusRenderer?.off('audioInterrupt', this.onStreamFocus);
+      } catch {
+        hilog.debug(0x0, TAG, 'Renderer focus observer already released');
+      }
     }
     try {
       this.focusCapturer?.off('audioInterrupt');

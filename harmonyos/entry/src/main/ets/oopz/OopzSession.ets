@@ -423,6 +423,10 @@ export function newChatClientMessageId(): string {
   return String(baseId * 100 + Math.floor(Math.random() * 90) + 10);
 }
 
+export function chatClientMessageKey(message: OopzChatMessage): string {
+  return message.clientMessageId ? `client/${encodeURIComponent(message.senderUid)}/${message.clientMessageId}` : '';
+}
+
 function httpsImageUrl(value: string): boolean {
   try {
     const parsed = url.URL.parseURL(value);

@@ -9,7 +9,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { supportsApi } from '../common/PlatformCompat';
 import { resolveIsDark } from '../common/Theme';
 import type { VoiceMode } from '../common/VoiceMode';
-import { OopzSession } from '../oopz/OopzSession';
+import { chatClientMessageKey, OopzSession } from '../oopz/OopzSession';
 import { OopzCredStore } from '../oopz/OopzCredStore';
 import {
   AreaOrRoleChangeEvent, ChannelStructureEvent, ModerationEvent, OopzWsClient, VoicePresenceChange
@@ -27,8 +27,10 @@ const UI_PREF_NAME: string = 'oopz_ui_prefs';
 const GRIP_STABILITY_MS: number = 500;
 
 export type PresenceListener = (areaId: string, channelId: string) => void;
-export type ChatListener = (channelId: string, change: 'history' | 'append' | 'recall', messageId?: string) => void;
+export type ChatListener = (channelId: string, change: 'history' | 'append' | 'recall', messageId?: string,
+  appended?: OopzChatMessage) => void;
 export type AreaAdminListener = (areaId: string, reason: string) => void;
+type ChatAppendResult = 'appended' | 'merged' | 'known';
 type ThemeListener = (isDark: boolean) => void;
 type MicGainListener = (gain: number) => void;
 type BeforeLogoutListener = () => Promise<void>;
@@ -72,6 +74,7 @@ export class AppStore {
   private readonly latestChannelRead: Map<string, number> = new Map<string, number>();
   readonly membersByChannel: Map<string, OopzChannelMember[]> = new Map<string, OopzChannelMember[]>();
   readonly messagesByChannel: Map<string, OopzChatMessage[]> = new Map<string, OopzChatMessage[]>();
+  private readonly chatByIdentity = new Map<string, Map<string, OopzChatMessage>>();
   private readonly unreadChatByChannel: Map<string, Set<string>> = new Map<string, Set<string>>();
   private readonly recalledIds: Map<string, Set<string>> = new Map<string, Set<string>>();
   private readonly pendingRecalls: Map<string, OopzCred> = new Map<string, OopzCred>();
@@ -193,6 +196,7 @@ export class AppStore {
     AppStorage.setOrCreate<number>('oopzCallPeers', 0);
     AppStorage.setOrCreate<string>('oopzTaskStatus', '');
     AppStorage.setOrCreate<string>('oopzSdkVersion', '');
+    AppStorage.setOrCreate<boolean>('oopzChatEmojiFontReady', false);
     AppStorage.setOrCreate<string>('oopzHandGrip', 'center');
     AppStorage.setOrCreate<boolean>('oopzGripEnabled', true);
     AppStorage.setOrCreate<boolean>('oopzGripSupported', false);
@@ -274,7 +278,7 @@ export class AppStore {
   }
 
   subscribeTheme(listener: ThemeListener): () => void {
-    return subscribe(this.themeListeners, listener);
+    return subscribe(this.themeListeners, (isDark: boolean): void => listener(isDark));
   }
 
   setThemeMode(context: common.UIAbilityContext | undefined, mode: string): void {
@@ -372,19 +376,20 @@ export class AppStore {
   }
 
   subscribeMicGain(listener: MicGainListener): () => void {
-    return subscribe(this.micGainListeners, listener);
+    return subscribe(this.micGainListeners, (gain: number): void => listener(gain));
   }
 
   subscribePresence(listener: PresenceListener): () => void {
-    return subscribe(this.presenceListeners, listener);
+    return subscribe(this.presenceListeners, (areaId: string, channelId: string): void => listener(areaId, channelId));
   }
 
   subscribeChat(listener: ChatListener): () => void {
-    return subscribe(this.chatListeners, listener);
+    return subscribe(this.chatListeners, (channelId: string, change: 'history' | 'append' | 'recall', messageId?: string,
+      appended?: OopzChatMessage): void => listener(channelId, change, messageId, appended));
   }
 
   subscribeBeforeLogout(listener: BeforeLogoutListener): () => void {
-    return subscribe(this.beforeLogoutListeners, listener);
+    return subscribe(this.beforeLogoutListeners, (): Promise<void> => listener());
   }
 
   isLoggingOut(): boolean {
@@ -486,6 +491,7 @@ export class AppStore {
     this.channelGroupsByArea.clear();
     this.membersByChannel.clear();
     this.messagesByChannel.clear();
+    this.chatByIdentity.clear();
     this.unreadChatByChannel.clear();
     this.recalledIds.clear();
     this.pendingRecalls.clear();
@@ -584,11 +590,13 @@ export class AppStore {
       return [];
     }
     const cred = this.session.getCred();
-    const previous = this.messagesByChannel.get(channelId) ?? [];
+    const previous = before ? undefined : new Set<OopzChatMessage>(this.messagesByChannel.get(channelId) ?? []);
     const fetched = await this.session.getChannelMessages(areaId, channelId, 30, before);
     if (this.session.getCred() !== cred) return [];
     const current = this.messagesByChannel.get(channelId) ?? [];
-    const existing = before ? current : current.filter((msg: OopzChatMessage): boolean => !previous.includes(msg));
+    const fetchedIds = new Set<string>(fetched.map((msg: OopzChatMessage): string => msg.messageId));
+    const existing = previous === undefined ? current : current.filter((msg: OopzChatMessage): boolean =>
+      !msg.messageId || fetchedIds.has(msg.messageId) || !previous.has(msg));
     const merged = this.updateChatCache(channelId, fetched.concat(existing));
     const senderUids: string[] = [];
     for (const msg of merged) {
@@ -605,26 +613,51 @@ export class AppStore {
     options?: OopzChatSendOptions): Promise<OopzChatMessage> {
     const cred = this.session.getCred();
     if (cred && options?.clientMessageId) {
-      const acknowledged = this.messagesByChannel.get(channelId)?.find((msg: OopzChatMessage): boolean =>
-        !!msg.messageId && msg.clientMessageId === options.clientMessageId && msg.senderUid === cred.personUid);
-      if (acknowledged) return acknowledged;
+      const clientKey = `client/${encodeURIComponent(cred.personUid)}/${options.clientMessageId}`;
+      const acknowledged = this.chatByIdentity.get(channelId)?.get(clientKey);
+      if (acknowledged?.messageId) return acknowledged;
     }
     if (options?.reference && this.isChatMessageRecalled(channelId, options.reference.messageId)) {
       throw new Error('引用的消息已撤回，请取消引用后再发送');
     }
     const sent = await this.session.sendChannelMessage(areaId, channelId, text, options);
     if (this.session.getCred() !== cred) return sent;
-    this.appendMessage(channelId, sent);
-    this.chatListeners.forEach((listener: ChatListener): void => listener(channelId, 'append'));
+    const result = this.appendMessage(channelId, sent);
+    this.notifyChatAppend(channelId, sent, result);
     return sent;
   }
 
-  private appendMessage(channelId: string, msg: OopzChatMessage): void {
-    this.updateChatCache(channelId, (this.messagesByChannel.get(channelId) ?? []).concat([msg]));
+  private appendMessage(channelId: string, msg: OopzChatMessage): ChatAppendResult {
+    const messages = this.messagesByChannel.get(channelId) ?? [];
+    const index = this.chatByIdentity.get(channelId) ?? new Map<string, OopzChatMessage>();
+    const known = (!!msg.messageId && index.has('server/' + msg.messageId)) || index.has(chatClientMessageKey(msg));
+    const last = messages[messages.length - 1];
+    if (known || this.isChatMessageRecalled(channelId, msg.messageId) ||
+      this.isChatMessageRecalled(channelId, chatClientMessageKey(msg)) ||
+      (last !== undefined && msg.timestampMs < last.timestampMs)) {
+      this.updateChatCache(channelId, messages.concat([msg]));
+      return known ? 'known' : 'merged';
+    }
+    messages.push(msg);
+    this.messagesByChannel.set(channelId, messages);
+    this.indexChatMessage(index, msg);
+    this.chatByIdentity.set(channelId, index);
+    return 'appended';
   }
 
-  private clientMessageKey(msg: OopzChatMessage): string {
-    return msg.clientMessageId ? 'client/' + msg.senderUid + '/' + msg.clientMessageId : '';
+  private notifyChatAppend(channelId: string, message: OopzChatMessage, result: ChatAppendResult): void {
+    const appended = result === 'appended' ? message : undefined;
+    this.chatListeners.forEach((listener: ChatListener): void => listener(channelId, 'append', undefined, appended));
+  }
+
+  private indexChatMessage(index: Map<string, OopzChatMessage>, message: OopzChatMessage): void {
+    if (message.messageId) index.set('server/' + message.messageId, message);
+    const clientKey = chatClientMessageKey(message);
+    if (clientKey) index.set(clientKey, message);
+  }
+
+  getChatMessage(channelId: string, messageId: string): OopzChatMessage | undefined {
+    return this.chatByIdentity.get(channelId)?.get('server/' + messageId);
   }
 
   unreadChatChannels(): string[] {
@@ -645,16 +678,17 @@ export class AppStore {
     // A recall can arrive before the send acknowledgement that links the two IDs.
     for (const msg of messages) {
       if (!msg.messageId || !msg.clientMessageId) continue;
-      const clientKey = this.clientMessageKey(msg);
+      const clientKey = chatClientMessageKey(msg);
       serverByClient.set(clientKey, msg.messageId);
       if (recalled?.has(msg.messageId)) recalled.add(clientKey);
     }
     const merged: OopzChatMessage[] = [];
     const positions = new Map<string, number>();
     for (const msg of messages) {
-      const clientKey = this.clientMessageKey(msg);
-      const key = msg.messageId || serverByClient.get(clientKey) || clientKey;
-      if (recalled?.has(key) || recalled?.has(clientKey)) continue;
+      const clientKey = chatClientMessageKey(msg);
+      const serverId = msg.messageId || serverByClient.get(clientKey) || '';
+      const key = serverId ? 'server/' + serverId : clientKey;
+      if (recalled?.has(serverId) || recalled?.has(clientKey)) continue;
       const index = positions.get(key);
       if (index === undefined) {
         if (key) positions.set(key, merged.length);
@@ -667,16 +701,19 @@ export class AppStore {
         const referenceId = primary.referenceMessageId || fallback.referenceMessageId;
         const fallbackReference = fallback.reference?.messageId === referenceId ? fallback.reference : undefined;
         const reference = fallbackReference?.recalled ? fallbackReference : (primary.reference ?? fallbackReference);
-        if (referenceId !== primary.referenceMessageId || reference !== primary.reference) {
+        const content = primary.content || fallback.content;
+        const attachments = primary.attachments.length > 0 ? primary.attachments : fallback.attachments;
+        if (referenceId !== primary.referenceMessageId || reference !== primary.reference ||
+          content !== primary.content || attachments !== primary.attachments) {
           merged[index] = {
             messageId: primary.messageId,
             clientMessageId: primary.clientMessageId,
             areaId: primary.areaId,
             channelId: primary.channelId,
             senderUid: primary.senderUid,
-            content: primary.content,
+            content: content,
             timestampMs: primary.timestampMs,
-            attachments: primary.attachments,
+            attachments: attachments,
             referenceMessageId: referenceId,
             reference: reference
           };
@@ -686,6 +723,9 @@ export class AppStore {
       }
     }
     merged.sort((a: OopzChatMessage, b: OopzChatMessage): number => a.timestampMs - b.timestampMs);
+    const index = new Map<string, OopzChatMessage>();
+    for (const message of merged) this.indexChatMessage(index, message);
+    this.chatByIdentity.set(channelId, index);
     this.messagesByChannel.set(channelId, merged);
     return merged;
   }
@@ -697,20 +737,16 @@ export class AppStore {
     }
     if (this.session.getCred() !== cred) return;
     const channelId = message.channelId;
-    const clientKey = this.clientMessageKey(message);
+    const clientKey = chatClientMessageKey(message);
     const unreadKey = message.messageId || clientKey;
-    const existing = this.messagesByChannel.get(channelId) ?? [];
-    const known = existing.some((msg: OopzChatMessage): boolean =>
-      (!!message.messageId && msg.messageId === message.messageId) ||
-      (!!clientKey && this.clientMessageKey(msg) === clientKey));
-    this.appendMessage(channelId, message);
-    if (cred && message.senderUid && message.senderUid !== cred.personUid && unreadKey && !known &&
+    const result = this.appendMessage(channelId, message);
+    if (cred && message.senderUid && message.senderUid !== cred.personUid && unreadKey && result !== 'known' &&
       !this.isChatMessageRecalled(channelId, unreadKey) && !this.isChatMessageRecalled(channelId, clientKey)) {
       const unread = this.unreadChatByChannel.get(channelId) ?? new Set<string>();
       unread.add(unreadKey);
       this.unreadChatByChannel.set(channelId, unread);
     }
-    this.chatListeners.forEach((listener: ChatListener): void => listener(channelId, 'append'));
+    this.notifyChatAppend(channelId, message, result);
   }
 
   private handleMessageRecall(_areaId: string, channelId: string, messageId: string): void {
@@ -735,18 +771,16 @@ export class AppStore {
   }
 
   async ensurePersons(uids: string[]): Promise<void> {
-    const missing: string[] = [];
+    const missing = new Set<string>();
     for (const u of uids) {
-      if (u.length > 0 && !this.personByUid.has(u) && missing.indexOf(u) < 0) {
-        missing.push(u);
-      }
+      if (u.length > 0 && !this.personByUid.has(u)) missing.add(u);
     }
-    if (missing.length === 0) {
+    if (missing.size === 0) {
       return;
     }
     const cred = this.session.getCred();
     try {
-      const infos = await this.session.personInfos(missing);
+      const infos = await this.session.personInfos(Array.from(missing));
       if (this.session.getCred() !== cred) return;
       for (const p of infos) {
         this.cachePerson(p);
@@ -802,7 +836,7 @@ export class AppStore {
   }
 
   subscribeAreaAdmin(listener: AreaAdminListener): () => void {
-    return subscribe(this.areaAdminListeners, listener);
+    return subscribe(this.areaAdminListeners, (areaId: string, reason: string): void => listener(areaId, reason));
   }
 
   private notifyAreaAdmin(areaId: string, reason: string): void {
@@ -921,6 +955,7 @@ export class AppStore {
     await this.requireStructurePrivilege(areaId, OopzPrivilege.MANAGE_CHANNEL, '管理频道');
     await this.admin.deleteChannel(areaId, channelId);
     this.messagesByChannel.delete(channelId);
+    this.chatByIdentity.delete(channelId);
     this.unreadChatByChannel.delete(channelId);
     this.membersByChannel.delete(channelId);
     await this.refreshAfterStructureChange(areaId, 'channel_delete');
@@ -928,7 +963,7 @@ export class AppStore {
 
   async recallChannelMessage(areaId: string, channelId: string, messageId: string): Promise<void> {
     const cred = this.session.getCred();
-    const msg = this.messagesByChannel.get(channelId)?.find((m: OopzChatMessage): boolean => m.messageId === messageId);
+    const msg = this.getChatMessage(channelId, messageId);
     if (!cred || !cred.personUid || !messageId || !msg || (msg.areaId && msg.areaId !== areaId)) {
       throw new Error('这条消息已不可撤回');
     }

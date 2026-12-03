@@ -125,6 +125,7 @@ async function testVoiceSession() {
       trace.push(`rtc:${room.channel}`);
       rtcEvents = events;
       events.connected();
+      events.microphoneChanged(true, 0);
       return true;
     }
     setMicrophone(enabled) { if (enabled) micStarts++; return 0; }
@@ -150,7 +151,19 @@ async function testVoiceSession() {
         async close() { trace.push('route:close'); }
       }, VoiceRouteStatus: class {}, volumeLabel: () => ''
     },
-    'voice/VoiceBackgroundTest': { VoiceBackgroundTest: class { isRunning() { return false; } } }
+    'voice/VoiceBackgroundTest': {
+      VoiceTaskState: { RUNNING: 0, SUSPENDED: 1, ABSENT: 2 },
+      VoiceBackgroundTest: class {
+        running = false;
+        isRunning() { return this.running; }
+        async startCall(_context, _route, _capturing, current) {
+          this.running = current();
+          if (this.running) trace.push('task:start');
+        }
+        async stop() { this.running = false; trace.push('task:stop'); }
+        async inspect() { return this.running ? 0 : 2; }
+      }
+    }
   }, time.platform);
   const store = load('store/AppStore').AppStore.get();
   const { CallState, VoiceSessionController } = load('voice/VoiceSessionController');
@@ -171,6 +184,7 @@ async function testVoiceSession() {
   store.session.leave = async (_area, id, cred) => { trace.push(`leave:${id}`); leaves.push(cred); };
 
   controller.attach(context);
+  controller.setForeground(true);
   let state;
   const unsubscribe = controller.subscribe((snapshot) => { state = snapshot.state; });
   await flush();
@@ -190,6 +204,7 @@ async function testVoiceSession() {
   assert.ok(trace.indexOf('leave:late') < trace.indexOf('enter:one'));
   assert.ok(!trace.includes('rtc:late'), 'cancelled enter never opens RTC');
   assert.equal(state, CallState.CONNECTED);
+  assert.equal(trace.filter((event) => event === 'task:start').length, 1);
 
   unsubscribe();
   assert.equal(storage.get('oopzInCall'), true, 'detaching the UI keeps the call');
@@ -219,6 +234,7 @@ async function testVoiceSession() {
   assert.ok(trace.indexOf('renew:one') < trace.indexOf('leave:one'));
   assert.ok(trace.indexOf('leave:one') < trace.indexOf('enter:two'));
   assert.equal(state, CallState.CONNECTED);
+  assert.equal(trace.filter((event) => event === 'task:stop').length, 1);
 
   const afterLogout = deferred();
   store.session.refresh = () => afterLogout.promise;
@@ -233,7 +249,8 @@ async function testVoiceSession() {
   assert.ok(!trace.includes('token:ignored'));
   assert.deepEqual(leaves, [oldCred, oldCred, oldCred], 'cleanup uses the credentials that joined each room');
   assert.equal(trace.filter((event) => event === 'leave:two').length, 1);
-  console.log('VoiceSessionController: late enter, switch/logout ordering, single-flight renewal and mute recovery passed');
+  assert.equal(trace.filter((event) => event === 'task:stop').length, 2);
+  console.log('VoiceSessionController: late enter, single-flight renewal, switch/logout and background task cleanup passed');
 }
 
 async function testAppStore() {
@@ -259,6 +276,14 @@ async function testAppStore() {
     unsubscribeSecond();
     await emit();
     assert.deepEqual([first, second], [1, 2], method);
+    let sameCallbackHits = 0;
+    const onChange = () => { sameCallbackHits++; };
+    const unsubscribeShared = store[method](onChange);
+    const unsubscribeOther = store[method](onChange);
+    unsubscribeShared();
+    await emit();
+    unsubscribeOther();
+    assert.equal(sameCallbackHits, 1, method + ' isolates registrations sharing a callback');
   }
   console.log('AppStore: theme, presence, chat and admin subscriptions and isolated disposal passed');
 }
@@ -280,15 +305,25 @@ function monitor() {
 async function testVoiceRoute() {
   for (const api of [13, 20, 26]) {
     const manager = monitor();
+    let active = false;
+    let activations = 0;
+    let deactivations = 0;
+    manager.isAudioSessionActivated = () => active;
+    manager.activateAudioSession = async () => { active = true; activations++; };
+    manager.deactivateAudioSession = async () => { active = false; deactivations++; };
+    manager.setAudioSessionScene = nothing;
     const streams = {
       ...monitor(), getCurrentAudioRendererInfoArraySync: () => [], getCurrentAudioCapturerInfoArraySync: () => []
     };
     const renderer = monitor();
+    if (api < 18) delete renderer.off;
     const capturer = monitor();
     const audio = {
       getAudioManager: () => ({ getSessionManager: () => manager, getStreamManager: () => streams }),
       StreamUsage: { STREAM_USAGE_VOICE_COMMUNICATION: 1, STREAM_USAGE_VIDEO_COMMUNICATION: 2 },
       SourceType: { SOURCE_TYPE_VOICE_COMMUNICATION: 1, SOURCE_TYPE_MIC: 2 },
+      AudioConcurrencyMode: { CONCURRENCY_MIX_WITH_OTHERS: 0 },
+      AudioSessionScene: { AUDIO_SESSION_SCENE_MEDIA: 0 },
       InterruptType: { INTERRUPT_TYPE_BEGIN: 1, INTERRUPT_TYPE_END: 2 },
       InterruptHint: { INTERRUPT_HINT_PAUSE: 2, INTERRUPT_HINT_STOP: 3, INTERRUPT_HINT_RESUME: 1 },
       AudioSessionDeactivatedReason: { DEACTIVATED_TIMEOUT: 1 },
@@ -304,6 +339,7 @@ async function testVoiceRoute() {
     const route = new (load('voice/VoiceAudioRoute').VoiceAudioRoute)();
     const focus = [];
     route.begin({}, nothing, 'standard', (change) => focus.push(change));
+    await route.activateMixing();
     route.observeCallStreams(renderer);
     route.observeCallStreams(renderer, capturer);
     assert.ok(manager.callbacks.has('audioSessionDeactivated'));
@@ -311,16 +347,130 @@ async function testVoiceRoute() {
     assert.ok(renderer.callbacks.has('audioInterrupt') && capturer.callbacks.has('audioInterrupt'));
     capturer.emit('audioInterrupt', { eventType: 1, hintType: 2 });
     renderer.emit('audioInterrupt', { eventType: 2, hintType: 1 });
+    active = false;
     manager.emit('audioSessionDeactivated', { reason: 1 });
+    await route.activateMixing();
     if (api >= 20) manager.emit('audioSessionStateChanged', { stateChangeHint: 1 });
     assert.deepEqual(focus, api >= 20 ? ['interrupted', 'resumed', 'timed-out', 'interrupted'] :
       ['interrupted', 'resumed', 'timed-out']);
     await route.close();
-    assert.ok([manager, streams, renderer, capturer].every((source) => source.callbacks.size === 0));
+    assert.deepEqual([active, activations, deactivations], [false, 2, 1]);
+    assert.ok([manager, streams, capturer].every((source) => source.callbacks.size === 0));
+    assert.equal(renderer.callbacks.size, api < 18 ? 1 : 0);
+    renderer.emit('audioInterrupt', { eventType: 1, hintType: 2 });
+    // Older renderers drop their native listener on stream release. A queued callback is ignored.
+    assert.equal(focus.length, api >= 20 ? 4 : 3);
   }
   console.log('VoiceAudioRoute: focus/deactivation isolation, registration and disposal at API 13/20/26 passed');
+}
+
+async function testChatTimeline() {
+  const protocol = runtime({
+    '@kit.ArkTS': {}, '@kit.PerformanceAnalysisKit': logger,
+    'oopz/OopzKeyMaterial': {}, 'oopz/OopzCrypto': {}, 'oopz/Md5': {}, 'oopz/OopzHttp': {}, 'oopz/OopzToken': {}
+  }).load('oopz/OopzSession');
+  const { load, storage } = runtime({ ...storeMocks(), 'oopz/OopzSession': { ...protocol, OopzSession: MockSession } });
+  const store = load('store/AppStore').AppStore.get();
+  const channel = 'timeline';
+  const { ChatMessageDataSource } = load('components/ChatMessageDataSource');
+  const source = new ChatMessageDataSource();
+  const events = [];
+  const changes = {
+    onDataAdd: (index) => events.push(`add:${index}:${source.getData(index).content.messageId}`),
+    onDataChange: (index) => events.push(`change:${index}`),
+    onDataDelete: (index) => events.push(`delete:${index}`),
+    onDataReloaded: () => events.push('reload')
+  };
+  const items = () => store.messagesByChannel.get(channel) ?? [];
+  const messageContext = {
+    selfUid: 'self', findPerson: () => undefined, isRecalled: (messageId) => store.isChatMessageRecalled(channel, messageId)
+  };
+  const sync = () => source.update(items(), messageContext);
+  source.registerDataChangeListener(changes);
+  let fastAppends = 0;
+  store.subscribeChat((_channel, _change, _id, appended) => {
+    if (appended && items().length === source.totalCount() + 1 && source.append(appended, messageContext) !== undefined) {
+      fastAppends++;
+    } else {
+      sync();
+    }
+  });
+
+  const message = (messageId, timestampMs, fields = {}) => ({
+    areaId: 'area', channelId: channel, messageId, clientMessageId: '', senderUid: 'self',
+    content: messageId || String.fromCodePoint(0x103200), timestampMs, attachments: [], ...fields
+  });
+  let sendCalls = 0;
+  const temporary = message('', 20, { clientMessageId: 'tmp' });
+  store.session.sendChannelMessage = async () => { sendCalls++; return temporary; };
+  await store.sendChannelMessage('area', channel, temporary.content, { clientMessageId: temporary.clientMessageId });
+  assert.deepEqual(events.splice(0), ['add:0:']);
+  const row = source.getData(0);
+  const key = row.key;
+  assert.equal(row.content.textRuns[0].oopzEmoji, true);
+
+  const acknowledged = { ...temporary, messageId: 'server-id' };
+  store.ws.callbacks.onChatMessage(acknowledged);
+  await flush();
+  assert.equal(source.getData(0), row, 'WS acknowledgement keeps the observed row');
+  assert.equal(row.key, key);
+  assert.equal(row.content.messageId, 'server-id');
+  assert.deepEqual(events.splice(0), ['change:0']);
+  assert.equal((await store.sendChannelMessage('area', channel, temporary.content, { clientMessageId: 'tmp' })).messageId,
+    'server-id');
+  assert.equal(sendCalls, 1, 'retry deduplicates an acknowledged client ID');
+
+  // This is a metadata-only history copy. It must keep the client identity and emoji content.
+  store.session.getChannelMessages = async () => [{ ...acknowledged, clientMessageId: '' }];
+  await store.loadChannelMessages('area', channel);
+  assert.equal(items().length, 1);
+  assert.equal(store.getChatMessage(channel, 'server-id').clientMessageId, 'tmp');
+  assert.equal(source.getData(0), row);
+  store.setThemeMode(undefined, 'light');
+  storage.set('oopzChatEmojiFontReady', true);
+  sync();
+  assert.equal(source.getData(0).key, key);
+  assert.deepEqual(events.splice(0), []);
+  const timeline = readFileSync(join(sources, 'components/ChatTimeline.ets'), 'utf8');
+  assert.match(timeline, /\(message: ChatMessageItem\) => message\.key\)/);
+  const rowSource = readFileSync(join(sources, 'components/ChatMessageRow.ets'), 'utf8');
+  assert.match(rowSource, /@StorageProp\('oopzIsDark'\)/);
+  assert.match(rowSource, /@StorageProp\('oopzChatEmojiFontReady'\)/);
+
+  const history = deferred();
+  store.session.getChannelMessages = () => history.promise;
+  const refresh = store.loadChannelMessages('area', channel);
+  const reply = message('reply', 30, { referenceMessageId: 'server-id', senderUid: 'other' });
+  store.ws.callbacks.onChatMessage(reply);
+  await flush();
+  assert.deepEqual(events.splice(0), ['add:1:reply']);
+  assert.equal(fastAppends, 2, 'new messages append without reconciling the entire timeline');
+  const replyRow = source.getData(1);
+  assert.equal(replyRow.content.reference.excerpt, '[表情]');
+  history.resolve([message('older', 10), { ...acknowledged, clientMessageId: '' }]);
+  await refresh;
+  assert.deepEqual(events.splice(0), ['add:0:older']);
+  assert.equal(source.indexOf(key), 1, 'prepending history retains the anchor key');
+  assert.equal(source.getData(2), replyRow, 'concurrent message survives history refresh');
+
+  store.ws.callbacks.onMessageRecall('area', channel, 'server-id');
+  assert.equal(source.indexOf(key), -1);
+  assert.equal(source.getData(1), replyRow);
+  assert.equal(replyRow.content.reference.excerpt, '引用的消息已撤回');
+  assert.deepEqual(events.splice(0), ['delete:1', 'change:1']);
+  store.ws.callbacks.onChatMessage(acknowledged);
+  await flush();
+  assert.equal(source.indexOf(key), -1, 'late WS echo cannot resurrect a recalled message');
+  assert.deepEqual(events.splice(0), []);
+  source.reset();
+  assert.deepEqual(events.splice(0), ['reload']);
+  source.unregisterDataChangeListener(changes);
+  sync();
+  assert.deepEqual(events, []);
+  console.log('ChatMessageDataSource: append/update/delete/reload, client-to-server key, theme/font, history and recall passed');
 }
 
 await testVoiceSession();
 await testAppStore();
 await testVoiceRoute();
+await testChatTimeline();
