@@ -1,5 +1,5 @@
-import { deviceInfo } from '@kit.BasicServicesKit';
 import { uiMaterial } from '@kit.ArkUI';
+import { supportsHarmonyVersion } from './PlatformCompat';
 
 // Application colors for light and dark themes.
 export interface ThemePalette {
@@ -12,7 +12,6 @@ export interface ThemePalette {
   tint: string;
   border: string;
   borderSubtle: string;
-  specularBorder: string;
   accent: string;
   accentSoft: string;
   accentText: string;
@@ -23,17 +22,10 @@ export interface ThemePalette {
   textMuted: string;
   dangerFill: string;
   dangerText: string;
+  dangerForeground: string;
   warn: string;
   warnSoft: string;
-  glass: string;
-  glassStrong: string;
-  glowTop: string;
-  glowBottom: string;
-  scrimStart: string;
-  scrimMid: string;
-  scrimEnd: string;
   shadowColor: string;
-  blurColorMode: ThemeColorMode;
   isDark: boolean;
 }
 
@@ -45,9 +37,8 @@ export const DARK_THEME: ThemePalette = {
   surfaceSolid: '#212528',
   surfaceAlt: '#2C3134',
   tint: '#293A37',
-  border: '#41474B',
-  borderSubtle: '#33383B',
-  specularBorder: '#47CBEEE3',
+  border: '#545D61',
+  borderSubtle: '#3D4548',
   accent: '#A5E4D0',
   accentSoft: '#2B403C',
   accentText: '#142B25',
@@ -58,17 +49,10 @@ export const DARK_THEME: ThemePalette = {
   textMuted: '#A5AEAA',
   dangerFill: '#AA3547',
   dangerText: '#FFF6F6',
+  dangerForeground: '#FFB8B4',
   warn: '#F0C17C',
   warnSoft: '#3F3428',
-  glass: '#D0222629',
-  glassStrong: '#EB222629',
-  glowTop: '#22A5E4D0',
-  glowBottom: '#12D8BBA0',
-  scrimStart: '#EB181B1E',
-  scrimMid: '#85181B1E',
-  scrimEnd: '#1A181B1E',
   shadowColor: '#42000000',
-  blurColorMode: ThemeColorMode.DARK,
   isDark: true
 };
 
@@ -77,12 +61,11 @@ export const LIGHT_THEME: ThemePalette = {
   rail: '#E8EAEB',
   canvasTint: '#F0F1F1',
   surface: '#F3F2EF',
-  surfaceSolid: '#FCFBF8',
+  surfaceSolid: '#FFFFFF',
   surfaceAlt: '#E9E9E6',
   tint: '#E4EEE9',
-  border: '#D5D8D5',
-  borderSubtle: '#E0E1DE',
-  specularBorder: '#F0FFFFFF',
+  border: '#BFC5C1',
+  borderSubtle: '#D3D7D3',
   accent: '#136451',
   accentSoft: '#D8EAE4',
   accentText: '#FFFFFF',
@@ -93,19 +76,33 @@ export const LIGHT_THEME: ThemePalette = {
   textMuted: '#596360',
   dangerFill: '#AC3748',
   dangerText: '#FFFFFF',
+  dangerForeground: '#942838',
   warn: '#8A591F',
   warnSoft: '#F5EADB',
-  glass: '#DEF9F8F4',
-  glassStrong: '#F0FCFBF8',
-  glowTop: '#188AC8B5',
-  glowBottom: '#18DFC1A5',
-  scrimStart: '#CC0F172A',
-  scrimMid: '#660F172A',
-  scrimEnd: '#140F172A',
   shadowColor: '#1A0F172A',
-  blurColorMode: ThemeColorMode.LIGHT,
   isDark: false
 };
+
+export class RoomCoverColors {
+  static readonly surface: string = '#22312E';
+  static readonly title: string = '#FFFFFF';
+  static readonly detail: string = '#E0E9E5';
+  static readonly speaking: string = '#A5ECCC';
+  static readonly scrimBottom: string = '#F0212D2A';
+  static readonly scrimMiddle: string = '#DF212D2A';
+  static readonly scrimTop: string = '#39212D2A';
+}
+
+export class MediaViewerColors {
+  static readonly surface: string = '#161B1B';
+  static readonly scrim: string = '#A6121616';
+  static readonly control: string = '#313B39';
+  static readonly border: string = '#5A6462';
+  static readonly text: string = '#F4F7F6';
+  static readonly progress: string = '#A5E4D0';
+}
+
+export const DIALOG_SCRIM = '#64000000';
 
 export function getTheme(isDark: boolean): ThemePalette {
   return isDark ? DARK_THEME : LIGHT_THEME;
@@ -121,24 +118,17 @@ export function resolveIsDark(mode: string, systemIsDark: boolean): boolean {
   return systemIsDark;
 }
 
-export function supportsImmersiveLight(): boolean {
-  if (!deviceInfo.apiAvailable('26.0.0')) {
-    return false;
-  }
-  try {
-    return uiMaterial.isImmersiveMaterialSupported();
-  } catch {
-    return false;
-  }
-}
-
 let popupMaterial: uiMaterial.Material | undefined;
 
-export function nativePopupMaterial(enabled: boolean): uiMaterial.Material | undefined {
-  if (!deviceInfo.apiAvailable('26.0.0')) return undefined;
-  if (!enabled || !supportsImmersiveLight()) return uiMaterial.Material.empty;
-  if (popupMaterial === undefined) {
-    popupMaterial = new uiMaterial.ImmersiveMaterial({ style: uiMaterial.ImmersiveStyle.THICK });
+export function nativePopupMaterial(): uiMaterial.Material | undefined {
+  if (popupMaterial !== undefined) return popupMaterial;
+  if (!supportsHarmonyVersion('26.0.0', 'SystemCapability.ArkUI.ArkUI.Full')) return undefined;
+  try {
+    if (uiMaterial.isImmersiveMaterialSupported()) {
+      popupMaterial = new uiMaterial.ImmersiveMaterial({ style: uiMaterial.ImmersiveStyle.THICK });
+    }
+  } catch {
+    return undefined;
   }
   return popupMaterial;
 }

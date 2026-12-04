@@ -1,14 +1,8 @@
-import { abilityAccessCtrl, common, Permissions } from '@kit.AbilityKit';
+import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
-import { audio } from '@kit.AudioKit';
-import { AVInputCastPicker, AVCastPickerState } from '@kit.AVSessionKit';
-import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { BusinessError, deviceInfo, pasteboard } from '@kit.BasicServicesKit';
-import { UIObserver, window } from '@kit.ArkUI';
-import { KeyCode } from '@kit.InputKit';
+import { UIObserver } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { PRODUCT_NAME } from 'BuildProfile';
-import type { AudioVolumeInfo, NativeRtcCall, RtcCallEvents, RtcRoom } from '../voice/NativeRtcCall';
 import { newChatClientMessageId, toChatReference } from '../oopz/OopzSession';
 import type {
   OopzArea, OopzChannelMember, OopzChatAttachment, OopzChatImage, OopzChatMessage, OopzChatReference, OopzPersonInfo,
@@ -18,47 +12,42 @@ import { rsaEncryptPassword, rsaSignBase64 } from '../oopz/OopzCrypto';
 import { ensureOopzEmojiFont, OOPZ_EMOJI_FONT_FAMILY } from '../oopz/OopzEmojiFont';
 import { extractAppId } from '../oopz/OopzToken';
 import { OOPZ_TEST_TOKEN, OOPZ_TEST_APPID } from '../oopz/OopzKeyMaterial';
-import { AppStore, DEFAULT_MIC_GAIN, MAX_MEMBER_GAIN, MAX_MIC_GAIN } from '../store/AppStore';
+import { AppStore, DEFAULT_MIC_GAIN, MAX_MIC_GAIN } from '../store/AppStore';
 import { AccountPanel } from '../components/AccountPanel';
 import { AreaAdminPanel, canOpenAreaAdmin } from '../components/AreaAdminPanel';
-import { BottomBar, BOTTOM_BAR_INSET } from '../components/BottomBar';
+import { BottomBar } from '../components/BottomBar';
 import { ChatEmojiPicker } from '../components/ChatEmojiPicker';
-import {
-  chatMessageExcerpt, ChatMessageActions, ChatMessageItem, ChatMessageRow, ChatReferenceStrip, ChatReferenceView,
-  ChatTextRun
-} from '../components/ChatMessageRow';
+import { chatReferenceView, ChatMessageContext, ChatMessageDataSource, ChatMessageItem } from '../components/ChatMessageDataSource';
+import { ChatMessageActions, ChatReferenceStrip } from '../components/ChatMessageRow';
+import { ChatTimeline } from '../components/ChatTimeline';
 import { ChatImageDraft, discardChatImage, pickChatImage } from '../components/ChatImagePicker';
 import { ChatImagePreview } from '../components/ChatImagePreview';
 import { LoginForm } from '../components/LoginForm';
 import { StartupCover } from '../components/StartupCover';
 import { VoiceGainSlider } from '../components/VoiceGainSlider';
-import { VoiceOutputPicker } from '../components/VoiceDevices';
-import { AppSpacing, getTheme, nativePopupMaterial } from '../common/Theme';
-import type { VoiceMode } from '../common/VoiceMode';
-import { PcTrayManager, TrayCallAction } from '../desktop/PcTrayManager';
-import { VoiceBackgroundTest, VoiceTaskState } from '../voice/VoiceBackgroundTest';
-import { VoiceAudioRoute, voiceDeviceName, VoiceRouteStatus, volumeLabel } from '../voice/VoiceAudioRoute';
+import { DESKTOP_BACK_TO_CHANNELS_ID, DesktopVoiceHeader } from '../components/DesktopVoiceHeader';
+import { MIC_GAIN_BUTTON_ID, VoiceCallControls } from '../components/VoiceCallControls';
+import { RoomMemberModel, VoiceMemberRow } from '../components/VoiceMemberRow';
+import { WindowBackground } from '../components/WindowBackground';
+import { IS_MATE90_EMULATOR } from '../common/BuildFlags';
+import { MOBILE_DOMAIN_RAIL_WIDTH, resolveWindowLayout, WindowLayout } from '../common/LayoutBreakpoints';
+import { AppSpacing, getTheme, RoomCoverColors } from '../common/Theme';
+import { windowSafeArea, WindowSafeAreaState } from '../common/WindowSafeArea';
+import { isContextMenuKey, WorkspaceShortcutKeys } from '../common/WorkspaceShortcuts';
+import { VoiceRouteStatus } from '../voice/VoiceAudioRoute';
+import { CallState, VoiceSessionController, VoiceSessionSnapshot } from '../voice/VoiceSessionController';
 
 const TAG = 'OopzNativeVoice';
-const MIC_PERMISSION: Permissions = 'ohos.permission.MICROPHONE';
-const IS_MATE90_EMULATOR = String(PRODUCT_NAME) === 'mate90Emulator';
-const KEEP_ALIVE_MS = 20000;
-const WIDE_BREAKPOINT_VP = 680;
-const PC_DOMAIN_BREAKPOINT_VP = 840;
-const PC_CHANNEL_BREAKPOINT_VP = 600;
-const PC_DOMAIN_RAIL_WIDTH = 64;
-const PC_CHANNEL_PANE_WIDTH = 224;
-const PC_CALL_BAR_COMPACT_VP = 506;
-const PC_CAPTION_HEIGHT = 40;
-const MOBILE_DOMAIN_RAIL_WIDTH = 56;
 const MOBILE_CHANNEL_PADDING = 8;
 const MOBILE_DOMAIN_TITLE_INDENT = 10;
-const SPEAK_HOLD_MS = 440;
-const REMOTE_SPEECH_MIN_VOLUME = 24;
-const REMOTE_SPEECH_SAMPLE_WINDOW_MS = 360;
-const INITIAL_PEER_SYNC_MS = 1600;
-
+const CHAT_COMPOSER_ID = 'chat-composer-input';
+const CHANNEL_FOCUS_PREFIX = 'channel-entry-';
+const AREA_SWITCHER_ID = 'channel-area-switcher';
 type MobilePane = 'channels' | 'room' | 'account';
+
+interface MobileShellView {
+  pane: MobilePane;
+}
 
 interface ChatAnchor {
   key: string;
@@ -76,14 +65,6 @@ interface ChannelMemberPreview {
   uid: string;
   name: string;
   avatar: string;
-}
-
-enum CallState {
-  IDLE,
-  JOINING,
-  CONNECTED,
-  RECONNECTING,
-  LEAVING
 }
 
 interface ChannelCard {
@@ -115,220 +96,14 @@ function isDomainHome(channel: ChannelCard): boolean {
   return group === '' || group === '无分类' || group === '未分类';
 }
 
-function splitOopzEmojiRuns(text: string): ChatTextRun[] {
-  const runs: ChatTextRun[] = [];
-  let plain = '';
-  for (const character of text) {
-    const codepoint = character.codePointAt(0) ?? 0;
-    if (codepoint < 0x103200 || codepoint > 0x10320f) {
-      plain += character;
-      continue;
-    }
-    if (plain.length > 0) runs.push({ text: plain, oopzEmoji: false });
-    plain = '';
-    runs.push({ text: character, oopzEmoji: true });
-  }
-  if (runs.length > 0 && plain.length > 0) runs.push({ text: plain, oopzEmoji: false });
-  return runs;
-}
-
-function formatChatTime(tsMs: number): string {
-  if (tsMs <= 0) {
-    return '';
-  }
-  const d = new Date(tsMs);
-  const pad = (n: number): string => n < 10 ? `0${n}` : String(n);
-  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-function cleanChatContent(content: string, hasAttachments: boolean): string {
-  const trimmed = content.trim();
-  if (hasAttachments && /^!\[IMAGEw\d*h\d*\]\([^)]+\)$/i.test(trimmed)) {
-    return '';
-  }
-  if (hasAttachments) {
-    return trimmed.replace(/!\[IMAGEw\d*h\d*\]\([^)]+\)/gi, '').trim();
-  }
-  return trimmed;
-}
-
-@Observed
-class RoomMemberModel {
-  uid: string;
-  pid: number;
-  name: string;
-  avatar: string;
-  isSelf: boolean;
-  speaking: boolean;
-  muted: boolean;
-  screenSharing: boolean;
-  volume: number;
-  localMuted: boolean;
-  expanded: boolean;
-
-  constructor(uid: string, pid: number, name: string, avatar: string, isSelf: boolean, speaking: boolean,
-    muted: boolean, screenSharing: boolean, volume: number, localMuted: boolean, expanded: boolean) {
-    this.uid = uid;
-    this.pid = pid;
-    this.name = name;
-    this.avatar = avatar;
-    this.isSelf = isSelf;
-    this.speaking = speaking;
-    this.muted = muted;
-    this.screenSharing = screenSharing;
-    this.volume = volume;
-    this.localMuted = localMuted;
-    this.expanded = expanded;
-  }
-}
-
-@Component
-struct MemberRow {
-  @ObjectLink item: RoomMemberModel;
-  @Prop inCurrentCall: boolean = false;
-  @Prop isDark: boolean = true;
-  @Prop compact: boolean = false;
-  onToggleExpand: (uid: string) => void = () => {};
-  onSelectVolume: (pid: number, vol: number) => void = () => {};
-  onToggleLocalMute: (pid: number) => void = () => {};
-
-  build() {
-    Column({ space: 8 }) {
-      Row({ space: 10 }) {
-        Stack() {
-          Column() {
-            Text(this.item.name.length > 0 ? this.item.name.slice(0, 1).toUpperCase() : 'U')
-              .fontSize(14)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(getTheme(this.isDark).accent)
-          }
-          .width(38)
-          .height(38)
-          .borderRadius(19)
-          .backgroundColor(getTheme(this.isDark).surfaceAlt)
-          .justifyContent(FlexAlign.Center)
-
-          if (this.item.avatar.length > 0) {
-            Image(this.item.avatar)
-              .width(38)
-              .height(38)
-              .borderRadius(19)
-              .objectFit(ImageFit.Cover)
-          }
-        }
-        .width(38)
-        .height(38)
-        .border({
-          width: this.item.speaking ? 2 : 0,
-          color: getTheme(this.isDark).speaking
-        })
-        .shadow(this.item.speaking
-          ? { radius: 12, color: getTheme(this.isDark).speakingSoft }
-          : { radius: 0, color: Color.Transparent })
-        .borderRadius(19)
-
-        Column({ space: 2 }) {
-          Row({ space: 6 }) {
-            Text(this.item.isSelf ? `${this.item.name}（我）` : this.item.name)
-              .fontSize(14)
-              .fontWeight(this.item.speaking ? FontWeight.Medium : FontWeight.Normal)
-              .fontColor(getTheme(this.isDark).text)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-            if (this.item.localMuted && !this.item.isSelf) {
-              Text('已屏蔽')
-                .fontSize(10)
-                .fontColor(getTheme(this.isDark).warn)
-                .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                .borderRadius(8)
-                .backgroundColor(getTheme(this.isDark).warnSoft)
-            } else if (this.item.volume !== 100 && !this.item.isSelf) {
-              Text(`${this.item.volume}%`)
-                .fontSize(10)
-                .fontColor(getTheme(this.isDark).accent)
-                .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                .borderRadius(8)
-                .backgroundColor(getTheme(this.isDark).accentSoft)
-            }
-          }
-
-          if (!this.compact && this.item.pid > 0 && !this.item.isSelf && this.inCurrentCall) {
-            Text('点击调节音量或单独屏蔽')
-              .fontSize(11)
-              .fontColor(getTheme(this.isDark).textMuted)
-          }
-        }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start)
-
-        Row({ space: 5 }) {
-          if (this.item.muted) {
-            SymbolGlyph($r('sys.symbol.mic_slash'))
-              .fontSize(16)
-              .fontColor([getTheme(this.isDark).textMuted])
-              .accessibilityText('已闭麦')
-          } else if (this.item.speaking) {
-            Row()
-              .width(7)
-              .height(7)
-              .borderRadius(4)
-              .backgroundColor(getTheme(this.isDark).speaking)
-            Text('正在说话').fontSize(12).fontWeight(FontWeight.Medium)
-              .fontColor(getTheme(this.isDark).speaking)
-          } else if (this.item.screenSharing) {
-            Text('共享屏幕中').fontSize(12).fontColor(getTheme(this.isDark).textMuted)
-          }
-        }
-      }
-      .width('100%')
-      .onClick(() => {
-        if (!this.item.isSelf && this.item.pid > 0 && this.inCurrentCall) {
-          this.onToggleExpand(this.item.uid);
-        }
-      })
-
-      if (this.item.expanded && !this.item.isSelf && this.item.pid > 0 && this.inCurrentCall) {
-        Column({ space: 4 }) {
-          VoiceGainSlider({
-            label: '成员播放音量',
-            value: this.item.volume,
-            max: MAX_MEMBER_GAIN,
-            isDark: this.isDark,
-            onGainChange: (vol: number, _commit: boolean) => { this.onSelectVolume(this.item.pid, vol); }
-          })
-          Button(this.item.localMuted ? '取消屏蔽' : '屏蔽TA')
-            .height(30)
-            .fontSize(12)
-            .borderRadius(8)
-            .backgroundColor(this.item.localMuted ? getTheme(this.isDark).accent : getTheme(this.isDark).warnSoft)
-            .fontColor(this.item.localMuted ? getTheme(this.isDark).accentText : getTheme(this.isDark).warn)
-            .onClick(() => { this.onToggleLocalMute(this.item.pid); })
-        }
-        .width('100%')
-        .alignItems(HorizontalAlign.Start)
-        .padding({ left: 48, top: 2 })
-      }
-    }
-    .width('100%')
-    .padding({ top: 9, bottom: 9, left: this.compact ? 10 : 4, right: this.compact ? 10 : 4 })
-    .backgroundColor(this.compact ? getTheme(this.isDark).surface : Color.Transparent)
-    .borderRadius(this.compact ? 9 : 0)
-    .border({ width: this.compact ? 0 : { bottom: 1 }, color: getTheme(this.isDark).borderSubtle })
-  }
-}
-
 @Entry
 @Component
 struct NativeVoice {
   @State private checkingSession: boolean = true;
   @State private showLogin: boolean = false;
   private startupCoverEnabled: boolean = false;
-  @State private pageWidth: number = 390;
   @State private mobilePane: MobilePane = 'channels';
   @State private desktopPane: 'room' | 'account' | 'settings' = 'room';
-  @State private captionMerged: boolean = false;
-  @State private captionInset: number = 0;
-  @State private sdkVersion: string = '';
 
   // Oopz data states
   @State private signedIn: boolean = false;
@@ -343,11 +118,16 @@ struct NativeVoice {
   @State private channelCards: ChannelCard[] = [];
   @State private expandedChannels: string[] = [];
   @State private emojiPickerOpen: boolean = false;
-  @State private mediaInputMenuOpen: boolean = false;
+  @State private domainMenuOpen: boolean = false;
+  @State private channelMenuId: string = '';
+  @State @Watch('onMediaInputMenuChange') private mediaInputMenuOpen: boolean = false;
   @State private roomMembers: RoomMemberModel[] = [];
-  @State private chatMessages: ChatMessageItem[] = [];
+  @State private chatMessageCount: number = 0;
+  private readonly chatMessages = new ChatMessageDataSource();
+  private chatCache?: OopzChatMessage[];
   @State private unreadChatChannelIds: string[] = [];
   @State private chatInput: string = '';
+  private chatComposerFocused: boolean = false;
   @State private chatReply?: OopzChatReference = undefined;
   @State private chatImage?: ChatImageDraft = undefined;
   private chatImagePayload?: OopzChatImage;
@@ -376,7 +156,10 @@ struct NativeVoice {
   private chatFirstVisible: number = 0;
   private chatLastVisible: number = 0;
   private anchors: ChatAnchor[] = [];
-  @State private oopzEmojiFontReady: boolean = false;
+  private historyAnchor?: ChatAnchor;
+  private seekingHistoryAnchor: boolean = false;
+  private exhaustedHistoryCursor: string = '';
+  @StorageProp('oopzChatEmojiFontReady') private oopzEmojiFontReady: boolean = false;
   @State private oopzEmojiFontLoading: boolean = false;
   @State private loadingChat: boolean = false;
   @State private sendingChat: boolean = false;
@@ -389,7 +172,7 @@ struct NativeVoice {
   @State private state: CallState = CallState.IDLE;
   @State private notice: string = '';
   @State private peers: number = 0;
-  @State private capturing: boolean = false;
+  @State private callNotice: string = '';
   @State private muted: boolean = false;
   @State private speakerMuted: boolean = false;
   @State private rates: string = '';
@@ -398,77 +181,36 @@ struct NativeVoice {
 
   @StorageProp('oopzIsDark') private isDark: boolean = true;
   @StorageProp('oopzIsPc') private isPc: boolean = false;
-  @StorageProp('oopzImmersiveLight') private immersiveLight: boolean = true;
-  @StorageProp('oopzMicGain') @Watch('applyMicGain') private micGain: number = DEFAULT_MIC_GAIN;
+  @StorageProp('oopzWindowSafeArea') @Watch('onWindowGeometryChange')
+  private safeArea: WindowSafeAreaState = new WindowSafeAreaState();
+  @State private layout: WindowLayout = resolveWindowLayout(deviceInfo.deviceType, 0, 0);
+  @StorageProp('oopzMicGain') private micGain: number = DEFAULT_MIC_GAIN;
   @StorageProp('oopzAppForeground') @Watch('updateForeground') private foreground: boolean = false;
   @StorageProp('oopzSelfName') private selfName: string = '';
   @StorageProp('oopzSelfAvatar') private selfAvatar: string = '';
   @StorageProp('oopzCallChannelName') private activeCallName: string = '';
-  @StorageProp('oopzMicCue') private micCue: boolean = false;
-  @StorageProp('oopzPeerCue') private peerCue: boolean = true;
-
   private readonly store: AppStore = AppStore.get();
+  private readonly voice: VoiceSessionController = VoiceSessionController.get();
+  @StorageProp('oopzSdkVersion') private sdkVersion: string = '';
+  private subscriptions: (() => void)[] = [];
+  private memberRevision: number = -1;
+  private readonly visibleMembersByPid = new Map<number, RoomMemberModel>();
   private readonly chatScroller: Scroller = new Scroller();
   private readonly channelScroller: Scroller = new Scroller();
   private readonly channelOffsets: Map<string, number> = new Map<string, number>();
   private paneBeforeAccount: MobilePane = 'channels';
-  private rtc?: NativeRtcCall;
-  private callVoiceMode: VoiceMode = 'standard';
-  private fallbackCleanup?: Promise<void>;
-  private captionWindow?: window.Window;
-  private originalCaptionHeight: number = PC_CAPTION_HEIGHT;
-  private captionObserverAttached: boolean = false;
-  private readonly voiceTask: VoiceBackgroundTest = new VoiceBackgroundTest();
-  private readonly voiceRoute: VoiceAudioRoute = new VoiceAudioRoute();
-  private observingCancellation: boolean = false;
+  private readonly mobilePaths: NavPathStack = new NavPathStack();
+  private readonly shortcutKeys = new WorkspaceShortcutKeys();
   private activePage: boolean = false;
   private adminPermissionRead: number = 0;
   private adminBack?: () => void;
-  private startingTask?: Promise<void>;
-  private taskAttempted: boolean = false;
-  private joinTimer: number = -1;
-  private keepAliveTimer: number = -1;
-  private speakDecayTimer: number = -1;
-  private hiddenAt: number = 0;
-  private lastStatsAt: number = 0;
-  private peerCuesAfter: number = Number.POSITIVE_INFINITY;
   private lastPresenceChannelId: string = '';
   private lastPresenceFetchAt: number = 0;
-  private joinGeneration: number = 0;
-
-  private readonly rtcPeerPids: Set<number> = new Set<number>();
-  private readonly remoteMutedPids: Set<number> = new Set<number>();
-  private readonly speakingHoldUntil: Map<number, number> = new Map<number, number>();
-  private readonly lastRemoteSpeechSample: Map<number, number> = new Map<number, number>();
-  private readonly userVolumeMap: Map<number, number> = new Map<number, number>();
-  private readonly userLocalMuteMap: Map<number, boolean> = new Map<number, boolean>();
   private readonly expandedUids: Set<string> = new Set<string>();
-
-  private readonly onCaptionRectChange = (rect: window.TitleButtonRect): void => {
-    this.captionInset = Math.max(0, rect.right + rect.width);
-  };
-
-  private readonly onTaskCancelled = (info: backgroundTaskManager.ContinuousTaskCancelInfo): void => {
-    if (!this.voiceTask.matchesTask(info.id)) {
-      return;
-    }
-    this.voiceTask.taskEnded();
-    if (info.reason === backgroundTaskManager.ContinuousTaskCancelReason.USER_CANCEL ||
-      info.reason === backgroundTaskManager.ContinuousTaskCancelReason.USER_CANCEL_REMOVE_NOTIFICATION) {
-      this.leave('已从系统通知结束语音');
-      return;
-    }
-    if (deviceInfo.apiAvailable('26.0.0')) {
-      if (info.detailedReason === backgroundTaskManager.ContinuousTaskDetailedCancelReason.SYSTEM_CANCEL_VOIP_NOT_RUNNING) {
-        this.reportTask('系统未检测到通话音频流，已结束后台任务');
-        return;
-      }
-    }
-    this.reportTask(`系统已结束后台任务（${info.reason}）`);
-  };
 
   aboutToAppear(): void {
     this.activePage = true;
+    this.onWindowGeometryChange();
     this.startupCoverEnabled = AppStorage.get<boolean>('oopzStartupCoverPending') === true;
     if (this.startupCoverEnabled) AppStorage.setOrCreate<boolean>('oopzStartupCoverPending', false);
     const context = this.getAbilityContext();
@@ -476,13 +218,14 @@ struct NativeVoice {
       this.store.bind(context);
       this.store.loadUiPrefs(context);
     }
-    this.store.setPresenceListener((areaId: string, _channelId: string) => {
+    this.subscriptions.push(this.store.subscribePresence((areaId: string, _channelId: string) => {
       if (areaId === this.selectedAreaId) {
         this.syncViewModels();
       }
-    });
+    }));
     this.syncUnreadChatChannels();
-    this.store.setChatListener((channelId: string, change: string, messageId?: string) => {
+    this.subscriptions.push(this.store.subscribeChat((channelId: string, change: string, messageId?: string,
+      appended?: OopzChatMessage) => {
       this.syncUnreadChatChannels();
       if (channelId === this.selectedChannelId) {
         if (change === 'recall' && this.chatReply && this.chatReply.messageId === messageId) {
@@ -495,73 +238,53 @@ struct NativeVoice {
           if (change === 'recall' && messageId === this.actionMessageId) this.closeChatAction();
           return;
         }
-        this.syncChatMessages();
+        this.syncChatMessages(false, change === 'history', appended);
       }
-    });
-    this.store.setAreaAdminListener((areaId: string, reason: string) => {
+    }));
+    this.subscriptions.push(this.store.subscribeAreaAdmin((areaId: string, reason: string) => {
       if (!this.activePage || areaId !== this.selectedAreaId) return;
       if (reason === 'area' || reason === 'role') {
         this.adminPermissionRead++;
         this.canManageArea = canOpenAreaAdmin(this.store.getAreaDetail(areaId));
-        if (!this.canManageArea) this.areaAdminOpen = false;
+        if (!this.canManageArea) this.setAreaAdminOpen(false);
       } else if (reason.startsWith('group_') || reason.startsWith('channel_')) {
         this.syncAdminChannels(areaId);
       }
       if (this.areaAdminOpen) this.adminRevision++;
-    });
-    PcTrayManager.get().setCallActionHandler((action: TrayCallAction) => {
-      this.handleTrayAction(action);
-    });
-    if (!IS_MATE90_EMULATOR) {
-      this.loadRtc();
-    }
-    if (deviceInfo.apiAvailable(15)) {
-      try {
-        backgroundTaskManager.on('continuousTaskCancel', this.onTaskCancelled);
-        this.observingCancellation = true;
-      } catch {
-        hilog.warn(0x0, TAG, 'Unable to observe task cancellation');
-      }
-    }
+    }));
+    this.subscriptions.push(this.voice.subscribe((snapshot: VoiceSessionSnapshot) => {
+      this.syncVoiceSession(snapshot);
+    }));
+    this.subscriptions.push(this.voice.subscribeSpeaking((pid: number, speaking: boolean) => {
+      const member = this.visibleMembersByPid.get(pid);
+      if (member !== undefined && member.speaking !== speaking) member.speaking = speaking;
+    }));
     this.bootstrap();
   }
 
   aboutToDisappear(): void {
     this.closeChatAction(false);
     this.detachChatLayoutObserver();
+    this.resetChatTimeline();
     this.resetChatAttachments();
-    this.restoreDesktopCaption();
+    if (this.isPc) windowSafeArea.setMergedCaption(false);
     this.activePage = false;
     this.store.setGripInteractionActive('voice-input-menu', false);
     this.store.setGripInteractionActive('voice-input-picker', false);
     this.store.setGripInteractionActive('voice-output-picker', false);
     this.store.setGripInteractionActive('voice-emoji', false);
-    this.store.setPresenceListener(undefined);
-    this.store.setChatListener(undefined);
-    this.store.setAreaAdminListener(undefined);
-    PcTrayManager.get().setCallActionHandler(undefined);
-    this.callKeepAlive();
-    this.stopSpeakDecayTimer();
-    if (deviceInfo.apiAvailable(15) && this.observingCancellation) {
-      try {
-        backgroundTaskManager.off('continuousTaskCancel', this.onTaskCancelled);
-      } catch {
-        hilog.warn(0x0, TAG, 'Unable to remove task observer');
-      }
-      this.observingCancellation = false;
-    }
-    if (this.state !== CallState.IDLE) {
-      this.leave();
-    }
-    this.store.ws.stop();
+    for (const unsubscribe of this.subscriptions) unsubscribe();
+    this.subscriptions = [];
+    this.visibleMembersByPid.clear();
   }
 
   onPageHide(): void {
-    this.restoreDesktopCaption();
+    this.shortcutKeys.reset();
+    if (this.isPc) windowSafeArea.setMergedCaption(false);
   }
 
   onPageShow(): void {
-    if (!this.checkingSession && !this.showLogin) this.attachDesktopCaption();
+    if (this.isPc && !this.checkingSession && !this.showLogin) windowSafeArea.setMergedCaption(true);
     if (AppStorage.get<boolean>('oopzRequestReturnRoom') === true) {
       AppStorage.setOrCreate<boolean>('oopzRequestReturnRoom', false);
       this.jumpToActiveRoom();
@@ -576,13 +299,53 @@ struct NativeVoice {
   }
 
   private backToParent(): boolean {
-    if (this.hasChatAction()) {
-      if (!this.recallBusy) this.closeChatAction();
+    if (this.dismissTopLayer(false)) return true;
+    if (this.isPc && this.desktopPane !== 'room') {
+      this.desktopPane = 'room';
       return true;
     }
-    if (this.areaAdminOpen) {
-      if (this.adminBack !== undefined) this.adminBack();
-      else this.closeAreaAdmin();
+    if (this.mobilePane === 'account') {
+      this.setMobilePane(this.paneBeforeAccount);
+      return true;
+    }
+    if (this.mobilePane !== 'channels' && (!this.isPc || !this.layout.splitChannels)) {
+      this.setMobilePane('channels');
+      return true;
+    }
+    return false;
+  }
+
+  private workspaceLayerOpen(): boolean {
+    return this.hasChatAction() || this.channelMenuId.length > 0 || this.domainMenuOpen || this.emojiPickerOpen ||
+      this.mediaInputMenuOpen || this.areaAdminOpen;
+  }
+
+  private micGainVisible(): boolean {
+    return this.showMicGain && ((this.isPc && this.layout.splitChannels) ||
+      (!this.areaAdminOpen && this.isViewingActiveRoom()));
+  }
+
+  private canCancelChatReply(): boolean {
+    return this.chatReply !== undefined && !this.sendingChat && this.chatPaneVisible();
+  }
+
+  private dismissTopLayer(includeReply: boolean): boolean {
+    if (this.hasChatAction()) {
+      if (!this.recallBusy) {
+        if (this.recallConfirming) this.recallConfirming = false;
+        else this.closeChatAction();
+      }
+      return true;
+    }
+    if (this.channelMenuId.length > 0) {
+      const id = this.channelMenuId;
+      this.channelMenuId = '';
+      this.restoreChannelFocus(id);
+      return true;
+    }
+    if (this.domainMenuOpen) {
+      this.domainMenuOpen = false;
+      this.restoreFocus(AREA_SWITCHER_ID);
       return true;
     }
     if (this.emojiPickerOpen) {
@@ -590,133 +353,164 @@ struct NativeVoice {
       return true;
     }
     if (this.mediaInputMenuOpen) {
-      this.setMediaInputMenuOpen(false);
+      this.mediaInputMenuOpen = false;
       return true;
     }
-    if (this.showMicGain && (this.isPc || this.isViewingActiveRoom())) {
+    if (this.areaAdminOpen) {
+      if (this.adminBack !== undefined) this.adminBack();
+      else this.closeAreaAdmin();
+      return true;
+    }
+    if (this.micGainVisible()) {
       this.showMicGain = false;
+      if (includeReply && !this.chatComposerFocused) this.restoreFocus(MIC_GAIN_BUTTON_ID);
       return true;
     }
-    if (this.isPc && this.desktopPane !== 'room') {
-      this.desktopPane = 'room';
-      return true;
-    }
-    if (this.mobilePane === 'account') {
-      this.mobilePane = this.paneBeforeAccount;
-      return true;
-    }
-    if (this.mobilePane !== 'channels' && (!this.isPc || !this.isWide())) {
-      this.mobilePane = 'channels';
+    if (includeReply && this.canCancelChatReply()) {
+      this.cancelChatReply();
       return true;
     }
     return false;
+  }
+
+  private handleWorkspaceKey(event: KeyEvent): void {
+    const layerOpen = this.workspaceLayerOpen();
+    const action = this.shortcutKeys.read(event, {
+      enabled: this.activePage && this.foreground && this.signedIn && !this.showLogin,
+      editingText: this.chatComposerFocused,
+      layerOpen: layerOpen,
+      dismissible: layerOpen || this.micGainVisible() || this.canCancelChatReply(),
+      callActive: this.state === CallState.CONNECTED || this.state === CallState.RECONNECTING,
+      canFocusChannels: this.mobilePane !== 'account' && this.desktopPane === 'room' && this.channelCards.length > 0
+    });
+    if (action === undefined) return;
+    event.stopPropagation();
+    switch (action) {
+      case 'escape': this.dismissTopLayer(true); break;
+      case 'microphone': this.voice.toggleMicrophone(); break;
+      case 'speaker': this.voice.toggleSpeaker(); break;
+      case 'channels': this.focusChannelList(); break;
+      case 'held': break;
+    }
+  }
+
+  private focusChannelList(): void {
+    if (!this.layout.splitChannels) this.setMobilePane('channels', false);
+    this.restoreChannelFocus(this.selectedChannelObj?.channelId ?? this.channelCards[0]?.channelId ?? '');
+  }
+
+  private restoreChannelFocus(channelId: string): void {
+    const areaId = this.selectedAreaId;
+    this.restoreFocus(CHANNEL_FOCUS_PREFIX + channelId, () => this.selectedAreaId === areaId);
+  }
+
+  private restoreFocus(id: string, available: () => boolean = () => true): void {
+    setTimeout(() => {
+      if (!this.activePage || !this.foreground || this.workspaceLayerOpen() || this.chatComposerFocused || !available()) return;
+      this.requestFocus(id);
+    }, 32);
+  }
+
+  private requestFocus(id: string): boolean {
+    try {
+      this.getUIContext().getFocusController().requestFocus(id);
+      return true;
+    } catch {
+      // A destination or virtual list row can disappear before its focus is restored.
+      return false;
+    }
+  }
+
+  private setMobilePane(pane: MobilePane, animate: boolean = true): void {
+    this.mobilePane = pane;
+    this.syncMobileNavigation(animate);
+  }
+
+  private setAreaAdminOpen(open: boolean): void {
+    if (this.areaAdminOpen === open) return;
+    this.areaAdminOpen = open;
+    if (!open) this.adminBack = undefined;
+    this.syncMobileNavigation();
+  }
+
+  private syncMobileNavigation(animate: boolean = true): void {
+    if (this.isPc || this.layout.splitChannels) return;
+    const desired: string[] = [];
+    if (this.mobilePane === 'room' || (this.mobilePane === 'account' && this.paneBeforeAccount === 'room')) {
+      desired.push('room');
+    }
+    if (this.mobilePane === 'account') desired.push('account');
+    if (this.areaAdminOpen) desired.push('admin');
+    const current = this.mobilePaths.getAllPathName();
+    let shared = 0;
+    while (shared < current.length && current[shared] === desired[shared]) shared++;
+    if (shared < current.length) {
+      const animateBack = animate && shared === desired.length;
+      if (shared === 0) this.mobilePaths.clear(animateBack);
+      else this.mobilePaths.popToIndex(shared - 1, animateBack);
+    }
+    for (let index = shared; index < desired.length; index++) {
+      this.mobilePaths.pushPath({ name: desired[index] }, animate && index === desired.length - 1);
+    }
   }
 
   private switchMobileTab(tab: string): void {
     if (tab === 'account' && this.mobilePane !== 'account') {
       this.paneBeforeAccount = this.mobilePane;
       this.emojiPickerOpen = false;
-      this.mobilePane = 'account';
+      this.setMobilePane('account');
     } else if (tab === 'voice') {
       this.emojiPickerOpen = false;
-      this.mobilePane = 'channels';
+      this.setMobilePane('channels');
     }
   }
 
   private updateForeground(): void {
-    if (!this.activePage) return;
-    if (!this.foreground) {
-      this.hiddenAt = Date.now();
-      this.lastStatsAt = 0;
-      hilog.info(0x0, TAG, 'Native app background, state=%{public}d task=%{public}d',
-        this.state, this.voiceTask.isRunning() ? 1 : 0);
-    } else if (this.hiddenAt > 0) {
-      const seconds = Math.round((Date.now() - this.hiddenAt) / 1000);
-      this.hiddenAt = 0;
-      this.lastStatsAt = 0;
-      hilog.info(0x0, TAG, 'Native app foreground after %{public}d seconds, state=%{public}d', seconds, this.state);
-      this.resumeCallAudio();
-      this.alignChatAfterLayout();
-    }
+    if (!this.foreground) this.shortcutKeys.reset();
+    if (this.activePage && this.foreground) this.alignChatAfterLayout();
   }
 
   private getAbilityContext(): common.UIAbilityContext | undefined {
     return this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
   }
 
-  private attachDesktopCaption(): void {
-    if (!this.isPc || this.captionWindow !== undefined) return;
-    try {
-      const mainWindow = this.getAbilityContext()?.windowStage.getMainWindowSync();
-      if (mainWindow === undefined) return;
-      this.originalCaptionHeight = mainWindow.getWindowDecorHeight();
-      mainWindow.setWindowDecorVisible(false);
-      this.captionWindow = mainWindow;
-      mainWindow.setWindowDecorHeight(PC_CAPTION_HEIGHT);
-      this.onCaptionRectChange(mainWindow.getTitleButtonRect());
-      mainWindow.on('windowTitleButtonRectChange', this.onCaptionRectChange);
-      this.captionObserverAttached = true;
-      this.captionMerged = true;
-    } catch {
-      this.restoreDesktopCaption();
+  private onWindowGeometryChange(): void {
+    const width = this.safeArea.contentWidth;
+    const height = this.safeArea.contentHeight;
+    if (width <= 0) return;
+    const next = resolveWindowLayout(deviceInfo.deviceType, width, height);
+    const previous = this.layout;
+    const splitChanged = next.splitChannels !== previous.splitChannels;
+    if (!splitChanged && next.widthClass === previous.widthClass && next.compactHeight === previous.compactHeight &&
+      next.compactChat === previous.compactChat &&
+      next.hideChatNavigation === previous.hideChatNavigation) return;
+    const restoreComposer = splitChanged && !this.isPc && this.chatComposerFocused;
+    if (splitChanged) {
+      this.domainMenuOpen = false;
+      this.channelMenuId = '';
+      this.emojiPickerOpen = false;
+      if (this.isPc && !next.splitChannels && this.desktopPane === 'room' && this.selectedChannelObj !== undefined) {
+        this.mobilePane = 'room';
+      }
+      if (!this.isPc && this.chatLayoutObserver !== undefined && !this.followChatEnd) {
+        this.historyAnchor = this.captureChatAnchors()[0] ?? this.historyAnchor;
+        this.seekingHistoryAnchor = false;
+      }
+    }
+    this.layout = next;
+    if (splitChanged) {
+      this.syncMobileNavigation(false);
+      if (restoreComposer) {
+        const channelId = this.selectedChannelId;
+        this.restoreFocus(CHAT_COMPOSER_ID, () => this.mobilePane === 'room' && this.selectedChannelId === channelId);
+      }
+      if (this.isPc && next.splitChannels && this.desktopPane === 'room' && !this.areaAdminOpen &&
+        this.selectedChannelObj?.type === 'TEXT' && this.chatMessageCount === 0) this.loadSelectedChat();
     }
   }
 
-  private restoreDesktopCaption(): void {
-    const mainWindow = this.captionWindow;
-    if (mainWindow === undefined) return;
-    this.captionWindow = undefined;
-    this.captionMerged = false;
-    this.captionInset = 0;
-    if (this.captionObserverAttached) {
-      this.captionObserverAttached = false;
-      try {
-        mainWindow.off('windowTitleButtonRectChange', this.onCaptionRectChange);
-      } catch {
-        // The window may have already closed.
-      }
-    }
-    try {
-      mainWindow.setWindowDecorVisible(true);
-      mainWindow.setWindowDecorHeight(this.originalCaptionHeight);
-    } catch {
-      // A closing window no longer has a title bar to restore.
-    }
-  }
-
-  private async handleTrayAction(action: TrayCallAction): Promise<void> {
-    if (action === 'toggle_mute') {
-      if (this.state === CallState.CONNECTED || this.state === CallState.RECONNECTING) {
-        this.toggleMicrophone();
-      }
-    } else if (action === 'leave_call') {
-      if (this.state !== CallState.IDLE) {
-        await this.leave('已从系统托盘退出语音');
-      }
-    } else if (action === 'quit_app') {
-      if (this.state !== CallState.IDLE) {
-        await this.leave('正在退出应用');
-      }
-      await PcTrayManager.get().quitApp();
-    }
-  }
-
-  private isWide(): boolean {
-    return this.pageWidth >= (this.isPc ? PC_CHANNEL_BREAKPOINT_VP : WIDE_BREAKPOINT_VP);
-  }
-
-  private mobileBottomBarInset(): number {
-    return this.mobilePane === 'room' && this.selectedChannelObj?.type === 'TEXT' ? 0 : BOTTOM_BAR_INSET;
-  }
-
-  private showsDesktopDomainRail(): boolean {
-    return this.pageWidth >= PC_DOMAIN_BREAKPOINT_VP;
-  }
-
-  private isDesktopCallBarCompact(): boolean {
-    const railWidth = this.showsDesktopDomainRail() ? PC_DOMAIN_RAIL_WIDTH : 0;
-    const channelWidth = this.isWide() ? PC_CHANNEL_PANE_WIDTH : 0;
-    return this.pageWidth - railWidth - channelWidth < PC_CALL_BAR_COMPACT_VP;
+  private showsMobileBottomBar(pane: MobilePane): boolean {
+    return pane !== 'room' || this.selectedChannelObj?.type !== 'TEXT';
   }
 
   private callStateText(): string {
@@ -772,7 +566,13 @@ struct NativeVoice {
       return false;
     }
     return this.callAreaId === this.selectedAreaId && this.callChannelId === this.selectedChannelId &&
-      (this.mobilePane === 'room' || (this.isPc && this.isWide()));
+      (this.mobilePane === 'room' || (this.isPc && this.layout.splitChannels));
+  }
+
+  private chatPaneVisible(): boolean {
+    return !this.areaAdminOpen && this.selectedChannelObj?.type === 'TEXT' &&
+      (!this.isPc || this.desktopPane === 'room') && (this.mobilePane === 'room' ||
+        (this.isPc && this.layout.splitChannels));
   }
 
   private selectedArea(): OopzArea | undefined {
@@ -788,10 +588,10 @@ struct NativeVoice {
     try {
       await this.restoreSession();
       if (!this.activePage) return;
-      const selfTest = AppStorage.get<boolean>('oopzNativeSelfTest') === true;
-      const hasAutoCred = (AppStorage.get<string>('oopzAutoJwt') ?? '').length > 0 ||
+      const selfTest = IS_MATE90_EMULATOR && AppStorage.get<boolean>('oopzNativeSelfTest') === true;
+      const hasAutoCred = IS_MATE90_EMULATOR && ((AppStorage.get<string>('oopzAutoJwt') ?? '').length > 0 ||
         ((AppStorage.get<string>('oopzAutoPhone') ?? '').length > 0 &&
-          (AppStorage.get<string>('oopzAutoPass') ?? '').length > 0);
+          (AppStorage.get<string>('oopzAutoPass') ?? '').length > 0));
       if (!this.signedIn && !selfTest && !hasAutoCred) {
         this.showLogin = true;
         return;
@@ -814,20 +614,6 @@ struct NativeVoice {
     });
   }
 
-  private async loadRtc(): Promise<void> {
-    try {
-      const sdk = await import('../voice/NativeRtcCall');
-      if (!this.activePage) return;
-      this.sdkVersion = sdk.NativeRtcCall.sdkVersion();
-      AppStorage.setOrCreate<string>('oopzSdkVersion', this.sdkVersion);
-      this.rtc = new sdk.NativeRtcCall();
-      hilog.info(0x0, TAG, 'Native RTC SDK loaded %{public}s', this.sdkVersion);
-    } catch {
-      if (this.activePage) this.notice = '语音引擎加载失败';
-      hilog.error(0x0, TAG, 'Native RTC SDK load failed');
-    }
-  }
-
   private async restoreSession(): Promise<void> {
     try {
       const cred = this.store.session.getCred() ?? await this.store.restore();
@@ -841,6 +627,7 @@ struct NativeVoice {
 
   private async applyLaunch(): Promise<void> {
     if (!this.signedIn) {
+      if (!IS_MATE90_EMULATOR) return;
       const jwt = AppStorage.get<string>('oopzAutoJwt') ?? '';
       if (jwt.length > 0) {
         const person = AppStorage.get<string>('oopzAutoPerson') ?? '';
@@ -866,7 +653,7 @@ struct NativeVoice {
   }
 
   private async autoPickAndJoin(): Promise<void> {
-    if (!this.signedIn) return;
+    if (!IS_MATE90_EMULATOR || !this.signedIn) return;
     const areaName = AppStorage.get<string>('oopzAutoArea');
     if (areaName === undefined || areaName.length === 0) return;
     const targetArea = this.areas.find((a: OopzArea): boolean => a.name === areaName || a.areaId === areaName);
@@ -884,7 +671,7 @@ struct NativeVoice {
       return;
     }
     this.selectedChannelId = targetChannel.channelId;
-    this.mobilePane = 'room';
+    this.setMobilePane('room');
     this.syncViewModels();
     if (targetChannel.type === 'TEXT') {
       await this.loadSelectedChat();
@@ -918,14 +705,14 @@ struct NativeVoice {
       hilog.info(0x0, TAG, 'Oopz areas count=%{public}d', areas.length);
       if (areas.length === 0) {
         this.canManageArea = false;
-        this.areaAdminOpen = false;
+        this.setAreaAdminOpen(false);
         this.selectedAreaId = '';
         this.selectedChannelId = '';
         this.selectedAreaObj = undefined;
         this.selectedChannelObj = undefined;
         this.channelCards = [];
         this.roomMembers = [];
-        this.chatMessages = [];
+        this.resetChatTimeline();
         this.notice = '该账号没有已加入的域';
         return;
       }
@@ -953,8 +740,8 @@ struct NativeVoice {
     this.emojiPickerOpen = false;
     if (this.selectedAreaId !== areaId) this.canManageArea = false;
     this.closeChatAction(false);
-    this.areaAdminOpen = false;
-    if (advanceMobile) this.mobilePane = 'channels';
+    this.setAreaAdminOpen(false);
+    if (advanceMobile) this.setMobilePane('channels');
     this.selectedAreaId = areaId;
     this.refreshAdminPermission(areaId);
     this.readingRooms = true;
@@ -971,7 +758,7 @@ struct NativeVoice {
       this.notice = channels.length > 0 ? '' : '该域暂无可用频道';
       this.syncViewModels();
       this.restoreChannelPosition();
-      if (this.selectedChannelObj?.type === 'TEXT' && this.isPc && this.isWide()) {
+      if (this.selectedChannelObj?.type === 'TEXT' && this.isPc && this.layout.splitChannels) {
         await this.loadSelectedChat();
       }
     } catch (error) {
@@ -983,11 +770,11 @@ struct NativeVoice {
 
   private selectChannel(channelId: string): void {
     this.closeChatAction(false);
-    this.areaAdminOpen = false;
+    this.setAreaAdminOpen(false);
     this.rememberChannelPosition();
     this.emojiPickerOpen = false;
     this.selectedChannelId = channelId;
-    this.mobilePane = 'room';
+    this.setMobilePane('room');
     this.syncViewModels();
     if (this.selectedChannelObj === undefined) {
       return;
@@ -1008,35 +795,43 @@ struct NativeVoice {
     }
   }
 
-  private async loadSelectedChat(before?: string): Promise<void> {
-    const interaction = this.chatInteraction;
+  private async loadSelectedChat(before?: string): Promise<boolean> {
     const areaId = this.selectedAreaId;
-    const ch = this.selectedChannelObj;
-    if (areaId.length === 0 || ch === undefined || ch.type !== 'TEXT' || this.loadingChat) {
-      return;
-    }
+    const channel = this.selectedChannelObj;
+    if (areaId.length === 0 || channel?.type !== 'TEXT' || this.loadingChat) return false;
     const request = ++this.chatLoadVersion;
     this.loadingChat = true;
+    if (before === undefined && this.chatMessageCount === 0) this.followChatEnd = true;
     try {
-      await this.store.loadChannelMessages(areaId, ch.channelId, before);
-      if (request === this.chatLoadVersion && this.selectedChannelId === ch.channelId) {
-        this.syncChatMessages(before === undefined && interaction === this.chatInteraction);
-      }
+      await this.store.loadChannelMessages(areaId, channel.channelId, before);
+      return request === this.chatLoadVersion && this.selectedChannelId === channel.channelId;
     } catch (error) {
       if (request === this.chatLoadVersion) this.notice = (error as Error).message;
+      return false;
     } finally {
       if (request === this.chatLoadVersion) this.loadingChat = false;
     }
   }
 
-  private async loadOlderMessages(): Promise<void> {
-    if (this.chatMessages.length === 0) {
-      await this.loadSelectedChat();
+  private oldestChatMessageId(): string {
+    for (let index = 0; index < this.chatMessageCount; index++) {
+      const id = this.chatMessages.getData(index).content.messageId;
+      if (id) return id;
+    }
+    return '';
+  }
+
+  private async loadOlderMessages(automatic: boolean = false): Promise<void> {
+    if (this.loadingChat || this.hasChatAction()) return;
+    const oldest = this.oldestChatMessageId();
+    if (!oldest) {
+      if (!automatic && this.chatMessageCount === 0) await this.loadSelectedChat();
       return;
     }
-    const oldest = this.chatMessages[0].messageId;
-    if (oldest.length > 0) {
-      await this.loadSelectedChat(oldest);
+    if (automatic && oldest === this.exhaustedHistoryCursor) return;
+    this.followChatEnd = false;
+    if (await this.loadSelectedChat(oldest) && this.oldestChatMessageId() === oldest) {
+      this.exhaustedHistoryCursor = oldest;
     }
   }
 
@@ -1130,7 +925,7 @@ struct NativeVoice {
       if (this.chatReply?.messageId === referenceId) this.chatReply = undefined;
       if (image && this.chatImage?.path === imagePath) this.clearChatImage();
       this.chatSendAttempt = undefined;
-      this.syncChatMessages(interaction === this.chatInteraction);
+      if (interaction === this.chatInteraction) this.jumpToChatEnd();
     } catch (error) {
       if (version === this.chatComposerVersion && this.store.session.getCred() === cred && this.activePage) {
         this.notice = (error as Error).message || '消息发送失败，请重试';
@@ -1140,65 +935,57 @@ struct NativeVoice {
     }
   }
 
-  private chatReferenceView(referenceId: string, source?: OopzChatReference): ChatReferenceView {
-    if (source?.recalled || this.store.isChatMessageRecalled(this.selectedChannelId, referenceId)) {
-      return { author: '', excerpt: '引用的消息已撤回' };
-    }
-    if (source === undefined) return { author: '', excerpt: '引用消息暂不可见' };
-    const person = this.store.getPersonByUid(source.senderUid) ??
-      (this.store.session.getCred()?.personUid === source.senderUid ? this.store.selfProfile : undefined);
-    const text = cleanChatContent(source.content, source.attachments.length > 0);
-    return {
-      author: person?.name || source.senderUid.slice(0, 6) || '成员',
-      excerpt: chatMessageExcerpt(text, source.attachments).replace(/[\u{103200}-\u{10320f}]/gu, '[表情]')
-    };
+  private chatPerson(uid: string): OopzPersonInfo | undefined {
+    return this.store.getPersonByUid(uid) ??
+      (this.store.session.getCred()?.personUid === uid ? this.store.selfProfile : undefined);
   }
 
-  private syncChatMessages(scrollToBottom: boolean = false): void {
+  private syncChatMessages(scrollToBottom: boolean = false, preserveVisible: boolean = false,
+    appended?: OopzChatMessage): void {
     if (this.hasChatAction()) return;
-    const chId = this.selectedChannelId;
-    if (chId.length === 0) {
-      this.chatMessages = [];
+    const channel = this.selectedChannelId;
+    if (!channel) {
+      this.resetChatTimeline();
       return;
     }
-    const selfUid = this.store.session.getCred()?.personUid ?? '';
-    const rawList: OopzChatMessage[] = this.store.messagesByChannel.get(chId) ?? [];
-    const messagesById = new Map<string, OopzChatMessage>();
-    for (const message of rawList) {
-      if (message.messageId) messagesById.set(message.messageId, message);
-    }
-    const items: ChatMessageItem[] = [];
-    for (let i = 0; i < rawList.length; i++) {
-      const m = rawList[i];
-      const person = this.store.getPersonByUid(m.senderUid) ??
-        (m.senderUid === selfUid ? this.store.selfProfile : undefined);
-      const senderName = person !== undefined ? person.name : (m.senderUid.length > 0 ? m.senderUid.slice(0, 6) : '成员');
-      const senderAvatar = person !== undefined ? person.avatar : '';
-      const key = m.messageId.length > 0 ? m.messageId : (m.clientMessageId.length > 0 ? m.clientMessageId : `idx_${i}`);
-      const cleanText = cleanChatContent(m.content, m.attachments.length > 0);
-      const referenceId = m.referenceMessageId;
-      const original = referenceId ? messagesById.get(referenceId) : undefined;
-      const source = original !== undefined && !m.reference?.recalled ? toChatReference(original) : m.reference;
-      items.push({
-        key: key,
-        messageId: m.messageId,
-        senderUid: m.senderUid,
-        senderName: senderName,
-        senderAvatar: senderAvatar,
-        isSelf: m.senderUid === selfUid && selfUid.length > 0,
-        timeText: formatChatTime(m.timestampMs),
-        cleanText: cleanText,
-        textRuns: splitOopzEmojiRuns(cleanText),
-        attachments: m.attachments,
-        reference: referenceId ? this.chatReferenceView(referenceId, source) : undefined
-      });
-    }
+    const saved = !scrollToBottom && preserveVisible && !this.followChatEnd ? this.captureChatAnchors() : [];
     if (scrollToBottom) {
       this.followChatEnd = true;
       this.chatEndLayout = '';
+      this.historyAnchor = undefined;
     }
-    this.chatMessages = items;
-    if (items.some((item: ChatMessageItem) => item.textRuns.length > 0)) this.loadOopzEmojiFont();
+    const firstKey = this.chatMessages.getData(0)?.key;
+    const messages = this.store.messagesByChannel.get(channel) ?? [];
+    const context: ChatMessageContext = {
+      selfUid: this.store.session.getCred()?.personUid ?? '',
+      findPerson: (uid: string): OopzPersonInfo | undefined => this.chatPerson(uid),
+      isRecalled: (messageId: string): boolean => this.store.isChatMessageRecalled(channel, messageId)
+    };
+    const atTail = appended !== undefined && messages[messages.length - 1] === appended &&
+      messages.length === this.chatMessages.totalCount() + 1 && (messages === this.chatCache || messages.length === 1);
+    const added = atTail && appended !== undefined ? this.chatMessages.append(appended, context) : undefined;
+    const hasEmoji = added ?? this.chatMessages.update(messages, context);
+    this.chatCache = messages;
+    this.chatMessageCount = this.chatMessages.totalCount();
+    if (saved.length > 0 && this.chatMessages.getData(0)?.key !== firstKey) {
+      this.historyAnchor = saved.find((anchor: ChatAnchor): boolean => this.chatMessages.indexOf(anchor.key) >= 0);
+      this.seekingHistoryAnchor = false;
+    }
+    if (hasEmoji) this.loadOopzEmojiFont();
+  }
+
+  private resetChatTimeline(): void {
+    this.chatMessages.reset();
+    this.chatCache = undefined;
+    this.chatMessageCount = 0;
+    this.chatAtEnd = true;
+    this.followChatEnd = false;
+    this.chatEndLayout = '';
+    this.chatFirstVisible = 0;
+    this.chatLastVisible = 0;
+    this.historyAnchor = undefined;
+    this.seekingHistoryAnchor = false;
+    this.exhaustedHistoryCursor = '';
   }
 
   private syncUnreadChatChannels(): void {
@@ -1228,11 +1015,10 @@ struct NativeVoice {
   }
 
   private alignChatAfterLayout(): void {
-    if (!this.activePage || !this.chatLayoutObserver || this.hasChatAction() || this.areaAdminOpen ||
-      this.selectedChannelObj?.type !== 'TEXT' || this.chatMessages.length === 0) return;
-    if (this.isPc && this.desktopPane !== 'room') return;
-    if (this.mobilePane !== 'room' && !(this.isPc && this.isWide())) return;
-    const lastIndex = this.chatMessages.length - 1;
+    if (!this.activePage || !this.chatLayoutObserver || this.hasChatAction() || !this.chatPaneVisible() ||
+      this.chatMessageCount === 0) return;
+    if (this.restoreHistoryAnchor()) return;
+    const lastIndex = this.chatMessageCount - 1;
     const lastRect = this.chatScroller.getItemRect(lastIndex);
     const firstRect = this.chatScroller.getItemRect(this.chatFirstVisible);
     if (lastRect.height <= 0 && firstRect.height <= 0) return;
@@ -1243,7 +1029,7 @@ struct NativeVoice {
       }
     } else if (this.followChatEnd) {
       // A later image decode can change the layout again. Skip repeated attempts on the same geometry.
-      const layout = `${this.chatMessages[lastIndex].key}/${this.chatFirstVisible}/${this.chatLastVisible}/` +
+      const layout = `${this.chatMessages.getData(lastIndex).key}/${this.chatFirstVisible}/${this.chatLastVisible}/` +
         `${firstRect.y}/${firstRect.height}/${lastRect.y}/${lastRect.height}`;
       if (layout !== this.chatEndLayout) {
         this.chatEndLayout = layout;
@@ -1252,17 +1038,41 @@ struct NativeVoice {
     }
   }
 
+  private restoreHistoryAnchor(): boolean {
+    const anchor = this.historyAnchor;
+    if (anchor === undefined) return false;
+    const index = this.chatMessages.indexOf(anchor.key);
+    if (index < 0) {
+      this.historyAnchor = undefined;
+      return false;
+    }
+    const rect = this.chatScroller.getItemRect(index);
+    if (rect.height > 0) {
+      this.historyAnchor = undefined;
+      if (Math.abs(rect.y - anchor.y) > 0.5) {
+        this.chatScroller.scrollBy(0, rect.y - anchor.y);
+        return true;
+      }
+    } else if (!this.seekingHistoryAnchor) {
+      this.seekingHistoryAnchor = true;
+      this.chatScroller.scrollToIndex(index, false, ScrollAlign.START);
+      return true;
+    }
+    return false;
+  }
+
   private updateChatEnd(): void {
-    this.chatAtEnd = this.chatMessages.length === 0 ||
-      (this.chatLastVisible >= this.chatMessages.length - 1 && this.chatScroller.isAtEnd());
+    this.chatAtEnd = this.chatMessageCount === 0 ||
+      (this.chatLastVisible >= this.chatMessageCount - 1 && this.chatScroller.isAtEnd());
     if (this.chatAtEnd) this.chatEndLayout = '';
   }
 
   private jumpToChatEnd(): void {
-    if (!this.chatMessages.length || this.hasChatAction()) return;
+    if (!this.chatMessageCount || this.hasChatAction()) return;
     this.chatInteraction++;
     this.followChatEnd = true;
     this.chatEndLayout = '';
+    this.historyAnchor = undefined;
     this.alignChatAfterLayout();
   }
 
@@ -1273,20 +1083,27 @@ struct NativeVoice {
   private beginChatAction(msg: ChatMessageItem): void {
     this.chatInteraction++;
     this.followChatEnd = false;
+    this.historyAnchor = undefined;
     this.actionArea = this.selectedAreaId;
     this.actionChannel = this.selectedChannelId;
-    this.actionMessageId = msg.messageId;
+    this.actionMessageId = msg.content.messageId;
     this.actionSourceKey = msg.key;
     this.actionSelfUid = this.store.session.getCred()?.personUid ?? '';
-    this.anchors = [];
-    for (let i = this.chatFirstVisible; i >= 0 && i <= this.chatLastVisible && i < this.chatMessages.length; i++) {
-      const rect = this.chatScroller.getItemRect(i);
-      if (rect.height > 0) this.anchors.push({ key: this.chatMessages[i].key, y: rect.y });
+    this.anchors = this.captureChatAnchors();
+  }
+
+  private captureChatAnchors(): ChatAnchor[] {
+    const anchors: ChatAnchor[] = [];
+    for (let index = this.chatFirstVisible; index >= 0 && index <= this.chatLastVisible &&
+      index < this.chatMessageCount; index++) {
+      const rect = this.chatScroller.getItemRect(index);
+      if (rect.height > 0) anchors.push({ key: this.chatMessages.getData(index).key, y: rect.y });
     }
+    return anchors;
   }
 
   private openMessageMenu(msg: ChatMessageItem, x: number, y: number): void {
-    if (this.hasChatAction() || !msg.messageId) return;
+    if (this.hasChatAction() || !msg.content.messageId) return;
     this.beginChatAction(msg);
     this.menuX = x;
     this.menuY = y;
@@ -1296,8 +1113,7 @@ struct NativeVoice {
   private chooseChatReply(): void {
     const item = this.actionItem;
     if (!item) return;
-    const original = this.store.messagesByChannel.get(this.selectedChannelId)?.find((msg: OopzChatMessage): boolean =>
-      msg.messageId === item.messageId);
+    const original = this.store.getChatMessage(this.selectedChannelId, item.content.messageId);
     if (original && this.actionSelfUid === this.store.session.getCred()?.personUid) {
       this.chatReply = toChatReference(original);
       this.closeChatAction(true, true);
@@ -1307,9 +1123,13 @@ struct NativeVoice {
   }
 
   private async copyChatMessage(): Promise<void> {
-    const text = this.actionItem?.cleanText;
+    const text = this.actionItem?.content.cleanText;
     this.closeChatAction();
     if (!text) return;
+    await this.copyText(text);
+  }
+
+  private async copyText(text: string): Promise<void> {
     try {
       await pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text));
     } catch {
@@ -1340,10 +1160,9 @@ struct NativeVoice {
     setTimeout(() => {
       if (interaction !== this.chatInteraction || channelId !== this.selectedChannelId || !this.activePage) return;
       let adjusted = false;
-      const anchor = saved.find((a: ChatAnchor): boolean => this.chatMessages.some((m: ChatMessageItem): boolean =>
-        m.key === a.key));
+      const anchor = saved.find((savedAnchor: ChatAnchor): boolean => this.chatMessages.indexOf(savedAnchor.key) >= 0);
       if (anchor !== undefined) {
-        const index = this.chatMessages.findIndex((m: ChatMessageItem): boolean => m.key === anchor.key);
+        const index = this.chatMessages.indexOf(anchor.key);
         const rect = this.chatScroller.getItemRect(index);
         if (rect.height > 0) {
           if (Math.abs(rect.y - anchor.y) > 0.5) {
@@ -1358,13 +1177,13 @@ struct NativeVoice {
       }
       this.updateChatEnd();
       if (!adjusted && this.chatAtEnd) this.followChatEnd = true;
-      if (this.isPc) {
+      if (this.foreground) {
         if (focusComposer) {
-          focusControl.requestFocus('chat-composer-input');
+          this.requestFocus(CHAT_COMPOSER_ID);
         } else {
-          const index = this.chatMessages.findIndex((m: ChatMessageItem): boolean => m.key === sourceKey);
+          const index = this.chatMessages.indexOf(sourceKey);
           const key = index >= 0 && this.chatScroller.getItemRect(index).height > 0 ? sourceKey : anchor?.key;
-          if (key) focusControl.requestFocus('chat-message-' + key);
+          if (!key || !this.requestFocus('chat-message-' + key)) this.requestFocus('chat-timeline');
         }
       }
     }, 32);
@@ -1372,7 +1191,7 @@ struct NativeVoice {
 
   private async submitChatRecall(): Promise<void> {
     const msg = this.actionItem;
-    if (!msg?.isSelf || !this.recallConfirming || this.recallBusy) return;
+    if (!msg?.content.isSelf || !this.recallConfirming || this.recallBusy) return;
     if (this.actionSelfUid !== this.store.session.getCred()?.personUid || this.actionArea !== this.selectedAreaId ||
       this.actionChannel !== this.selectedChannelId) {
       this.closeChatAction(false);
@@ -1381,7 +1200,7 @@ struct NativeVoice {
     const interaction = this.chatInteraction;
     this.recallBusy = true;
     try {
-      await this.store.recallChannelMessage(this.actionArea, this.actionChannel, msg.messageId);
+      await this.store.recallChannelMessage(this.actionArea, this.actionChannel, msg.content.messageId);
       if (interaction === this.chatInteraction) this.closeChatAction();
     } catch (error) {
       if (interaction === this.chatInteraction) {
@@ -1397,7 +1216,7 @@ struct NativeVoice {
     this.oopzEmojiFontLoading = true;
     try {
       const ready = await ensureOopzEmojiFont(context).catch(() => false);
-      if (this.activePage) this.oopzEmojiFontReady = ready;
+      if (ready) AppStorage.setOrCreate<boolean>('oopzChatEmojiFontReady', true);
     } finally {
       this.oopzEmojiFontLoading = false;
     }
@@ -1407,12 +1226,13 @@ struct NativeVoice {
     if (!this.isInCall() || this.callAreaId.length === 0 || this.callChannelId.length === 0) {
       return;
     }
-    this.areaAdminOpen = false;
+    this.setAreaAdminOpen(false);
+    if (this.isPc) this.desktopPane = 'room';
     if (this.selectedAreaId !== this.callAreaId) {
       await this.selectArea(this.callAreaId, false);
     }
     this.selectedChannelId = this.callChannelId;
-    this.mobilePane = 'room';
+    this.setMobilePane('room');
     this.syncViewModels();
   }
 
@@ -1427,7 +1247,7 @@ struct NativeVoice {
     }
     if (this.activePage && this.selectedAreaId === areaId && read === this.adminPermissionRead) {
       this.canManageArea = allowed;
-      if (!allowed) this.areaAdminOpen = false;
+      if (!allowed) this.setAreaAdminOpen(false);
     }
   }
 
@@ -1450,20 +1270,16 @@ struct NativeVoice {
 
   private syncViewModels(): void {
     const previousChannel = this.selectedChannelObj?.channelId;
+    const previousArea = this.selectedAreaObj?.areaId;
     this.selectedAreaObj = this.areas.find((a: OopzArea): boolean => a.areaId === this.selectedAreaId);
     const channels = this.store.channelsByArea.get(this.selectedAreaId) ?? [];
     this.selectedChannelObj = channels.find((c: OopzVoiceChannel): boolean => c.channelId === this.selectedChannelId);
-    if (previousChannel !== this.selectedChannelObj?.channelId) {
+    if (previousArea !== this.selectedAreaObj?.areaId || previousChannel !== this.selectedChannelObj?.channelId) {
       this.resetChatAttachments();
       this.chatInteraction++;
       this.chatLoadVersion++;
       this.loadingChat = false;
-      this.chatAtEnd = true;
-      this.followChatEnd = false;
-      this.chatEndLayout = '';
-      this.chatFirstVisible = 0;
-      this.chatLastVisible = 0;
-      this.chatMessages = [];
+      this.resetChatTimeline();
     }
 
     const cards: ChannelCard[] = [];
@@ -1509,6 +1325,7 @@ struct NativeVoice {
 
   private syncRoomMembers(): void {
     const chId = this.selectedChannelId;
+    this.visibleMembersByPid.clear();
     if (chId.length === 0 || this.selectedChannelObj?.type === 'TEXT') {
       this.roomMembers = [];
       return;
@@ -1523,9 +1340,10 @@ struct NativeVoice {
       });
     }
 
-    const now = Date.now();
     const seenUids = new Set<string>();
     const nextModels: RoomMemberModel[] = [];
+    const previousByUid = new Map<string, RoomMemberModel>();
+    for (const model of this.roomMembers) previousByUid.set(model.uid, model);
 
     for (const m of rawMembers) {
       seenUids.add(m.uid);
@@ -1533,42 +1351,33 @@ struct NativeVoice {
         (m.uid === selfUid ? this.store.selfProfile : undefined);
       const pid = person !== undefined ? person.pid : 0;
       const isSelf = m.uid === selfUid;
-      const muted = inThisCall && (isSelf ? this.muted : (pid > 0 && this.remoteMutedPids.has(pid)));
-      const speakUntil = this.speakingHoldUntil.get(isSelf ? 0 : pid) ?? 0;
-      const speaking = inThisCall && (isSelf || pid > 0) && !muted && speakUntil > now;
-      const vol = pid > 0 ? (this.userVolumeMap.get(pid) ?? 100) : 100;
-      const localMuted = pid > 0 && (this.userLocalMuteMap.get(pid) ?? false);
+      const audioState = inThisCall ? this.voice.getMemberAudio(pid, isSelf) : undefined;
       const expanded = this.expandedUids.has(m.uid);
       const name = person !== undefined ? person.name : m.uid.slice(0, 6);
       const avatar = person !== undefined ? person.avatar : '';
 
-      nextModels.push(this.reuseOrCreateMember(
-        m.uid, pid, name, avatar, isSelf, speaking, muted, m.screenSharing, vol, localMuted, expanded
-      ));
+      const model = this.reuseOrCreateMember(previousByUid.get(m.uid), m.uid, pid, name, avatar, isSelf,
+        audioState?.speaking ?? false, audioState?.muted ?? false, m.screenSharing,
+        audioState?.volume ?? 100, audioState?.localMuted ?? false, expanded);
+      nextModels.push(model);
+      if (inThisCall && (isSelf || pid > 0)) this.visibleMembersByPid.set(isSelf ? 0 : pid, model);
     }
 
     if (inThisCall) {
-      this.rtcPeerPids.forEach((pid: number) => {
+      for (const pid of this.voice.getPeerPids()) {
         const person = this.store.getPersonByPid(pid);
-        if (person !== undefined && seenUids.has(person.uid)) {
-          return;
-        }
         const synthUid = person !== undefined ? person.uid : `pid:${pid}`;
-        if (seenUids.has(synthUid)) {
-          return;
-        }
+        if (seenUids.has(synthUid)) continue;
         seenUids.add(synthUid);
-        const muted = this.remoteMutedPids.has(pid);
-        const speaking = !muted && (this.speakingHoldUntil.get(pid) ?? 0) > now;
-        const vol = this.userVolumeMap.get(pid) ?? 100;
-        const localMuted = this.userLocalMuteMap.get(pid) ?? false;
+        const audioState = this.voice.getMemberAudio(pid, false);
         const expanded = this.expandedUids.has(synthUid);
         const name = person !== undefined ? person.name : `成员 ${pid}`;
         const avatar = person !== undefined ? person.avatar : '';
-        nextModels.push(this.reuseOrCreateMember(
-          synthUid, pid, name, avatar, false, speaking, muted, false, vol, localMuted, expanded
-        ));
-      });
+        const model = this.reuseOrCreateMember(previousByUid.get(synthUid), synthUid, pid, name, avatar, false,
+          audioState.speaking, audioState.muted, false, audioState.volume, audioState.localMuted, expanded);
+        nextModels.push(model);
+        this.visibleMembersByPid.set(pid, model);
+      }
     }
 
     const sameOrder = nextModels.length === this.roomMembers.length &&
@@ -1578,10 +1387,10 @@ struct NativeVoice {
     }
   }
 
-  private reuseOrCreateMember(uid: string, pid: number, name: string, avatar: string, isSelf: boolean,
+  private reuseOrCreateMember(existing: RoomMemberModel | undefined, uid: string, pid: number, name: string,
+    avatar: string, isSelf: boolean,
     speaking: boolean, muted: boolean, screenSharing: boolean, volume: number, localMuted: boolean,
     expanded: boolean): RoomMemberModel {
-    const existing = this.roomMembers.find((item: RoomMemberModel): boolean => item.uid === uid);
     if (existing !== undefined) {
       if (existing.pid !== pid) existing.pid = pid;
       if (existing.name !== name) existing.name = name;
@@ -1599,629 +1408,66 @@ struct NativeVoice {
       volume, localMuted, expanded);
   }
 
-  private reportTask(status: string): void {
-    AppStorage.setOrCreate<string>('oopzTaskStatus', status);
-    hilog.info(0x0, TAG, '%{public}s', status);
-  }
-
-  private maybeStartTask(): void {
-    const context = this.getAbilityContext();
-    if (context === undefined || this.state !== CallState.CONNECTED || this.hiddenAt !== 0 ||
-      this.taskAttempted || this.startingTask !== undefined || this.voiceTask.isRunning() ||
-      (!this.capturing && this.routes.usage === undefined) ||
-      (!this.muted && !this.capturing && this.routes.source === undefined)) {
-      return;
+  private syncVoiceSession(snapshot: VoiceSessionSnapshot): void {
+    const roomChanged = this.callAreaId !== snapshot.areaId || this.callChannelId !== snapshot.channelId;
+    const refreshChannels = roomChanged || this.state !== snapshot.state || this.peers !== snapshot.peers;
+    if (roomChanged) this.expandedUids.clear();
+    if (snapshot.state === CallState.IDLE && this.state !== CallState.IDLE) {
+      this.showMicGain = false;
+      this.mediaInputMenuOpen = false;
     }
-    const generation = this.joinGeneration;
-    this.taskAttempted = true;
-    this.reportTask('正在开启后台保活');
-    this.startingTask = this.voiceTask.startCall(context, this.routes, this.capturing || this.routes.source !== undefined,
-      () => generation === this.joinGeneration && this.hiddenAt === 0).then(() => {
-      if (generation === this.joinGeneration && this.voiceTask.isRunning()) {
-        this.reportTask('后台语音保活已开启');
-      }
-    }).catch((error: BusinessError) => {
-      if (generation === this.joinGeneration) {
-        this.reportTask(`后台保活未开启（${error.code}）`);
-      }
-    }).finally(() => {
-      this.startingTask = undefined;
-    });
-  }
-
-  private async resumeCallAudio(): Promise<void> {
-    const context = this.getAbilityContext();
-    if (context === undefined || this.state !== CallState.CONNECTED) return;
-    const generation = this.joinGeneration;
-    await this.startingTask;
-    if (generation !== this.joinGeneration || this.hiddenAt !== 0) return;
-    if (this.voiceTask.isRunning()) {
-      try {
-        const status = await this.voiceTask.inspect(context);
-        if (generation !== this.joinGeneration || this.hiddenAt !== 0) return;
-        if (status === VoiceTaskState.SUSPENDED) {
-          this.reportTask('后台任务已被系统挂起');
-        } else if (status === VoiceTaskState.ABSENT) {
-          await this.voiceTask.taskEnded();
-        } else {
-          this.reportTask('后台语音保活已开启');
-        }
-      } catch {
-        hilog.debug(0x0, TAG, 'Background task inspection unavailable');
-      }
-    }
-    if (generation !== this.joinGeneration || this.hiddenAt !== 0 || this.state !== CallState.CONNECTED) return;
-    await this.voiceRoute.activateMixing();
-    if (generation !== this.joinGeneration || this.hiddenAt !== 0 || this.state !== CallState.CONNECTED) return;
-    if (!this.muted && !this.capturing) this.rtc?.setMicrophone(true);
-    this.applyMicGain();
-    this.startSystemCallSession();
-    this.taskAttempted = false;
-    this.voiceRoute.refresh();
-    this.maybeStartTask();
-  }
-
-  private syncCallStore(): void {
-    const area = this.areas.find((a: OopzArea): boolean => a.areaId === this.callAreaId);
-    const chList = this.store.channelsByArea.get(this.callAreaId) ?? this.store.channels;
-    const ch = chList.find((c: OopzVoiceChannel): boolean => c.channelId === this.callChannelId);
-    const channelLabel = ch !== undefined ? ch.name : this.callTitle;
-    const areaLabel = area !== undefined ? area.name : '';
-    const inCall = this.state !== CallState.IDLE;
-    this.store.updateCallStorage(
-      inCall,
-      this.callAreaId,
-      this.callChannelId,
-      areaLabel,
-      channelLabel,
-      this.muted,
-      this.peers,
-      this.rates
-    );
-    this.syncCallAudioStatus();
-    PcTrayManager.get().updateTrayState(inCall, channelLabel, this.muted);
-  }
-
-  private syncCallAudioStatus(): void {
-    const mode = this.state === CallState.CONNECTED || this.state === CallState.RECONNECTING ? this.callVoiceMode : '';
-    AppStorage.setOrCreate<VoiceMode | ''>('oopzActiveVoiceMode', mode);
-    let processing = '';
-    if (mode !== '') {
-      if (this.muted) {
-        processing = '麦克风已关闭';
-      } else if (this.capturing && this.routes.voipStreams) {
-        processing = 'VoIP 已接入 · 系统自动';
-      } else {
-        processing = mode === 'native-voip' ? '等待通话采播确认' : '普通媒体采播';
-      }
-    }
-    AppStorage.setOrCreate<string>('oopzCallProcessing', processing);
-    const supportsAec = this.routes.acousticEchoCancelerSupported;
-    AppStorage.setOrCreate<string>('oopzCallAecSupport',
-      supportsAec === undefined ? '未查询到' : (supportsAec ? '通话音源支持' : '通话音源不支持'));
-  }
-
-  private startSystemCallSession(): void {
-    const area = this.areas.find((candidate: OopzArea) => candidate.areaId === this.callAreaId);
-    const channel = this.store.channelsByArea.get(this.callAreaId)?.find((candidate: OopzVoiceChannel) =>
-      candidate.channelId === this.callChannelId);
-    this.voiceRoute.activate(this.muted, () => {
-      if (this.isInCall()) this.leave();
-    }, () => {
-      if (this.state === CallState.CONNECTED || this.state === CallState.RECONNECTING) this.toggleMicrophone();
-    }, {
-      title: channel?.name ?? '语音频道', domain: area?.name ?? '', avatar: area?.avatar ?? ''
-    });
-  }
-
-  private updateVoiceRoute(status: VoiceRouteStatus): void {
-    this.routes = status;
-    AppStorage.setOrCreate<string>('oopzCallInput', this.muted ? '已关闭' : status.input);
-    AppStorage.setOrCreate<string>('oopzCallOutput', status.output);
-    AppStorage.setOrCreate<string>('oopzCallVolumeType', volumeLabel(status.usage));
-    this.syncCallAudioStatus();
-    this.maybeStartTask();
-  }
-
-  private applyMicGain(): void {
-    if (this.state === CallState.CONNECTED && this.rtc?.setRecordingVolume(this.micGain) !== 0) {
-      this.notice = '调整麦克风发送音量失败';
-    }
-  }
-
-  private async switchToSelectedRoom(): Promise<void> {
-    if (this.state !== CallState.IDLE) {
-      await this.leave('正在切换语音频道');
-    }
-    await this.join();
+    this.state = snapshot.state;
+    this.callAreaId = snapshot.areaId;
+    this.callChannelId = snapshot.channelId;
+    this.callTitle = snapshot.title;
+    this.peers = snapshot.peers;
+    this.muted = snapshot.muted;
+    this.speakerMuted = snapshot.speakerMuted;
+    this.rates = snapshot.rates;
+    this.routes = snapshot.routes;
+    this.callNotice = snapshot.notice;
+    if (refreshChannels) this.syncViewModels();
+    else if (this.memberRevision !== snapshot.memberRevision && this.callAreaId === this.selectedAreaId &&
+      this.callChannelId === this.selectedChannelId) this.syncRoomMembers();
+    this.memberRevision = snapshot.memberRevision;
   }
 
   private async join(): Promise<void> {
-    if (this.state !== CallState.IDLE || this.readingRooms) {
-      return;
-    }
-    const context = this.getAbilityContext();
-    const rtc = this.rtc;
-    if (context === undefined || rtc === undefined || this.sdkVersion.length === 0) {
-      this.notice = '语音引擎尚未就绪';
-      return;
-    }
-    const area = this.selectedArea();
-    const voiceChannel = this.selectedChannel();
-    if (!this.signedIn || area === undefined || voiceChannel === undefined || voiceChannel.type === 'TEXT') {
-      this.notice = '请先选择一个语音频道';
-      return;
-    }
-
-    const generation = ++this.joinGeneration;
-    this.state = CallState.JOINING;
-    this.notice = '正在申请麦克风权限';
-    try {
-      await this.store.loadUiPrefs(context);
-      if (!this.activePage || generation !== this.joinGeneration) return;
-      const mode = AppStorage.get<VoiceMode>('oopzVoiceMode') ?? 'standard';
-      const auth = await abilityAccessCtrl.createAtManager().requestPermissionsFromUser(context, [MIC_PERMISSION]);
-      if (!this.activePage || generation !== this.joinGeneration || this.state !== CallState.JOINING) {
-        return;
-      }
-      if (auth.authResults[0] !== abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED) {
-        this.state = CallState.IDLE;
-        this.notice = '请允许麦克风权限后再加入语音频道';
-        return;
-      }
-
-      this.taskAttempted = false;
-      this.rtcPeerPids.clear();
-      this.remoteMutedPids.clear();
-      this.speakingHoldUntil.clear();
-      this.lastRemoteSpeechSample.clear();
-      this.peerCuesAfter = Number.POSITIVE_INFINITY;
-      this.userVolumeMap.clear();
-      this.userLocalMuteMap.clear();
-      this.expandedUids.clear();
-
-      this.callAreaId = area.areaId;
-      this.callChannelId = voiceChannel.channelId;
-      this.callTitle = `${area.name} / ${voiceChannel.name}`;
-      this.notice = '正在进入语音频道';
-
-      let room: RtcRoom;
-      try {
-        const oopzRoom = await this.store.session.enter(area.areaId, voiceChannel.channelId);
-        room = { appId: oopzRoom.appId, channel: oopzRoom.channel, uid: oopzRoom.uid, token: oopzRoom.token };
-      } catch (error) {
-        if (generation === this.joinGeneration) {
-          await this.leave((error as Error).message);
-        }
-        return;
-      }
-      if (!this.activePage || generation !== this.joinGeneration) return;
-      this.startKeepAlive();
-      this.syncCallStore();
-      this.syncViewModels();
-      this.notice = '正在连接语音服务';
-      this.joinTimer = setTimeout(() => { this.leave('进房超时，请检查网络连接'); }, 20000);
-      const started = await this.startCallAudio(context, rtc, room, mode, generation);
-      if (started || mode !== 'native-voip' || !this.activePage || generation !== this.joinGeneration) return;
-
-      const cleanup = rtc.close().finally(() => this.voiceRoute.close());
-      this.fallbackCleanup = cleanup;
-      try {
-        await cleanup;
-      } finally {
-        this.fallbackCleanup = undefined;
-      }
-      if (!this.activePage || generation !== this.joinGeneration) return;
-      this.updateVoiceRoute(new VoiceRouteStatus());
-      this.getUIContext().getPromptAction().showToast({ message: '原生 VoIP 初始化失败，本次使用标准语音' });
-      await this.startCallAudio(context, rtc, room, 'standard', generation);
-    } catch (error) {
-      if (generation !== this.joinGeneration) {
-        return;
-      }
-      const message = (error as Error).message;
-      const known = /^(启用原生音频失败|原生 SDK 拒绝进房)（-?\d+）$/.test(message);
-      await this.leave(known ? message : '无法加入语音频道');
-    }
+    if (!this.readingRooms) await this.voice.join(this.selectedArea(), this.selectedChannel());
   }
 
-  private async startCallAudio(context: common.UIAbilityContext, rtc: NativeRtcCall, room: RtcRoom,
-    mode: VoiceMode, generation: number): Promise<boolean> {
-    this.callVoiceMode = mode;
-    this.voiceRoute.begin(context, (status: VoiceRouteStatus) => { this.updateVoiceRoute(status); }, mode);
-    await this.voiceRoute.activateMixing();
-    if (!this.activePage || generation !== this.joinGeneration) return false;
-    return rtc.start(context, room, this.callEvents(), true, this.micGain, mode);
-  }
-
-  private startKeepAlive(): void {
-    this.callKeepAlive();
-    const generation = this.joinGeneration;
-    this.keepAliveTimer = setInterval(() => {
-      this.store.session.refresh(this.callAreaId, this.callChannelId).then((newToken: string) => {
-        if (generation === this.joinGeneration && this.state === CallState.CONNECTED &&
-          this.rtc?.renewToken(newToken) !== 0) {
-          this.notice = '语音令牌续期失败';
-        }
-      }).catch((error: Error) => {
-        hilog.warn(0x0, TAG, 'Oopz keep-alive failed: %{public}s', error.message);
-      });
-    }, KEEP_ALIVE_MS);
-  }
-
-  private callKeepAlive(): void {
-    if (this.keepAliveTimer !== -1) {
-      clearInterval(this.keepAliveTimer);
-      this.keepAliveTimer = -1;
-    }
-  }
-
-  private startSpeakDecayTimer(): void {
-    if (this.speakDecayTimer !== -1) {
-      return;
-    }
-    this.speakDecayTimer = setInterval(() => {
-      const now = Date.now();
-      let hasActive = false;
-      this.speakingHoldUntil.forEach((until: number, key: number) => {
-        if (until <= now) {
-          this.speakingHoldUntil.delete(key);
-        } else {
-          hasActive = true;
-        }
-      });
-      this.syncRoomMembers();
-      if (!hasActive) {
-        this.stopSpeakDecayTimer();
-      }
-    }, 300);
-  }
-
-  private stopSpeakDecayTimer(): void {
-    if (this.speakDecayTimer !== -1) {
-      clearInterval(this.speakDecayTimer);
-      this.speakDecayTimer = -1;
-    }
-  }
-
-  private callEvents(): RtcCallEvents {
-    return {
-      connected: () => {
-        const reconnecting = this.state === CallState.RECONNECTING;
-        clearTimeout(this.joinTimer);
-        this.state = CallState.CONNECTED;
-        this.peerCuesAfter = Date.now() + INITIAL_PEER_SYNC_MS;
-        this.notice = '';
-        hilog.info(0x0, TAG, 'Native RTC joined');
-        if (reconnecting) {
-          this.taskAttempted = false;
-          if (this.muted) this.rtc?.setMicrophone(false);
-          if (this.speakerMuted) this.rtc?.setSpeakerMuted(true);
-        }
-        this.applyMicGain();
-        this.startSystemCallSession();
-        this.voiceRoute.refresh();
-        this.syncCallStore();
-        this.syncViewModels();
-        this.maybeStartTask();
-        if (this.callAreaId.length > 0 && this.callChannelId.length > 0) {
-          const ch = (this.store.channelsByArea.get(this.callAreaId) ?? [])
-            .find((c: OopzVoiceChannel): boolean => c.channelId === this.callChannelId);
-          if (ch !== undefined) {
-            this.store.loadAreaPresence(this.callAreaId, [ch]).then(() => {
-              this.syncViewModels();
-            }).catch(() => {});
-          }
-        }
-      },
-      reconnecting: () => {
-        this.state = CallState.RECONNECTING;
-        this.peerCuesAfter = Number.POSITIVE_INFINITY;
-        this.speakingHoldUntil.clear();
-        this.lastRemoteSpeechSample.clear();
-        this.syncRoomMembers();
-        this.notice = '语音正在重新连接';
-        hilog.warn(0x0, TAG, 'Native RTC reconnecting');
-      },
-      connectionFailed: (reason: number) => {
-        const status = reason === 8 || reason === 9 ? '语音会话已过期' : `语音连接中断（${reason}）`;
-        const generation = this.joinGeneration;
-        setTimeout(() => { if (generation === this.joinGeneration) this.leave(status); }, 0);
-      },
-      microphoneChanged: (capturing: boolean, reason: number) => {
-        this.capturing = capturing;
-        hilog.info(0x0, TAG, 'Native mic active=%{public}d reason=%{public}d', capturing ? 1 : 0, reason);
-        if (capturing && !this.muted) this.applyMicGain();
-        this.voiceRoute.refresh();
-        this.syncCallAudioStatus();
-        this.maybeStartTask();
-      },
-      systemStreams: (captureId: number, playbackId: number) => {
-        this.voiceRoute.identifySystemStreams(captureId, playbackId);
-      },
-      peerCountChanged: (count: number) => {
-        this.peers = count;
-        this.syncCallStore();
-        this.syncViewModels();
-        hilog.info(0x0, TAG, 'Native RTC remote peers=%{public}d', count);
-      },
-      peerJoined: (pid: number) => {
-        if (!this.rtcPeerPids.has(pid)) this.playPeerCue(true);
-        this.rtcPeerPids.add(pid);
-        if (this.store.getPersonByPid(pid) === undefined && this.callAreaId.length > 0) {
-          const ch = (this.store.channelsByArea.get(this.callAreaId) ?? [])
-            .find((c: OopzVoiceChannel): boolean => c.channelId === this.callChannelId);
-          if (ch !== undefined) {
-            this.store.loadAreaPresence(this.callAreaId, [ch]).then(() => {
-              this.syncViewModels();
-            }).catch(() => {});
-          }
-        }
-        this.syncRoomMembers();
-      },
-      peerOffline: (pid: number) => {
-        if (this.rtcPeerPids.delete(pid)) this.playPeerCue(false);
-        this.remoteMutedPids.delete(pid);
-        this.speakingHoldUntil.delete(pid);
-        this.lastRemoteSpeechSample.delete(pid);
-        this.syncRoomMembers();
-      },
-      volumeIndication: (speakers: AudioVolumeInfo[], _totalVolume: number) => {
-        if (this.state !== CallState.CONNECTED) return;
-        const now = Date.now();
-        let changed = false;
-        for (const s of speakers) {
-          // The SDK only reports VAD for the local microphone. Require two above-threshold
-          // remote samples to avoid triggering from silence or a single noise spike.
-          const active = s.uid === 0 ? (!this.muted && s.vad === 1 && s.volume > 0) :
-            this.hasRemoteSpeech(s.uid, s.volume, now);
-          if (active) {
-            changed = changed || (this.speakingHoldUntil.get(s.uid) ?? 0) <= now;
-            this.speakingHoldUntil.set(s.uid, now + SPEAK_HOLD_MS);
-          }
-        }
-        if (this.speakingHoldUntil.size > 0) this.startSpeakDecayTimer();
-        if (changed) this.syncRoomMembers();
-      },
-      userMuteAudio: (pid: number, muted: boolean) => {
-        if (muted) {
-          this.remoteMutedPids.add(pid);
-          this.speakingHoldUntil.delete(pid);
-          this.lastRemoteSpeechSample.delete(pid);
-        } else {
-          this.remoteMutedPids.delete(pid);
-        }
-        this.syncRoomMembers();
-      },
-      audioStats: (sent: number, received: number) => {
-        if (Date.now() - this.lastStatsAt >= 5000) {
-          this.lastStatsAt = Date.now();
-          this.rates = `发送 ${sent} kbps · 接收 ${received} kbps`;
-          this.voiceRoute.refresh();
-          this.syncCallStore();
-          hilog.info(0x0, TAG, 'Native audio kbps tx=%{public}d rx=%{public}d background=%{public}d',
-            sent, received, this.hiddenAt > 0 ? 1 : 0);
-        }
-      },
-      tokenExpiring: () => {
-        if (this.callAreaId.length > 0) {
-          const generation = this.joinGeneration;
-          this.store.session.refresh(this.callAreaId, this.callChannelId).then((newToken: string) => {
-            if (generation === this.joinGeneration) this.rtc?.renewToken(newToken);
-          }).catch(() => {});
-        }
-      },
-      error: (code: number) => { hilog.warn(0x0, TAG, 'Native RTC error code=%{public}d', code); }
-    };
-  }
-
-  private hasRemoteSpeech(pid: number, volume: number, now: number): boolean {
-    if (this.remoteMutedPids.has(pid) || volume < REMOTE_SPEECH_MIN_VOLUME) {
-      this.lastRemoteSpeechSample.delete(pid);
-      return false;
-    }
-    const previous = this.lastRemoteSpeechSample.get(pid) ?? 0;
-    this.lastRemoteSpeechSample.set(pid, now);
-    return previous > 0 && now - previous <= REMOTE_SPEECH_SAMPLE_WINDOW_MS;
-  }
-
-  private playPeerCue(joined: boolean): void {
-    if (this.peerCue && !this.speakerMuted && this.state === CallState.CONNECTED && Date.now() >= this.peerCuesAfter) {
-      this.rtc?.playRoomCue(joined);
-    }
-  }
-
-  private toggleSpeaker(): void {
-    const next = !this.speakerMuted;
-    if (this.rtc?.setSpeakerMuted(next) === 0) {
-      this.speakerMuted = next;
-    } else {
-      this.notice = '切换扬声器静音失败';
-    }
-  }
-
-  private toggleMicrophone(): void {
-    if (this.rtc?.setMicrophone(this.muted) === 0) {
-      this.muted = !this.muted;
-      if (this.muted) {
-        this.capturing = false;
-        this.speakingHoldUntil.delete(0);
-      }
-      if (this.micCue && !this.speakerMuted) this.rtc?.playRoomCue(!this.muted);
-      this.voiceRoute.updateMute(this.muted);
-      AppStorage.setOrCreate<string>('oopzCallInput', this.muted ? '已关闭' : this.routes.input);
-      if (!this.muted) this.applyMicGain();
-      this.syncCallStore();
-      this.syncRoomMembers();
-      this.maybeStartTask();
-    } else {
-      this.notice = '切换麦克风失败';
-    }
+  private async switchToSelectedRoom(): Promise<void> {
+    if (!this.readingRooms) await this.voice.switchRoom(this.selectedArea(), this.selectedChannel());
   }
 
   private toggleMemberExpand(uid: string): void {
-    if (this.expandedUids.has(uid)) {
-      this.expandedUids.delete(uid);
-    } else {
-      this.expandedUids.add(uid);
-    }
-    this.syncRoomMembers();
-  }
-
-  private setMemberVolume(pid: number, vol: number): void {
-    if (this.rtc?.setUserVolume(pid, vol) === 0) {
-      this.userVolumeMap.set(pid, vol);
-      this.syncRoomMembers();
-    } else {
-      this.notice = '调节成员音量失败';
-    }
-  }
-
-  private toggleMemberLocalMute(pid: number): void {
-    const next = !(this.userLocalMuteMap.get(pid) ?? false);
-    if (this.rtc?.muteRemoteUser(pid, next) === 0) {
-      this.userLocalMuteMap.set(pid, next);
-      this.syncRoomMembers();
-    } else {
-      this.notice = '屏蔽成员音频失败';
-    }
-  }
-
-  private async leave(status: string = ''): Promise<void> {
-    if (this.state === CallState.LEAVING) return;
-    this.joinGeneration++;
-    this.state = CallState.LEAVING;
-    clearTimeout(this.joinTimer);
-    this.callKeepAlive();
-    this.stopSpeakDecayTimer();
-    this.lastStatsAt = 0;
-    const prevArea = this.callAreaId;
-    const prevChannel = this.callChannelId;
-    const context = this.getAbilityContext();
-
-    try {
-      await this.fallbackCleanup;
-      await this.rtc?.close();
-    } catch {
-      hilog.warn(0x0, TAG, 'Native RTC cleanup failed');
-    } finally {
-      await this.voiceRoute.close();
-      if (prevArea.length > 0 && this.signedIn) {
-        try {
-          await this.store.session.leave(prevArea, prevChannel);
-        } catch (error) {
-          hilog.warn(0x0, TAG, 'Oopz leave failed: %{public}s', (error as Error).message);
-        }
-      }
-      await this.startingTask;
-      if (context !== undefined && this.voiceTask.isRunning()) {
-        try {
-          await this.voiceTask.stop(context);
-        } catch (error) {
-          hilog.warn(0x0, TAG, 'Unable to stop native background task, code=%{public}d', (error as BusinessError).code);
-          await this.voiceTask.taskEnded();
-        }
-      }
-      this.callAreaId = '';
-      this.callChannelId = '';
-      this.callTitle = '';
-      this.peers = 0;
-      this.capturing = false;
-      this.muted = false;
-      this.speakerMuted = false;
-      this.rates = '';
-      this.showMicGain = false;
-      this.setMediaInputMenuOpen(false);
-      this.routes = new VoiceRouteStatus();
-      this.rtcPeerPids.clear();
-      this.remoteMutedPids.clear();
-      this.speakingHoldUntil.clear();
-      this.lastRemoteSpeechSample.clear();
-      this.peerCuesAfter = Number.POSITIVE_INFINITY;
-      this.userVolumeMap.clear();
-      this.userLocalMuteMap.clear();
-      this.expandedUids.clear();
-      this.notice = status;
-      this.state = CallState.IDLE;
-      AppStorage.setOrCreate<string>('oopzTaskStatus', '');
-      AppStorage.setOrCreate<string>('oopzCallInput', '');
-      AppStorage.setOrCreate<string>('oopzCallOutput', '');
-      AppStorage.setOrCreate<string>('oopzCallVolumeType', '');
-      this.syncCallStore();
-      if (prevArea.length > 0 && prevArea === this.selectedAreaId) {
-        const ch = this.store.channels.find((c: OopzVoiceChannel): boolean => c.channelId === prevChannel);
-        if (ch !== undefined) {
-          this.store.loadAreaPresence(prevArea, [ch]).then(() => {
-            this.syncViewModels();
-          }).catch(() => {});
-        }
-      }
-      this.syncViewModels();
-      hilog.info(0x0, TAG, 'Native RTC call ended');
-    }
+    const member = this.roomMembers.find((item: RoomMemberModel): boolean => item.uid === uid);
+    if (member === undefined) return;
+    if (this.expandedUids.has(uid)) this.expandedUids.delete(uid);
+    else this.expandedUids.add(uid);
+    member.expanded = this.expandedUids.has(uid);
   }
 
   @Builder
-  private desktopHeader() {
-    Column() {
-      Row({ space: 10 }) {
-        if (!this.isWide() && this.desktopPane === 'room' && this.mobilePane === 'room') {
-          Button({ type: ButtonType.Normal }) {
-            SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(16).fontColor([getTheme(this.isDark).text])
-          }
-          .width(34)
-          .height(34)
-          .borderRadius(8)
-          .backgroundColor(Color.Transparent)
-          .accessibilityText('返回频道列表')
-          .hoverEffect(HoverEffect.Highlight)
-          .onClick(() => { this.backToParent(); })
-        }
-
-        if (this.captionMerged) {
-          Image($r('app.media.app_icon')).width(25).height(25)
-          Text($r('app.string.app_name')).fontSize(14).fontWeight(FontWeight.Medium).fontColor(getTheme(this.isDark).text)
-        }
-        Blank()
-        Button({ type: ButtonType.Normal }) {
-          SymbolGlyph($r('sys.symbol.square_and_arrow_down'))
-            .fontSize(19).fontColor([getTheme(this.isDark).textSecondary])
-        }
-        .width(36)
-        .height(34)
-        .borderRadius(8)
-        .backgroundColor(Color.Transparent)
-        .accessibilityText('最小化到托盘')
-        .hoverEffect(HoverEffect.Highlight)
-        .onClick(() => { PcTrayManager.get().minimizeToTray(); })
-      }
-      .width('100%')
-      .padding({ left: 12, right: this.captionInset + 12, top: 3, bottom: 3 })
-    }
-    .width('100%')
-    .backgroundColor(getTheme(this.isDark).surfaceSolid)
-    .border({ width: { bottom: 1 }, color: getTheme(this.isDark).borderSubtle })
-  }
-
-  @Builder
-  private desktopUserButton(settings: boolean) {
+  private desktopUserButton(settings: boolean, compact: boolean = false) {
     Button({ type: ButtonType.Circle }) {
       if (!settings && this.selfAvatar.length > 0) {
-        Image(this.selfAvatar).width(30).height(30).borderRadius(15).objectFit(ImageFit.Cover)
+        Image(this.selfAvatar).width(compact ? 24 : 30).height(compact ? 24 : 30).borderRadius(15).objectFit(ImageFit.Cover)
       } else {
         SymbolGlyph(settings ? $r('sys.symbol.gearshape') : $r('sys.symbol.person'))
           .fontSize(18)
           .fontColor([getTheme(this.isDark).textSecondary])
       }
     }
-    .width(36)
-    .height(36)
+    .width(compact ? 28 : 36)
+    .height(compact ? 28 : 36)
+    .padding(0)
     .backgroundColor(this.desktopPane === (settings ? 'settings' : 'account')
       ? getTheme(this.isDark).accentSoft : Color.Transparent)
     .accessibilityText(settings ? '设置' : (this.selfName.length > 0 ? `我的，${this.selfName}` : '我的'))
     .hoverEffect(HoverEffect.Highlight)
     .onClick(() => {
-      this.areaAdminOpen = false;
+      this.setAreaAdminOpen(false);
       this.desktopPane = settings ? 'settings' : 'account';
     })
   }
@@ -2272,22 +1518,46 @@ struct NativeVoice {
       this.desktopUserButton(false)
       this.desktopUserButton(true)
     }
-    .width(PC_DOMAIN_RAIL_WIDTH)
+    .width(this.layout.domainRailWidth)
     .height('100%')
-    .padding({ top: 10, bottom: 12 })
+    .padding({ top: this.layout.compactHeight ? 4 : 10, bottom: this.layout.compactHeight ? 4 : 12 })
     .backgroundColor(getTheme(this.isDark).rail)
     .border({ width: { right: 1 }, color: getTheme(this.isDark).borderSubtle })
   }
 
   @Builder
-  private desktopDomainMenu() {
+  private domainMenu() {
     Menu() {
       ForEach(this.areas, (area: OopzArea) => {
         MenuItem({ content: area.name })
           .selected(area.areaId === this.selectedAreaId)
-          .onClick(() => { this.desktopPane = 'room'; this.selectArea(area.areaId, true); })
+          .onClick(() => {
+            this.domainMenuOpen = false;
+            this.desktopPane = 'room';
+            this.selectArea(area.areaId, true);
+          })
       }, (area: OopzArea) => area.areaId)
     }
+    .onKeyEvent((event: KeyEvent) => { this.handleWorkspaceKey(event); })
+  }
+
+  @Builder
+  private channelContextMenu(channel: ChannelCard) {
+    Menu() {
+      MenuItem({ content: '打开频道' }).onClick(() => {
+        this.channelMenuId = '';
+        this.desktopPane = 'room';
+        this.selectChannel(channel.channelId);
+        if (this.layout.splitChannels) this.restoreChannelFocus(channel.channelId);
+        else this.restoreFocus(DESKTOP_BACK_TO_CHANNELS_ID);
+      })
+      MenuItem({ content: '复制频道名称' }).onClick(() => {
+        this.channelMenuId = '';
+        this.restoreChannelFocus(channel.channelId);
+        this.copyText(channel.name);
+      })
+    }
+    .onKeyEvent((event: KeyEvent) => { this.handleWorkspaceKey(event); })
   }
 
   @Builder
@@ -2310,7 +1580,7 @@ struct NativeVoice {
           SymbolGlyph($r('sys.symbol.waveform')).fontSize(14).fontColor([getTheme(this.isDark).speaking])
         }
         if (this.hasUnreadChat(ch)) {
-          Circle().width(8).height(8).fill(getTheme(this.isDark).dangerFill)
+          Row().width(8).height(8).borderRadius(4).backgroundColor(getTheme(this.isDark).dangerFill)
         }
         if (ch.onlineCount > 0) {
           Text(String(ch.onlineCount)).fontSize(11).fontColor(getTheme(this.isDark).textSecondary)
@@ -2322,18 +1592,34 @@ struct NativeVoice {
     .width('100%')
     .height(35)
     .padding(0)
+    .id(CHANNEL_FOCUS_PREFIX + ch.channelId)
     .borderRadius(7)
     .backgroundColor(ch.isSelected ? getTheme(this.isDark).accentSoft : Color.Transparent)
     .accessibilityText(`${ch.name}${ch.inCall ? '，通话中' : ''}${ch.isSelected ? '，正在浏览' : ''}` +
       (this.hasUnreadChat(ch) ? '，有未读消息' : ''))
     .hoverEffect(HoverEffect.Highlight)
     .onClick(() => { this.desktopPane = 'room'; this.selectChannel(ch.channelId); })
+    .onMouse((event: MouseEvent) => {
+      if (event.button === MouseButton.Right && event.action === MouseAction.Release) {
+        this.channelMenuId = ch.channelId;
+        event.stopPropagation();
+      }
+    })
+    .onKeyEvent((event: KeyEvent) => {
+      if (isContextMenuKey(event)) {
+        this.channelMenuId = ch.channelId;
+        event.stopPropagation();
+      }
+    })
+    .bindContextMenu(this.channelMenuId === ch.channelId, this.channelContextMenu(ch), {
+      onDisappear: () => { if (this.channelMenuId === ch.channelId) this.channelMenuId = ''; }
+    })
   }
 
   private closeAreaAdmin(): void {
-    this.areaAdminOpen = false;
+    this.setAreaAdminOpen(false);
     this.adminBack = undefined;
-    if (this.isPc && !this.isWide() && this.selectedChannelObj !== undefined) this.mobilePane = 'room';
+    if (this.isPc && !this.layout.splitChannels && this.selectedChannelObj !== undefined) this.setMobilePane('room');
   }
 
   @Builder
@@ -2345,7 +1631,7 @@ struct NativeVoice {
         if (!this.isPc) this.rememberChannelPosition();
         this.desktopPane = 'room';
         this.adminBack = undefined;
-        this.areaAdminOpen = true;
+        this.setAreaAdminOpen(true);
       })
   }
 
@@ -2363,8 +1649,8 @@ struct NativeVoice {
   }
 
   @Builder
-  private desktopAreaTitle() {
-    if (this.showsDesktopDomainRail() || !this.isWide() || this.areas.length === 0) {
+  private areaTitle() {
+    if (this.layout.domainRailWidth > 0 || this.areas.length <= 1) {
       Text(this.selectedAreaObj?.name ?? '频道')
         .fontSize(16)
         .fontWeight(FontWeight.Bold)
@@ -2390,11 +1676,15 @@ struct NativeVoice {
       .width('100%')
       .height(34)
       .padding(0)
+      .id(AREA_SWITCHER_ID)
       .borderRadius(7)
       .backgroundColor(Color.Transparent)
       .accessibilityText(`${this.selectedAreaObj?.name ?? '频道'}，切换域`)
       .hoverEffect(HoverEffect.Highlight)
-      .bindMenu(this.desktopDomainMenu())
+      .onClick(() => { this.domainMenuOpen = !this.domainMenuOpen; })
+      .bindMenu(this.domainMenuOpen, this.domainMenu, {
+        onDisappear: () => { this.domainMenuOpen = false; }
+      })
     }
   }
 
@@ -2413,9 +1703,9 @@ struct NativeVoice {
 
   @Builder
   private desktopChannelPane() {
-    Column({ space: 8 }) {
+    Column({ space: this.layout.compactHeight ? 2 : 8 }) {
       Row({ space: 4 }) {
-        Column() { this.desktopAreaTitle() }
+        Column() { this.areaTitle() }
           .alignItems(HorizontalAlign.Start).layoutWeight(1)
         if (this.canManageArea) { this.adminEntry() }
       }.width('100%')
@@ -2427,7 +1717,7 @@ struct NativeVoice {
           .fontColor(getTheme(this.isDark).textMuted)
           .padding(5)
       } else {
-        Scroll() {
+        Scroll(this.channelScroller) {
           Column({ space: 2 }) {
             ForEach(this.desktopChannelItems(), (item: ChannelListItem) => {
               if (item.channel !== undefined) {
@@ -2447,136 +1737,57 @@ struct NativeVoice {
         .layoutWeight(1)
         .width('100%')
         .align(Alignment.TopStart)
+        .onAppear(() => { this.restoreChannelPosition(); })
+        .onScrollStop(() => { this.rememberChannelPosition(); })
       }
     }
     .height('100%')
     .width('100%')
-    .padding({ left: 8, right: 8, top: 8, bottom: 10 })
+    .padding({ left: 8, right: 8, top: this.layout.compactHeight ? 3 : 8, bottom: this.layout.compactHeight ? 4 : 10 })
     .alignItems(HorizontalAlign.Start)
     .backgroundColor(getTheme(this.isDark).canvasTint)
   }
 
   @Builder
-  private desktopCallSummary() {
-    Button({ type: ButtonType.Normal }) {
-      Row({ space: 8 }) {
-        SymbolGlyph($r('sys.symbol.waveform'))
-          .fontSize(19)
-          .fontColor([this.isInCall() ? getTheme(this.isDark).accent : getTheme(this.isDark).textMuted])
-        Column({ space: 2 }) {
-          Text(this.isInCall() ? (this.activeCallName || this.callTitle || '语音频道') : '未连接语音')
-            .fontSize(13)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(getTheme(this.isDark).text)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-          if (this.isInCall()) {
-            Text(this.callStateText())
-              .fontSize(11)
-              .fontColor(this.state === CallState.CONNECTED ? getTheme(this.isDark).speaking : getTheme(this.isDark).textMuted)
-              .maxLines(1)
-          }
+  private returnToCallButton(label: string, dock: boolean) {
+    Button({ type: dock ? ButtonType.Normal : ButtonType.Capsule }) {
+      Row({ space: 5 }) {
+        Circle().width(6).height(6)
+          .fill(this.state === CallState.CONNECTED ? getTheme(this.isDark).speaking : getTheme(this.isDark).warn)
+        Text(label)
+          .fontSize(12)
+          .fontColor(getTheme(this.isDark).text)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(dock || this.isPc ? 1 : 0)
+        if (dock) {
+          Text(this.callStateText()).fontSize(11).fontColor(getTheme(this.isDark).textMuted).maxLines(1)
         }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start)
       }
-      .width('100%')
+      .width(this.isPc ? '100%' : undefined)
     }
-    .layoutWeight(1)
-    .height(42)
-    .padding({ left: 3, right: 3 })
-    .borderRadius(8)
-    .backgroundColor(Color.Transparent)
-    .accessibilityText(this.callAreaId.length > 0 ? `返回当前通话，${this.activeCallName || this.callTitle}` : this.callStateText())
-    .enabled(this.callAreaId.length > 0)
+    .width(dock ? '100%' : undefined)
+    .layoutWeight(this.isPc && !dock ? 1 : 0)
+    .constraintSize({ maxWidth: this.isPc && !dock ? 104 : '100%' })
+    .height(dock && !this.layout.compactHeight ? 30 : 26)
+    .padding({ left: 6, right: 6 })
+    .backgroundColor(dock ? Color.Transparent : getTheme(this.isDark).surfaceAlt)
+    .accessibilityText('返回当前通话，' + (this.activeCallName || this.callTitle) + '，' + this.callStateText())
     .hoverEffect(HoverEffect.Highlight)
-    .onClick(() => { this.desktopPane = 'room'; this.jumpToActiveRoom(); })
+    .onClick(() => { this.jumpToActiveRoom(); })
   }
 
   @Builder
-  private callActions(compact: boolean) {
-    Row({ space: 6 }) {
-      Row() {
-        Button({ type: ButtonType.Normal }) {
-          SymbolGlyph(this.muted ? $r('sys.symbol.mic_slash') : $r('sys.symbol.mic'))
-            .fontSize(18)
-            .fontColor([this.muted ? getTheme(this.isDark).accent : getTheme(this.isDark).text])
-        }
-        .width(this.isPc ? 35 : 50)
-        .height(42)
-        .padding(0)
-        .borderRadius(AppSpacing.radiusSm)
-        .backgroundColor(Color.Transparent)
-        .accessibilityText(this.muted ? '麦克风已闭麦，点击打开' : '麦克风，点击闭麦')
-        .enabled(this.state === CallState.CONNECTED || this.state === CallState.RECONNECTING)
-        .hoverEffect(HoverEffect.Highlight)
-        .onClick(() => { this.toggleMicrophone(); })
-        if (this.isPc) {
-          Divider().vertical(true).height(15).color(getTheme(this.isDark).borderSubtle)
-          this.inputDevicePicker()
-        }
-      }
-      .height(42)
-      .borderRadius(AppSpacing.radius)
-      .backgroundColor(this.muted ? getTheme(this.isDark).accentSoft : getTheme(this.isDark).surfaceAlt)
+  private callActions(compact: boolean, dock: boolean = false) {
+    VoiceCallControls({
+      compact: compact, dock: dock, state: this.state, muted: this.muted, speakerMuted: this.speakerMuted, routes: this.routes,
+      showMicGain: $showMicGain, mediaInputMenuOpen: $mediaInputMenuOpen
+    })
+  }
 
-      Row() {
-        Button({ type: ButtonType.Normal }) {
-          SymbolGlyph(this.speakerMuted ? $r('sys.symbol.speaker_slash') : $r('sys.symbol.speaker'))
-            .fontSize(18)
-            .fontColor([this.speakerMuted ? getTheme(this.isDark).accent : getTheme(this.isDark).text])
-        }
-        .width(35)
-        .height(42)
-        .padding(0)
-        .borderRadius(AppSpacing.radiusSm)
-        .backgroundColor(Color.Transparent)
-        .accessibilityText(this.speakerMuted ? '扬声器已静音，点击恢复' : '扬声器，点击静音')
-        .enabled(this.state === CallState.CONNECTED || this.state === CallState.RECONNECTING)
-        .hoverEffect(HoverEffect.Highlight)
-        .onClick(() => { this.toggleSpeaker(); })
-        Divider().vertical(true).height(15).color(getTheme(this.isDark).borderSubtle)
-        VoiceOutputPicker({
-          label: this.routes.output,
-          isDark: this.isDark,
-          split: true,
-          sessionType: this.state !== CallState.LEAVING ? (this.routes.pickerType ?? '') : '',
-          onOpenChange: (open: boolean) => { this.deviceMenuState('voice-output-picker', open); }
-        })
-      }
-      .height(42)
-      .borderRadius(AppSpacing.radius)
-      .backgroundColor(this.speakerMuted ? getTheme(this.isDark).accentSoft : getTheme(this.isDark).surfaceAlt)
-
-      Button({ type: ButtonType.Normal }) {
-        SymbolGlyph($r('sys.symbol.waveform')).fontSize(17)
-          .fontColor([this.showMicGain ? getTheme(this.isDark).accent : getTheme(this.isDark).text])
-      }
-      .width(40)
-      .height(42)
-      .padding(0)
-      .borderRadius(AppSpacing.radius)
-      .backgroundColor(this.showMicGain ? getTheme(this.isDark).accentSoft : getTheme(this.isDark).surfaceAlt)
-      .accessibilityText('调节麦克风发送音量')
-      .onClick(() => { this.showMicGain = !this.showMicGain; })
-
-      Button({ type: ButtonType.Capsule }) {
-        Row({ space: 4 }) {
-          SymbolGlyph($r('sys.symbol.phone_down_fill')).fontSize(17).fontColor([getTheme(this.isDark).dangerText])
-          if (!compact) {
-            Text(this.state === CallState.JOINING ? '取消' : '离开').fontSize(12)
-              .fontColor(getTheme(this.isDark).dangerText)
-          }
-        }
-      }
-      .height(42)
-      .padding({ left: 12, right: 12 })
-      .backgroundColor(getTheme(this.isDark).dangerFill)
-      .accessibilityText(this.state === CallState.JOINING ? '取消加入语音' : '离开语音频道')
-      .enabled(this.isInCall() && this.state !== CallState.LEAVING)
-      .hoverEffect(HoverEffect.Highlight)
-      .onClick(() => { this.leave(); })
-    }
+  private onMediaInputMenuChange(): void {
+    this.store.setGripInteractionActive('voice-input-menu', this.mediaInputMenuOpen);
+    if (!this.mediaInputMenuOpen) this.voice.refreshRoute();
   }
 
   @Builder
@@ -2593,137 +1804,55 @@ struct NativeVoice {
   }
 
   @Builder
-  private inputPickerGlyph() {
-    Row() {
-      SymbolGlyph($r('sys.symbol.chevron_down')).fontSize(12).fontColor([getTheme(this.isDark).textSecondary])
+  private sidebarVoiceDock() {
+    Column({ space: 2 }) {
+      if (this.showMicGain) {
+        this.microphoneGainPanel()
+      }
+      this.returnToCallButton(this.activeCallName || this.callTitle || '语音频道', true)
+      this.callActions(true, true)
     }
     .width('100%')
-    .height('100%')
-    .justifyContent(FlexAlign.Center)
-  }
-
-  private deviceMenuState(source: string, open: boolean): void {
-    this.store.setGripInteractionActive(source, open);
-    if (!open) this.voiceRoute.refresh();
-  }
-
-  private setMediaInputMenuOpen(open: boolean): void {
-    if (this.mediaInputMenuOpen === open) return;
-    this.mediaInputMenuOpen = open;
-    this.deviceMenuState('voice-input-menu', open);
-  }
-
-  private async selectMediaInput(device?: audio.AudioDeviceDescriptor): Promise<void> {
-    this.setMediaInputMenuOpen(false);
-    try {
-      await this.voiceRoute.selectMediaInput(device);
-    } catch {
-      this.getUIContext().getPromptAction().showToast({ message: '系统未能切换麦克风设备' });
-    }
+    .padding({ left: 8, right: 8, top: 3, bottom: this.layout.compactHeight ? 3 : 6 })
+    .border({ width: { top: 1 }, color: getTheme(this.isDark).borderSubtle })
   }
 
   @Builder
-  private mediaInputMenu() {
-    Menu() {
-      MenuItem({ content: '由系统选择' }).onClick(() => { this.selectMediaInput(); })
-      ForEach(this.voiceRoute.getMediaInputs(), (device: audio.AudioDeviceDescriptor) => {
-        MenuItem({ content: voiceDeviceName(device) || '系统麦克风' })
-          .onClick(() => { this.selectMediaInput(device); })
-      }, (device: audio.AudioDeviceDescriptor) => String(device.id))
-    }
-  }
-
-  @Builder
-  private inputDevicePicker() {
-    if (this.routes.independentInput) {
-      AVInputCastPicker({
-        customPicker: () => this.inputPickerGlyph(),
-        onStateChange: (state: AVCastPickerState) => {
-          this.deviceMenuState('voice-input-picker', state === AVCastPickerState.STATE_APPEARING);
+  private desktopHeaderActions() {
+    if (!this.layout.splitChannels) {
+      if (this.isInCall()) {
+        Row({ space: 2 }) {
+          this.returnToCallButton(this.activeCallName || this.callTitle || '通话中', false)
+          Button({ type: ButtonType.Circle }) {
+            SymbolGlyph(this.muted ? $r('sys.symbol.mic_slash') : $r('sys.symbol.mic'))
+              .fontSize(15)
+              .fontColor([this.muted ? getTheme(this.isDark).accent : getTheme(this.isDark).text])
+          }
+          .width(28)
+          .height(28)
+          .padding(0)
+          .backgroundColor(Color.Transparent)
+          .accessibilityText(this.muted ? '打开麦克风' : '关闭麦克风')
+          .enabled(this.state === CallState.CONNECTED || this.state === CallState.RECONNECTING)
+          .hoverEffect(HoverEffect.Highlight)
+          .onClick(() => { this.voice.toggleMicrophone(); })
+          Blank()
         }
-      })
-        .width(39)
-        .height(42)
-        .accessibilityText(this.routes.input ? '选择麦克风，当前' + this.routes.input : '选择麦克风设备')
-    } else {
-      Button({ type: ButtonType.Normal }) {
-        this.inputPickerGlyph()
+        .layoutWeight(1)
       }
-      .width(39)
-      .height(42)
-      .padding(0)
-      .borderRadius(AppSpacing.radiusSm)
-      .backgroundColor(Color.Transparent)
-      .enabled(this.routes.mediaInput)
-      .opacity(this.routes.mediaInput ? 1 : 0.42)
-      .accessibilityText(this.routes.mediaInput ? '选择麦克风设备' : '麦克风由系统选择')
-      .onClick(() => { this.setMediaInputMenuOpen(!this.mediaInputMenuOpen); })
-      .bindMenu(this.mediaInputMenuOpen, this.mediaInputMenu, {
-        systemMaterial: nativePopupMaterial(this.immersiveLight),
-        onDisappear: () => { this.setMediaInputMenuOpen(false); }
-      })
+      this.desktopUserButton(false, true)
+      this.desktopUserButton(true, true)
     }
   }
 
-  @Builder
-  private desktopCallBar() {
-    Column() {
-      Column() {
-        if (this.showMicGain && this.isInCall()) {
-          Column() {
-            this.microphoneGainPanel()
-          }
-          .width('100%')
-          .padding({ left: 10, right: 10, top: 4 })
-        }
-        if (this.isDesktopCallBarCompact()) {
-          Row({ space: 5 }) {
-            if (!this.showsDesktopDomainRail()) {
-              this.desktopUserButton(false)
-              this.desktopUserButton(true)
-            }
-            this.desktopCallSummary()
-          }
-          .width('100%')
-          .padding({ left: 8, right: 8, top: 2 })
-
-          Row() {
-            if (this.isInCall()) {
-              this.callActions(this.isDesktopCallBarCompact())
-            }
-          }
-          .width('100%')
-          .padding({ left: 8, right: 8, bottom: 6 })
-          .justifyContent(FlexAlign.End)
-        } else {
-          Row({ space: 8 }) {
-            if (!this.showsDesktopDomainRail()) {
-              this.desktopUserButton(false)
-              this.desktopUserButton(true)
-            }
-            this.desktopCallSummary()
-            if (this.isInCall()) {
-              this.callActions(this.isDesktopCallBarCompact())
-            }
-          }
-          .width('100%')
-          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-        }
-      }
-      .width('100%')
-      .backgroundColor(getTheme(this.isDark).surfaceSolid)
-      .border({ width: 1, color: getTheme(this.isDark).borderSubtle })
-      .borderRadius(AppSpacing.radius)
-      .clip(true)
-    }
-    .width('100%')
-    .padding({ left: 10, right: 10, top: 5, bottom: 10 })
+  private showsMobileCallCapsule(pane: MobilePane): boolean {
+    return this.isInCall() && (pane !== 'room' || !this.isViewingActiveRoom());
   }
 
   @Builder
-  private headerBar() {
+  private headerBar($$: MobileShellView) {
     Row({ space: 9 }) {
-      if (this.mobilePane === 'room') {
+      if ($$.pane === 'room' && !this.layout.splitChannels) {
         Button({ type: ButtonType.Normal }) {
           SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(17).fontColor([getTheme(this.isDark).text])
         }
@@ -2734,21 +1863,28 @@ struct NativeVoice {
         .accessibilityText('返回频道列表')
         .onClick(() => { this.backToParent(); })
       }
-      Text(this.mobilePane === 'room' && !this.isWide()
-        ? (this.selectedChannelObj?.name ?? '频道')
-        : (this.selectedAreaObj?.name ?? '频道'))
-        .layoutWeight(1)
-        .fontSize(18)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(getTheme(this.isDark).text)
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-      if (this.mobilePane === 'channels' && this.canManageArea) { this.adminEntry() }
+      if (this.layout.splitChannels && this.layout.domainRailWidth === 0 && this.areas.length > 1) {
+        Column() { this.areaTitle() }.layoutWeight(1)
+      } else {
+        Text($$.pane === 'room' && !this.layout.splitChannels
+          ? (this.selectedChannelObj?.name ?? '频道')
+          : (this.selectedAreaObj?.name ?? '频道'))
+          .layoutWeight(1)
+          .fontSize(18)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(getTheme(this.isDark).text)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      if (this.showsMobileCallCapsule($$.pane)) {
+        this.returnToCallButton('通话中', false)
+      }
+      if (this.canManageArea && ($$.pane === 'channels' || this.layout.splitChannels)) { this.adminEntry() }
     }
     .width('100%')
     .height(50)
     .padding({
-      left: this.mobilePane === 'channels'
+      left: $$.pane === 'channels' && (!this.layout.splitChannels || this.layout.domainRailWidth > 0)
         ? MOBILE_DOMAIN_RAIL_WIDTH + MOBILE_CHANNEL_PADDING + MOBILE_DOMAIN_TITLE_INDENT : 12,
       right: 10,
       top: 6,
@@ -2783,11 +1919,12 @@ struct NativeVoice {
           .border({ width: 1.5, color: area.areaId === this.selectedAreaId ? getTheme(this.isDark).accent :
             Color.Transparent, radius: AppSpacing.radiusSm + 3 })
           .accessibilityText(area.areaId === this.selectedAreaId ? `${area.name}，当前域` : area.name)
+          .hoverEffect(HoverEffect.Highlight)
           .onClick(() => { this.selectArea(area.areaId); })
         }, (area: OopzArea) => area.areaId)
       }
       .width('100%')
-      .padding({ top: 8, bottom: 10 + this.mobileBottomBarInset() })
+      .padding({ top: 8, bottom: 10 })
     }
     .scrollBar(BarState.Off)
     .width(MOBILE_DOMAIN_RAIL_WIDTH)
@@ -2843,7 +1980,7 @@ struct NativeVoice {
               .fontSize(11)
               .fontColor(getTheme(this.isDark).textMuted)
           } else if (this.hasUnreadChat(channel)) {
-            Circle().width(8).height(8).fill(getTheme(this.isDark).dangerFill)
+            Row().width(8).height(8).borderRadius(4).backgroundColor(getTheme(this.isDark).dangerFill)
           }
         }
         .width('100%')
@@ -2851,9 +1988,11 @@ struct NativeVoice {
       .layoutWeight(1)
       .height(40)
       .padding({ left: 8, right: 6 })
+      .id(CHANNEL_FOCUS_PREFIX + channel.channelId)
       .borderRadius(AppSpacing.radiusSm)
       .backgroundColor(Color.Transparent)
       .accessibilityText(channel.name + (this.hasUnreadChat(channel) ? '，有未读消息' : ''))
+      .hoverEffect(HoverEffect.Highlight)
       .onClick(() => { this.selectChannel(channel.channelId); })
       if (!channel.isText && channel.members.length > 0) {
         Button({ type: ButtonType.Normal }) {
@@ -2936,12 +2075,12 @@ struct NativeVoice {
       .width('100%')
       .alignItems(HorizontalAlign.Start)
       .padding({
-        left: MOBILE_CHANNEL_PADDING, right: MOBILE_CHANNEL_PADDING, top: 8, bottom: 12 + this.mobileBottomBarInset()
+        left: MOBILE_CHANNEL_PADDING, right: MOBILE_CHANNEL_PADDING, top: 8, bottom: 12
       })
     }
     .scrollBar(BarState.Off)
     .width('100%')
-    .height('100%')
+    .layoutWeight(1)
     .align(Alignment.TopStart)
     .onAppear(() => { this.restoreChannelPosition(); })
     .onScrollStop(() => { this.rememberChannelPosition(); })
@@ -2965,10 +2104,9 @@ struct NativeVoice {
   }
 
   @Builder
-  private textChatPane() {
-    Column({ space: 10 }) {
-      // Text channel header bar
-      Row({ space: 10 }) {
+  private chatChannelHeader() {
+    Row({ space: 10 }) {
+      if (!this.layout.compactChat) {
         Column() {
           Text('#').fontSize(16).fontWeight(FontWeight.Bold).fontColor(getTheme(this.isDark).accent)
         }
@@ -2977,124 +2115,128 @@ struct NativeVoice {
         .borderRadius(10)
         .backgroundColor(getTheme(this.isDark).accentSoft)
         .justifyContent(FlexAlign.Center)
+      }
 
-        Column({ space: 2 }) {
-          Text(this.selectedChannelObj?.name ?? '')
-            .fontSize(17)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(getTheme(this.isDark).text)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
+      Column({ space: 2 }) {
+        Text(this.selectedChannelObj?.name ?? '')
+          .fontSize(this.layout.compactChat ? 14 : 17)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(getTheme(this.isDark).text)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (!this.layout.compactChat) {
           Text(`${this.selectedAreaObj?.name ?? ''} · 文字聊天区`)
             .fontSize(11)
             .fontColor(getTheme(this.isDark).textMuted)
         }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start)
-
-        Button(this.loadingChat ? '加载中…' : '加载更早')
-          .height(30)
-          .padding({ left: 10, right: 10 })
-          .fontSize(11)
-          .borderRadius(10)
-          .backgroundColor(getTheme(this.isDark).surfaceAlt)
-          .fontColor(getTheme(this.isDark).textSecondary)
-          .enabled(!this.loadingChat)
-          .onClick(() => { this.loadOlderMessages(); })
       }
-      .width('100%')
-      .padding({ left: 14, right: 14, top: 10, bottom: 10 })
-      .borderRadius(16)
-      .backgroundColor(getTheme(this.isDark).surface)
-      .border({ width: 1, color: getTheme(this.isDark).borderSubtle })
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
 
-      // Message timeline
-      if (this.chatMessages.length === 0) {
-        Column() {
-          Text(this.loadingChat ? '正在拉取频道消息…' : '暂时还没有聊天消息')
-            .fontSize(13)
-            .fontColor(getTheme(this.isDark).textMuted)
+      Button(this.loadingChat ? '加载中…' : '加载更早')
+        .height(30)
+        .padding({ left: 10, right: 10 })
+        .fontSize(11)
+        .borderRadius(10)
+        .backgroundColor(getTheme(this.isDark).surfaceAlt)
+        .fontColor(getTheme(this.isDark).textSecondary)
+        .enabled(!this.loadingChat)
+        .onClick(() => { this.loadOlderMessages(); })
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14, top: this.layout.compactChat ? 2 : 10, bottom: this.layout.compactChat ? 2 : 10 })
+    .borderRadius(16)
+    .backgroundColor(getTheme(this.isDark).surface)
+    .border({ width: 1, color: getTheme(this.isDark).borderSubtle })
+  }
+
+  @Builder
+  private chatReplyDraft() {
+    if (this.chatReply !== undefined) {
+      ChatReferenceStrip({
+        reference: chatReferenceView(this.chatReply, this.store.isChatMessageRecalled(this.selectedChannelId,
+          this.chatReply.messageId), (uid: string): OopzPersonInfo | undefined => this.chatPerson(uid)),
+        isDark: this.isDark, inComposer: true, canRemove: !this.sendingChat,
+        onRemove: () => { this.cancelChatReply(); }
+      })
+    }
+  }
+
+  private cancelChatReply(): void {
+    this.chatReply = undefined;
+    this.notice = '';
+  }
+
+  @Builder
+  private chatImageDraft() {
+    if (this.chatImage !== undefined) {
+      Row({ space: this.layout.compactChat ? 4 : 8 }) {
+        Image(this.chatImage.previewUri)
+          .width(this.layout.compactChat ? 30 : 46).height(this.layout.compactChat ? 30 : 46)
+          .borderRadius(6).objectFit(ImageFit.Contain).draggable(false).accessibilityText('待发送图片预览')
+        Text(this.chatImage.name).layoutWeight(1).fontSize(13).maxLines(1)
+          .fontColor(getTheme(this.isDark).text).textOverflow({ overflow: TextOverflow.Ellipsis })
+        Button({ type: ButtonType.Normal }) {
+          SymbolGlyph($r('sys.symbol.xmark')).fontSize(14).fontColor([getTheme(this.isDark).textSecondary])
         }
-        .width('100%')
-        .layoutWeight(1)
-        .justifyContent(FlexAlign.Center)
-      } else {
-        Stack({ alignContent: Alignment.BottomEnd }) {
-          List({
-            scroller: this.chatScroller,
-            space: 8,
-            initialIndex: this.followChatEnd ? this.chatMessages.length - 1 : 0
-          }) {
-            ForEach(this.chatMessages, (msg: ChatMessageItem) => {
-              ListItem() {
-                ChatMessageRow({
-                  item: msg, isDark: this.isDark, oopzEmojiFontReady: this.oopzEmojiFontReady, isDesktop: this.isPc,
-                  onMessageMenu: (item: ChatMessageItem, x: number, y: number) => { this.openMessageMenu(item, x, y); },
-                  onPreview: (image: OopzChatAttachment) => { this.openChatImage(msg, image); }
-                })
-              }
-              .onAreaChange(() => {
-                if (this.chatMessages[this.chatMessages.length - 1]?.key === msg.key) this.updateChatEnd();
-              })
-            }, (msg: ChatMessageItem) => `${msg.key}_${this.isDark ? 1 : 0}_${msg.textRuns.length > 0 && this.oopzEmojiFontReady}`)
-          }
-          .width('100%')
-          .height('100%')
-          .maintainVisibleContentPosition(true)
-          .onAppear(() => { this.attachChatLayoutObserver(); })
-          .onDisAppear(() => { this.detachChatLayoutObserver(); })
-          .onScrollIndex((first: number, last: number) => {
-            this.chatFirstVisible = first;
-            this.chatLastVisible = last;
-            this.updateChatEnd();
-          })
-          .onWillScroll((offset: number, _state: ScrollState, source: ScrollSource) => {
-            if (offset !== 0 && !this.hasChatAction() && (source === ScrollSource.DRAG ||
-              source === ScrollSource.OTHER_USER_INPUT || source === ScrollSource.SCROLL_BAR ||
-              source === ScrollSource.FLING || source === ScrollSource.SCROLL_BAR_FLING)) {
-              this.chatInteraction++;
-              this.followChatEnd = false;
-            }
-          })
-          .onDidScroll((offset: number) => {
-            this.updateChatEnd();
-            if (offset !== 0 && this.chatAtEnd && !this.hasChatAction()) this.followChatEnd = true;
-          })
-          .onAreaChange(() => { this.updateChatEnd(); })
-          .padding(4)
-          if (!this.chatAtEnd) {
-            Button('回到最底部').height(40).fontSize(13).padding({ left: 14, right: 14 })
-              .fontColor(getTheme(this.isDark).accent).backgroundColor(getTheme(this.isDark).surfaceSolid)
-              .border({ width: 1, color: getTheme(this.isDark).border }).margin({ right: 8, bottom: 8 })
-              .onClick(() => { this.jumpToChatEnd(); })
-          }
-        }.width('100%').layoutWeight(1)
+        .width(34).height(34).padding(0).backgroundColor(Color.Transparent).accessibilityText('移除图片')
+        .enabled(!this.sendingChat).onClick(() => { this.clearChatImage(); this.notice = ''; })
+      }.width('100%').padding(6).borderRadius(8).backgroundColor(getTheme(this.isDark).surfaceAlt)
+    }
+  }
+
+  @Builder
+  private textChatPane() {
+    Column({ space: this.layout.compactChat ? 4 : 10 }) {
+      if (!this.layout.compactChat || (this.isPc && !this.layout.hideChatNavigation)) {
+        this.chatChannelHeader()
       }
+      ChatTimeline({
+        messages: this.chatMessages, scroller: this.chatScroller, count: this.chatMessageCount,
+        loading: this.loadingChat, atEnd: this.chatAtEnd,
+        initialIndex: this.followChatEnd ? Math.max(0, this.chatMessageCount - 1) : this.chatFirstVisible,
+        onListAppear: () => { this.attachChatLayoutObserver(); },
+        onListDisappear: () => { this.detachChatLayoutObserver(); },
+        onRangeChange: (first: number, last: number) => {
+          this.chatFirstVisible = first;
+          this.chatLastVisible = last;
+          this.updateChatEnd();
+        },
+        onUserScroll: () => {
+          if (this.hasChatAction()) return;
+          this.chatInteraction++;
+          this.followChatEnd = false;
+          this.historyAnchor = undefined;
+        },
+        onScroll: (offset: number) => {
+          this.updateChatEnd();
+          if (offset !== 0 && this.chatAtEnd && !this.hasChatAction() && this.historyAnchor === undefined) {
+            this.followChatEnd = true;
+          }
+        },
+        onHistory: () => { this.loadOlderMessages(true); },
+        onJumpToEnd: () => { this.jumpToChatEnd(); },
+        onMessageMenu: (item: ChatMessageItem, x: number, y: number) => { this.openMessageMenu(item, x, y); },
+        onPreview: (item: ChatMessageItem, image: OopzChatAttachment) => { this.openChatImage(item, image); }
+      }).width('100%').layoutWeight(1)
 
       if (this.notice.length > 0) {
         Text(this.notice).fontSize(12).fontColor(getTheme(this.isDark).warn)
+          .maxLines(this.layout.compactChat ? 1 : 3)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
 
-      if (this.chatReply !== undefined) {
-        ChatReferenceStrip({
-          reference: this.chatReferenceView(this.chatReply.messageId, this.chatReply),
-          isDark: this.isDark, inComposer: true, canRemove: !this.sendingChat,
-          onRemove: () => { this.chatReply = undefined; this.notice = ''; }
-        })
-      }
-      if (this.chatImage !== undefined) {
-        Row({ space: 10 }) {
-          Image(this.chatImage.previewUri).width(46).height(46).borderRadius(6)
-            .objectFit(ImageFit.Contain).draggable(false).accessibilityText('待发送图片预览')
-          Text(this.chatImage.name).layoutWeight(1).fontSize(13).maxLines(1)
-            .fontColor(getTheme(this.isDark).text).textOverflow({ overflow: TextOverflow.Ellipsis })
-          Button('×').width(34).height(34).fontSize(18).backgroundColor(Color.Transparent)
-            .fontColor(getTheme(this.isDark).textSecondary).accessibilityText('移除图片')
-            .enabled(!this.sendingChat).onClick(() => { this.clearChatImage(); this.notice = ''; })
-        }.width('100%').padding(6).borderRadius(8).backgroundColor(getTheme(this.isDark).surfaceAlt)
+      if (this.layout.compactChat && this.chatReply !== undefined && this.chatImage !== undefined) {
+        Row({ space: 6 }) {
+          Column() { this.chatReplyDraft() }.layoutWeight(1)
+          Column() { this.chatImageDraft() }.layoutWeight(1)
+        }.width('100%')
+      } else {
+        this.chatReplyDraft()
+        this.chatImageDraft()
       }
 
-      Row({ space: 8 }) {
+      Row({ space: this.layout.compactChat ? 4 : 8 }) {
         Button({ type: ButtonType.Normal }) {
           if (this.pickingChatImage) {
             LoadingProgress().width(20).height(20).color(getTheme(this.isDark).accent)
@@ -3102,7 +2244,7 @@ struct NativeVoice {
             SymbolGlyph($r('sys.symbol.picture')).fontSize(21).fontColor([getTheme(this.isDark).text])
           }
         }
-        .width(46).height(42).padding(0).borderRadius(12)
+        .width(this.layout.compactChat ? 36 : 46).height(42).padding(0).borderRadius(12)
         .backgroundColor(getTheme(this.isDark).surfaceAlt)
         .accessibilityText(this.pickingChatImage ? '正在选择图片' : '选择图片')
         .enabled(!this.sendingChat && !this.pickingChatImage)
@@ -3112,7 +2254,7 @@ struct NativeVoice {
           placeholder: `发消息到 #${this.selectedChannelObj?.name ?? '频道'}`,
           text: this.chatInput
         })
-          .id('chat-composer-input')
+          .id(CHAT_COMPOSER_ID)
           .layoutWeight(1)
           .height(42)
           .borderRadius(14)
@@ -3122,6 +2264,14 @@ struct NativeVoice {
           .placeholderColor(getTheme(this.isDark).textMuted)
           .backgroundColor(getTheme(this.isDark).surfaceAlt)
           .enterKeyType(EnterKeyType.Send)
+          .onFocus(() => { this.chatComposerFocused = true; })
+          .onBlur(() => { this.chatComposerFocused = false; })
+          .onDisAppear(() => { this.chatComposerFocused = false; })
+          .onKeyPreIme((event: KeyEvent): boolean => {
+            // Release the shortcut even when the input method consumes the key-up event.
+            if (event.type === KeyType.Up) this.shortcutKeys.release(event.keyCode);
+            return false;
+          })
           .onChange((val: string) => { this.chatInput = val; })
           .onSubmit(() => { this.sendChatMessage(); })
 
@@ -3130,6 +2280,7 @@ struct NativeVoice {
           isOpen: $emojiPickerOpen,
           fontReady: this.oopzEmojiFontReady,
           fontLoading: this.oopzEmojiFontLoading,
+          compactPalette: this.layout.compactChat,
           onPick: (emoji: string) => { this.chatInput += emoji; },
           onOpenChange: (open: boolean) => {
             this.store.setGripInteractionActive('voice-emoji', open);
@@ -3145,7 +2296,7 @@ struct NativeVoice {
               .fontColor([getTheme(this.isDark).accentText])
           }
         }
-        .width(60).height(42).padding(0).borderRadius(14)
+        .width(this.layout.compactChat ? 44 : 60).height(42).padding(0).borderRadius(14)
         .backgroundColor(getTheme(this.isDark).accent)
         .accessibilityText(this.sendingChat ? '正在发送' : '发送消息')
         .enabled(!this.sendingChat && !this.pickingChatImage &&
@@ -3153,7 +2304,7 @@ struct NativeVoice {
         .onClick(() => { this.sendChatMessage(); })
       }
       .width('100%')
-      .padding(8)
+      .padding(this.layout.compactChat ? 4 : 8)
       .borderRadius(18)
       .backgroundColor(getTheme(this.isDark).surface)
       .border({ width: 1, color: getTheme(this.isDark).borderSubtle })
@@ -3161,17 +2312,17 @@ struct NativeVoice {
     .width('100%')
     .height('100%')
     .padding({
-      left: 16,
-      right: 16,
-      top: 14,
-      bottom: 8
+      left: this.layout.compactChat ? 8 : 16,
+      right: this.layout.compactChat ? 8 : 16,
+      top: this.layout.compactChat ? 2 : 14,
+      bottom: this.layout.compactChat ? 2 : 8
     })
   }
 
   @Builder
   private desktopRoomHeader() {
     Stack({ alignContent: Alignment.Start }) {
-      if ((this.selectedAreaObj?.banner ?? '').length > 0) {
+      if (!this.layout.compactHeight && (this.selectedAreaObj?.banner ?? '').length > 0) {
         Image(this.selectedAreaObj?.banner ?? '')
           .width('100%')
           .height('100%')
@@ -3184,27 +2335,19 @@ struct NativeVoice {
             direction: GradientDirection.Right,
             colors: [
               [getTheme(this.isDark).bg, 0],
-              [getTheme(this.isDark).bg, 0.24],
-              [Color.Transparent, 0.92]
+              [getTheme(this.isDark).bg, 0.6],
+              [Color.Transparent, 1]
             ]
-          })
-          .hitTestBehavior(HitTestMode.None)
-        Row()
-          .width('100%')
-          .height('100%')
-          .linearGradient({
-            direction: GradientDirection.Bottom,
-            colors: [[Color.Transparent, 0.25], [getTheme(this.isDark).bg, 1]]
           })
           .hitTestBehavior(HitTestMode.None)
       }
 
       Column({ space: 5 }) {
         Text(this.selectedChannelObj?.name ?? '')
-          .fontSize(26)
+          .fontSize(this.layout.compactHeight ? 18 : 26)
           .fontWeight(FontWeight.Bold)
           .fontColor(getTheme(this.isDark).text)
-          .maxLines(2)
+          .maxLines(this.layout.compactHeight ? 1 : 2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
         Row({ space: 7 }) {
           if (this.isViewingActiveRoom()) {
@@ -3218,12 +2361,12 @@ struct NativeVoice {
             .fontColor(getTheme(this.isDark).textSecondary)
         }
       }
-      .width('100%')
+      .width(!this.layout.compactHeight && (this.selectedAreaObj?.banner ?? '').length > 0 ? '60%' : '100%')
       .padding({ left: 10, right: 10 })
       .alignItems(HorizontalAlign.Start)
     }
     .width('100%')
-    .height(116)
+    .height(this.layout.compactHeight ? 58 : 116)
     .clip(true)
     .backgroundColor(getTheme(this.isDark).bg)
     .border({ width: { bottom: 1 }, color: getTheme(this.isDark).borderSubtle })
@@ -3232,56 +2375,34 @@ struct NativeVoice {
   @Builder
   private voiceRoomPane() {
     Scroll() {
-      Column({ space: 14 }) {
+      Column({ space: this.layout.compactHeight ? 8 : 14 }) {
         if (this.isPc) {
           this.desktopRoomHeader()
         } else {
-          // Hero Cover Card with Area Banner + Directional Gradient Scrim
           Stack({ alignContent: Alignment.BottomStart }) {
-            if ((this.selectedAreaObj?.banner ?? '').length > 0) {
-              Image(this.selectedAreaObj?.banner ?? '')
-                .width('100%')
-                .height(152)
-                .borderRadius(20)
-                .objectFit(ImageFit.Cover)
-            } else if ((this.selectedAreaObj?.avatar ?? '').length > 0) {
-              Image(this.selectedAreaObj?.avatar ?? '')
-                .width('100%')
-                .height(152)
-                .borderRadius(20)
-                .objectFit(ImageFit.Cover)
-            } else {
+            if ((this.selectedAreaObj?.banner || this.selectedAreaObj?.avatar || '').length > 0) {
+              Image(this.selectedAreaObj?.banner || this.selectedAreaObj?.avatar || '')
+                .width('100%').height('100%').objectFit(ImageFit.Cover)
               Column()
-                .width('100%')
-                .height(152)
-                .borderRadius(20)
+                .width('100%').height('100%')
                 .linearGradient({
-                  angle: 135,
-                  colors: [[getTheme(this.isDark).tint, 0.0], [getTheme(this.isDark).surfaceSolid, 1.0]]
+                  direction: GradientDirection.Top,
+                  colors: [
+                    [RoomCoverColors.scrimBottom, 0],
+                    [RoomCoverColors.scrimMiddle, 0.72],
+                    [RoomCoverColors.scrimTop, 1]
+                  ]
                 })
             }
-
-            Column()
-              .width('100%')
-              .height(152)
-              .borderRadius(20)
-              .linearGradient({
-                direction: GradientDirection.Top,
-                colors: [
-                  [getTheme(this.isDark).scrimStart, 0.0],
-                  [getTheme(this.isDark).scrimMid, 0.55],
-                  [getTheme(this.isDark).scrimEnd, 1.0]
-                ]
-              })
-
             Column({ space: 4 }) {
               Text(`${this.selectedAreaObj?.name ?? ''} · ${this.selectedChannelObj?.group ?? '语音频道'}`)
                 .fontSize(12)
-                .fontColor('#DAE4F2')
+                .fontColor(RoomCoverColors.detail)
+                .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
               Text(this.selectedChannelObj?.name ?? '')
                 .fontSize(24)
                 .fontWeight(FontWeight.Bold)
-                .fontColor('#FFFFFF')
+                .fontColor(RoomCoverColors.title)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
               Row({ space: 6 }) {
@@ -3290,29 +2411,29 @@ struct NativeVoice {
                     .width(8)
                     .height(8)
                     .borderRadius(4)
-                    .backgroundColor(getTheme(this.isDark).speaking)
+                    .backgroundColor(RoomCoverColors.speaking)
                   Text(this.state === CallState.CONNECTED ? '语音已连接' :
                     (this.state === CallState.JOINING ? '正在加入…' :
                       (this.state === CallState.RECONNECTING ? '重新连接中…' : '正在退出…')))
                     .fontSize(13)
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(getTheme(this.isDark).speaking)
+                    .fontColor(RoomCoverColors.speaking)
                 } else {
                   Text(`${this.roomMembers.length} / ${this.selectedChannelObj?.maxMember ?? 50} 人 · ${this.selectedChannelObj?.voiceQuality ?? '64k'}`)
                     .fontSize(12)
-                    .fontColor('#DAE4F2')
+                    .fontColor(RoomCoverColors.detail)
                 }
               }
             }
             .width('100%')
-            .padding(18)
+            .padding(this.layout.compactHeight ? 12 : 16)
             .alignItems(HorizontalAlign.Start)
           }
           .width('100%')
-          .height(152)
-          .border({ width: 1, color: getTheme(this.isDark).specularBorder })
-          .borderRadius(20)
-          .shadow({ radius: 22, color: getTheme(this.isDark).shadowColor, offsetY: 8 })
+          .height(this.layout.compactHeight ? 110 : 152)
+          .backgroundColor(RoomCoverColors.surface)
+          .borderRadius(AppSpacing.radius)
+          .clip(true)
         }
 
         if (this.isViewingActiveRoom()) {
@@ -3325,7 +2446,7 @@ struct NativeVoice {
             .backgroundColor(getTheme(this.isDark).surface)
             .border({ width: 1, color: getTheme(this.isDark).borderSubtle })
 
-          if (!this.isPc) {
+          if (!this.isPc || !this.layout.splitChannels) {
             Row() {
               this.callActions(true)
             }
@@ -3369,7 +2490,7 @@ struct NativeVoice {
               .borderRadius(14)
               .backgroundColor(getTheme(this.isDark).surface)
               .fontColor(getTheme(this.isDark).text)
-              .border({ width: 1, color: getTheme(this.isDark).specularBorder })
+              .border({ width: 1, color: getTheme(this.isDark).border })
               .enabled(this.callAreaId.length > 0)
               .onClick(() => { this.jumpToActiveRoom(); })
           }
@@ -3396,14 +2517,14 @@ struct NativeVoice {
               .padding({ top: 10, bottom: 10 })
           } else {
             ForEach(this.roomMembers, (member: RoomMemberModel) => {
-              MemberRow({
+              VoiceMemberRow({
                 item: member,
                 inCurrentCall: this.isViewingActiveRoom(),
                 isDark: this.isDark,
                 compact: this.isPc,
                 onToggleExpand: (uid: string) => { this.toggleMemberExpand(uid); },
-                onSelectVolume: (pid: number, vol: number) => { this.setMemberVolume(pid, vol); },
-                onToggleLocalMute: (pid: number) => { this.toggleMemberLocalMute(pid); }
+                onSelectVolume: (pid: number, vol: number) => { this.voice.setMemberVolume(pid, vol); },
+                onToggleLocalMute: (pid: number) => { this.voice.toggleMemberLocalMute(pid); }
               })
             }, (member: RoomMemberModel) => member.uid)
           }
@@ -3415,13 +2536,13 @@ struct NativeVoice {
         .border({ width: this.isPc ? 0 : 1, color: getTheme(this.isDark).borderSubtle })
         .alignItems(HorizontalAlign.Start)
 
-        if (this.notice.length > 0) {
-          Text(this.notice).fontSize(13).fontColor(getTheme(this.isDark).warn)
+        if (this.callNotice.length > 0 || this.notice.length > 0) {
+          Text(this.callNotice || this.notice).fontSize(13).fontColor(getTheme(this.isDark).warn)
         }
       }
       .width('100%')
       .padding({
-        left: 16, right: 16, top: this.isPc ? 0 : 16, bottom: 12 + (this.isPc ? 0 : BOTTOM_BAR_INSET)
+        left: 16, right: 16, top: this.isPc ? 0 : 16, bottom: 12
       })
       .alignItems(HorizontalAlign.Start)
     }
@@ -3451,17 +2572,41 @@ struct NativeVoice {
   @Builder
   private desktopShell() {
     Column() {
-      this.desktopHeader()
+      DesktopVoiceHeader({
+        showBack: !this.layout.splitChannels && this.desktopPane === 'room' && this.mobilePane === 'room',
+        compactWidth: this.layout.widthClass === 'compact',
+        showCall: !this.layout.splitChannels && this.isInCall(),
+        actions: () => { this.desktopHeaderActions(); },
+        onBack: () => {
+          if (!this.dismissTopLayer(false)) this.focusChannelList();
+        }
+      })
 
       Row() {
-        if (this.showsDesktopDomainRail()) {
+        if (this.layout.domainRailWidth > 0) {
           this.desktopDomainRail()
         }
-        if (this.isWide()) {
+        if (this.layout.splitChannels) {
           Column() {
-            this.desktopChannelPane()
+            Column() {
+              this.desktopChannelPane()
+            }
+            .width('100%')
+            .layoutWeight(1)
+            if (this.layout.domainRailWidth === 0) {
+              Row({ space: 3 }) {
+                this.desktopUserButton(false, true)
+                this.desktopUserButton(true, true)
+              }
+              .width('100%')
+              .padding({ left: 8, bottom: 3 })
+            }
+            if (this.isInCall()) {
+              this.sidebarVoiceDock()
+            }
           }
-          .width(PC_CHANNEL_PANE_WIDTH)
+          .backgroundColor(getTheme(this.isDark).canvasTint)
+          .width(this.layout.channelPaneWidth)
           .height('100%')
           .border({ width: { right: 1 }, color: getTheme(this.isDark).borderSubtle })
         }
@@ -3476,7 +2621,7 @@ struct NativeVoice {
                 settingsFirst: this.desktopPane === 'settings',
                 onClose: () => { this.desktopPane = 'room'; }
               })
-            } else if (!this.isWide() && this.mobilePane !== 'room') {
+            } else if (!this.layout.splitChannels && this.mobilePane !== 'room') {
               this.desktopChannelPane()
             } else {
               this.roomDetailPane()
@@ -3484,8 +2629,6 @@ struct NativeVoice {
           }
           .width('100%')
           .layoutWeight(1)
-
-          this.desktopCallBar()
         }
         .height('100%')
         .layoutWeight(1)
@@ -3496,75 +2639,66 @@ struct NativeVoice {
     .width('100%')
     .height('100%')
     .backgroundColor(getTheme(this.isDark).bg)
-    .onAppear(() => { this.attachDesktopCaption(); })
+    .onAppear(() => { windowSafeArea.setMergedCaption(true); })
   }
 
   @Builder
-  private mobileShell() {
-    Stack({ alignContent: Alignment.Bottom }) {
-      Column()
-        .width('100%')
-        .height('100%')
-        .backgroundColor(getTheme(this.isDark).bg)
-        .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
-        .hitTestBehavior(HitTestMode.None)
+  private mobileShell($$: MobileShellView) {
+    Column() {
+      if (this.showsMobileCallCapsule($$.pane) || ($$.pane !== 'account' &&
+        (this.showsMobileBottomBar($$.pane) || !this.layout.hideChatNavigation))) {
+        this.headerBar({ pane: $$.pane })
+      }
 
       Column() {
-        if (this.mobilePane !== 'account') {
-          this.headerBar()
-        }
-
-        Column() {
-          if (this.mobilePane === 'account') {
-            AccountPanel({
-              embedded: true,
-              bottomInset: BOTTOM_BAR_INSET,
-              onClose: () => { this.backToParent(); }
-            })
-          } else if (this.isWide()) {
-            Row() {
-              this.mobileDomainRail()
-              Column() {
-                this.mobileChannelBrowser()
-              }
-              .width(226)
-              .height('100%')
-              Column() {
-                if (this.mobilePane === 'room') {
-                  this.roomDetailPane()
-                } else {
-                  this.domainHome()
-                }
-              }
-              .layoutWeight(1)
-              .height('100%')
+        if ($$.pane === 'account') {
+          AccountPanel({
+            embedded: true,
+            onClose: () => { this.backToParent(); }
+          })
+        } else if (this.layout.splitChannels) {
+          Row() {
+            if (this.layout.domainRailWidth > 0) this.mobileDomainRail()
+            Column() {
+              this.mobileChannelBrowser()
             }
-            .width('100%')
+            .width(this.layout.channelPaneWidth)
             .height('100%')
-          } else if (this.mobilePane === 'channels') {
-            Row() {
-              this.mobileDomainRail()
-              Column() {
-                this.mobileChannelBrowser()
+            .backgroundColor(getTheme(this.isDark).canvasTint)
+            .border({ width: { right: 1 }, color: getTheme(this.isDark).borderSubtle })
+            Column() {
+              if ($$.pane === 'room') {
+                this.roomDetailPane()
+              } else {
+                this.domainHome()
               }
-              .layoutWeight(1)
-              .height('100%')
             }
-            .width('100%')
+            .layoutWeight(1)
             .height('100%')
-          } else {
-            this.roomDetailPane()
           }
+          .width('100%')
+          .height('100%')
+        } else if ($$.pane === 'channels') {
+          Row() {
+            this.mobileDomainRail()
+            Column() {
+              this.mobileChannelBrowser()
+            }
+            .layoutWeight(1)
+            .height('100%')
+          }
+          .width('100%')
+          .height('100%')
+        } else {
+          this.roomDetailPane()
         }
-        .width('100%')
-        .layoutWeight(1)
       }
       .width('100%')
-      .height('100%')
+      .layoutWeight(1)
 
-      if (this.mobileBottomBarInset() > 0) {
+      if (this.showsMobileBottomBar($$.pane)) {
         BottomBar({
-          active: this.mobilePane === 'account' ? 'account' : 'voice',
+          active: $$.pane === 'account' ? 'account' : 'voice',
           showMiniBar: false,
           onNavigate: (tab: string) => { this.switchMobileTab(tab); },
           onReturnRoom: () => { this.jumpToActiveRoom(); }
@@ -3576,27 +2710,60 @@ struct NativeVoice {
     .backgroundColor(getTheme(this.isDark).bg)
   }
 
-  build() {
+  @Builder
+  private mobileDestination(name: string) {
+    NavDestination() {
+      if (name === 'admin') {
+        this.adminPanel()
+      } else {
+        this.mobileShell({ pane: name === 'account' ? 'account' : 'room' })
+      }
+    }
+    .hideTitleBar(true)
+    .backgroundColor(getTheme(this.isDark).bg)
+    .onBackPressed((): boolean => this.backToParent())
+  }
+
+  @Builder
+  private mobileNavigation() {
+    Navigation(this.mobilePaths) {
+      this.mobileShell({ pane: 'channels' })
+    }
+    .mode(NavigationMode.Stack)
+    .hideTitleBar(true)
+    .hideToolBar(true)
+    .navDestination(this.mobileDestination)
+    .onAppear(() => { this.syncMobileNavigation(false); })
+  }
+
+  @Builder
+  private pageContent() {
     Stack() {
+      WindowBackground({ color: getTheme(this.isDark).bg })
       Column() {
         if (!this.checkingSession) {
           if (this.showLogin) {
             LoginForm({ onSignedIn: () => { this.openSignedIn(); } })
           } else if (this.isPc) {
             this.desktopShell()
+          } else if (!this.layout.splitChannels) {
+            this.mobileNavigation()
           } else if (this.areaAdminOpen) {
             this.adminPanel()
           } else {
-            this.mobileShell()
+            this.mobileShell({ pane: this.mobilePane })
           }
         }
       }.width('100%').height('100%')
+        .padding({ left: this.showLogin ? 0 : this.safeArea.contentLeft,
+          right: this.showLogin ? 0 : this.safeArea.contentRight })
         .enabled(!this.hasChatAction())
         .accessibilityLevel(this.hasChatAction() ? 'no-hide-descendants' : 'auto')
       if (this.previewImage !== undefined) {
         ChatImagePreview({
           imageUrl: this.previewImage.url, imageName: this.previewImage.displayName || '图片',
-          isDesktop: this.isPc, onClose: () => { this.closeChatAction(); }
+          isDesktop: this.isPc, compactWidth: this.layout.widthClass === 'compact',
+          compactHeight: this.layout.compactHeight, onClose: () => { this.closeChatAction(); }
         })
       } else if (this.actionItem !== undefined) {
         ChatMessageActions({
@@ -3615,20 +2782,13 @@ struct NativeVoice {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(getTheme(this.isDark).bg)
-    .onKeyEvent((event: KeyEvent): boolean => {
-      if (event.type !== KeyType.Down || event.keyCode !== KeyCode.KEYCODE_ESCAPE || !this.hasChatAction()) return false;
-      if (!this.recallBusy) this.closeChatAction();
-      return true;
-    })
-    .onAreaChange((_oldVal: Area, newVal: Area) => {
-      const w = parseFloat(String(newVal.width));
-      if (w > 0 && Math.abs(w - this.pageWidth) >= 2) {
-        if (this.isPc && this.isWide() && w < PC_CHANNEL_BREAKPOINT_VP) {
-          this.mobilePane = this.selectedChannelObj !== undefined ? 'room' : 'channels';
-        }
-        this.pageWidth = w;
-      }
-    })
+    .focusable(true)
+    .onKeyEvent((event: KeyEvent) => { this.handleWorkspaceKey(event); })
+  }
+
+  build() {
+    WithTheme({ colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT }) {
+      this.pageContent()
+    }
   }
 }

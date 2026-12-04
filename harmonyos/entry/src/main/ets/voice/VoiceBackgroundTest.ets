@@ -1,11 +1,13 @@
 import { common, wantAgent } from '@kit.AbilityKit';
 import { avSession } from '@kit.AVSessionKit';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
-import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
+import { BusinessError } from '@kit.BasicServicesKit';
 import { audio } from '@kit.AudioKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { supportsApi } from '../common/PlatformCompat';
 import { isCallUsage, VoiceRouteStatus } from './VoiceAudioRoute';
 
+const CONTINUOUS_TASK_CAPABILITY = 'SystemCapability.ResourceSchedule.BackgroundTaskManager.ContinuousTask';
 const LOG_TAG = 'OopzVoiceTest';
 
 export enum VoiceTaskState {
@@ -44,7 +46,7 @@ export class VoiceBackgroundTest {
       if (capturing) modes.push('audioRecording');
       if (route.usage !== undefined) modes.push('audioPlayback');
     }
-    if (voiceCall && deviceInfo.apiAvailable(22)) {
+    if (voiceCall && supportsApi(22, CONTINUOUS_TASK_CAPABILITY)) {
       try {
         await this.start(context, false, ['voip'], true);
         return;
@@ -91,7 +93,7 @@ export class VoiceBackgroundTest {
       }
       const modes = activeCallModes ?? ['audioPlayback', 'audioRecording'];
       let task: backgroundTaskManager.ContinuousTaskNotification;
-      if (voiceChatRequest && deviceInfo.apiAvailable(22)) {
+      if (voiceChatRequest && supportsApi(22, CONTINUOUS_TASK_CAPABILITY)) {
         const request = new backgroundTaskManager.ContinuousTaskRequest();
         request.backgroundTaskModes = [backgroundTaskManager.BackgroundTaskMode.MODE_AV_PLAYBACK_AND_RECORD];
         request.backgroundTaskSubmodes = [backgroundTaskManager.BackgroundTaskSubmode.SUBMODE_VOICE_CHAT_NORMAL_NOTIFICATION];
@@ -127,7 +129,7 @@ export class VoiceBackgroundTest {
   async stop(context: common.UIAbilityContext): Promise<void> {
     if (this.running) {
       try {
-        if (deviceInfo.apiAvailable(21)) {
+        if (supportsApi(21, CONTINUOUS_TASK_CAPABILITY)) {
           if (this.taskId !== undefined && this.taskId >= 0) {
             await backgroundTaskManager.stopBackgroundRunning(context, this.taskId);
             await this.taskEnded();
@@ -145,17 +147,21 @@ export class VoiceBackgroundTest {
   }
 
   async inspect(context: common.UIAbilityContext): Promise<VoiceTaskState | undefined> {
-    if (deviceInfo.apiAvailable(20)) {
+    if (supportsApi(20, CONTINUOUS_TASK_CAPABILITY)) {
+      // @SuppressWarnings compatibility
       const tasks = await backgroundTaskManager.getAllContinuousTasks(context, true);
       const task = tasks.find((candidate: backgroundTaskManager.ContinuousTaskInfo) => {
+        // @SuppressWarnings compatibility
         if (candidate.isFromWebView || candidate.abilityName !== context.abilityInfo.name) {
           return false;
         }
+        // @SuppressWarnings compatibility
         return this.taskId === undefined || this.taskId < 0 || candidate.continuousTaskId === this.taskId;
       });
       if (task === undefined) {
         return VoiceTaskState.ABSENT;
       }
+      // @SuppressWarnings compatibility
       return task.suspendState ? VoiceTaskState.SUSPENDED : VoiceTaskState.RUNNING;
     }
     return undefined;

@@ -1,25 +1,38 @@
 import { AccountPanel } from '../components/AccountPanel';
-import { BottomBar, BOTTOM_BAR_INSET, BOTTOM_BAR_INSET_WITH_CALL } from '../components/BottomBar';
+import { BottomBar } from '../components/BottomBar';
+import { WindowBackground } from '../components/WindowBackground';
 import { getTheme } from '../common/Theme';
+import { WindowSafeAreaState } from '../common/WindowSafeArea';
 
 @Entry
 @Component
 struct Account {
   @StorageProp('oopzIsDark') private isDark: boolean = true;
-  @StorageProp('oopzInCall') private inCall: boolean = false;
+  @StorageProp('oopzWindowSafeArea') private safeArea: WindowSafeAreaState = new WindowSafeAreaState();
 
-  build() {
-    Stack({ alignContent: Alignment.Bottom }) {
-      Column()
+  @Builder
+  private pageContent() {
+    Stack() {
+      WindowBackground({ color: getTheme(this.isDark).bg })
+      Column() {
+        Column() {
+          AccountPanel()
+        }
         .width('100%')
-        .height('100%')
-        .backgroundColor(getTheme(this.isDark).bg)
-        .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
-        .hitTestBehavior(HitTestMode.None)
-      AccountPanel({ bottomInset: this.inCall ? BOTTOM_BAR_INSET_WITH_CALL : BOTTOM_BAR_INSET })
-      BottomBar({ active: 'account', showMiniBar: true })
+        .layoutWeight(1)
+        BottomBar({ active: 'account', showMiniBar: true })
+      }
+      .width('100%')
+      .height('100%')
+      .padding({ left: this.safeArea.contentLeft, right: this.safeArea.contentRight })
     }
     .width('100%')
     .height('100%')
+  }
+
+  build() {
+    WithTheme({ colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT }) {
+      this.pageContent()
+    }
   }
 }

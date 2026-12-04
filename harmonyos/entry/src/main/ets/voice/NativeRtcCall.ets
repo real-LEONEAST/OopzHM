@@ -1,4 +1,5 @@
 import { common } from '@kit.AbilityKit';
+import type { audio } from '@kit.AudioKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { DEFAULT_MIC_GAIN } from '../store/AppStore';
@@ -24,6 +25,7 @@ export interface RtcCallEvents {
   connectionFailed: (reason: number) => void;
   microphoneChanged: (capturing: boolean, reason: number) => void;
   systemStreams?: (captureId: number, playbackId: number) => void;
+  systemAudio?: (renderer: audio.AudioRenderer, capturer?: audio.AudioCapturer) => void;
   peerCountChanged: (count: number) => void;
   peerJoined?: (uid: number) => void;
   peerOffline?: (uid: number) => void;
@@ -170,6 +172,10 @@ export class NativeRtcCall {
   setMicrophone(enabled: boolean): number {
     if (this.cpp !== undefined) return this.cpp.setMicrophone(enabled);
     return this.engine?.enableLocalAudio(enabled) ?? -1;
+  }
+
+  async resumePlayback(): Promise<void> {
+    await this.cpp?.resumePlayback();
   }
 
   setSpeakerMuted(muted: boolean): number {

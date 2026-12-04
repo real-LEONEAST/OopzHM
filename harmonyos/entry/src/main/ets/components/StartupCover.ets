@@ -1,5 +1,7 @@
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { getTheme } from '../common/Theme';
+import { WindowSafeAreaState } from '../common/WindowSafeArea';
+import { WindowBackground } from './WindowBackground';
 
 const IS_PHONE = deviceInfo.deviceType === 'phone';
 const ICON_SIZE = IS_PHONE ? '288px' : '256px';
@@ -11,16 +13,6 @@ const RING_RADIUS = (339 / 1024) * MARK_RATIO;
 const SWEEP_DELAY_MS = 160;
 const FADE_MS = 140;
 
-class StartupLayout implements AttributeModifier<StackAttribute> {
-  applyNormalAttribute(instance: StackAttribute): void {
-    if (deviceInfo.apiAvailable(20)) {
-      instance.ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [
-        LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM, LayoutSafeAreaEdge.START, LayoutSafeAreaEdge.END
-      ]);
-    }
-  }
-}
-
 @Component
 export struct StartupCover {
   @Prop @Watch('fadeWhenReady') ready: boolean = false;
@@ -30,9 +22,8 @@ export struct StartupCover {
   @State private sweepAngle: number = 0;
   @State private sweepOpacity: number = 0;
 
-  // The system window uses the OS theme. Keep that palette until the app surface is revealed.
-  private readonly dark: boolean = AppStorage.get<boolean>('oopzSystemIsDark') ?? true;
-  private readonly layout: StartupLayout = new StartupLayout();
+  @StorageProp('oopzIsDark') private dark: boolean = true;
+  @StorageProp('oopzWindowSafeArea') private safeArea: WindowSafeAreaState = new WindowSafeAreaState();
   private mounted: boolean = false;
   private sweepTimer: number = -1;
   private sweepContext?: CanvasRenderingContext2D;
@@ -132,23 +123,25 @@ export struct StartupCover {
   build() {
     if (this.visible) {
       Stack({ alignContent: Alignment.Center }) {
-        // HarmonyOS draws the simple starting-window bitmap at its intrinsic pixel size.
-        Image($r('app.media.start_window_icon'))
-          .width(ICON_SIZE)
-          .height(ICON_SIZE)
-          .objectFit(ImageFit.Contain)
-          .syncLoad(true)
-          .draggable(false)
-          .hitTestBehavior(HitTestMode.None)
-        if (this.sweepVisible && this.sweepContext !== undefined) {
-          this.sweep(this.sweepContext)
+        WindowBackground({ color: getTheme(this.dark).bg })
+        Stack({ alignContent: Alignment.Center }) {
+          // The starting window uses the bitmap's intrinsic pixel size and centers it in the window.
+          Image($r('app.media.start_window_icon'))
+            .width(ICON_SIZE)
+            .height(ICON_SIZE)
+            .objectFit(ImageFit.Contain)
+            .syncLoad(true)
+            .draggable(false)
+            .hitTestBehavior(HitTestMode.None)
+          if (this.sweepVisible && this.sweepContext !== undefined) {
+            this.sweep(this.sweepContext)
+          }
         }
+        .translate({ x: (this.safeArea.layoutRight - this.safeArea.layoutLeft) / 2,
+          y: (this.safeArea.layoutBottom - this.safeArea.layoutTop) / 2 })
       }
       .width('100%')
       .height('100%')
-      .backgroundColor(getTheme(this.dark).bg)
-      .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
-      .attributeModifier(this.layout)
       .opacity(this.coverOpacity)
       .hitTestBehavior(HitTestMode.None)
       .accessibilityText('正在准备 Oopz')

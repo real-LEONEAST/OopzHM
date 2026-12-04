@@ -1,42 +1,12 @@
 import { KeyCode } from '@kit.InputKit';
-import { AppSpacing, getTheme } from '../common/Theme';
+import { AppSpacing, DIALOG_SCRIM, getTheme } from '../common/Theme';
+import { WindowSafeAreaState } from '../common/WindowSafeArea';
+import { isContextMenuKey } from '../common/WorkspaceShortcuts';
 import { OOPZ_EMOJI_FONT_FAMILY } from '../oopz/OopzEmojiFont';
 import { OopzChatAttachment } from '../oopz/OopzSession';
+import { WindowBackground } from './WindowBackground';
 
-export interface ChatMessageItem {
-  key: string;
-  messageId: string;
-  senderUid: string;
-  senderName: string;
-  senderAvatar: string;
-  isSelf: boolean;
-  timeText: string;
-  cleanText: string;
-  textRuns: ChatTextRun[];
-  attachments: OopzChatAttachment[];
-  reference?: ChatReferenceView;
-}
-
-export interface ChatReferenceView {
-  author: string;
-  excerpt: string;
-}
-
-export interface ChatTextRun {
-  text: string;
-  oopzEmoji: boolean;
-}
-
-function isChatImage(att: OopzChatAttachment): boolean {
-  const kind = att.attachmentType.toUpperCase();
-  return att.url.trim().length > 0 && (kind === 'IMAGE' || kind === 'RAWIMAGE' || kind.startsWith('IMAGE/'));
-}
-
-export function chatMessageExcerpt(text: string, attachments: OopzChatAttachment[]): string {
-  if (text.trim()) return text;
-  if (attachments.length === 0) return '消息';
-  return attachments.some((attachment: OopzChatAttachment): boolean => isChatImage(attachment)) ? '[图片]' : '[附件]';
-}
+import { chatMessageExcerpt, ChatMessageItem, ChatReferenceView, ChatTextRun, isChatImage } from './ChatMessageDataSource';
 
 @Component
 export struct ChatReferenceStrip {
@@ -59,8 +29,11 @@ export struct ChatReferenceStrip {
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       if (this.inComposer) {
-        Button('×').width(34).height(34).fontSize(18).backgroundColor(Color.Transparent)
-          .fontColor(getTheme(this.isDark).textSecondary).accessibilityText('取消引用')
+        Button({ type: ButtonType.Normal }) {
+          SymbolGlyph($r('sys.symbol.xmark')).fontSize(14).fontColor([getTheme(this.isDark).textSecondary])
+        }
+          .width(34).height(34).padding(0).backgroundColor(Color.Transparent)
+          .accessibilityText('取消引用').hoverEffect(HoverEffect.Highlight)
           .enabled(this.canRemove).onClick(() => { this.onRemove(); })
       }
     }.width('100%').constraintSize(this.inComposer ? {} : { maxWidth: 260 })
@@ -71,19 +44,20 @@ export struct ChatReferenceStrip {
 
 @Component
 export struct ChatMessageRow {
-  @Prop item: ChatMessageItem;
-  @Prop isDark: boolean = true;
-  @Prop oopzEmojiFontReady: boolean = false;
+  @ObjectLink item: ChatMessageItem;
+  @StorageProp('oopzIsDark') private isDark: boolean = true;
+  @StorageProp('oopzChatEmojiFontReady') private oopzEmojiFontReady: boolean = false;
   @Prop isDesktop: boolean = false;
   onMessageMenu: (item: ChatMessageItem, windowX: number, windowY: number) => void = () => {};
-  onPreview: (att: OopzChatAttachment) => void = () => {};
+  onPreview: (item: ChatMessageItem, att: OopzChatAttachment) => void = () => {};
+  @State private hovered: boolean = false;
   private readonly textController: TextController = new TextController();
   private selectionMenuTimer: number = -1;
 
   aboutToDisappear(): void { clearTimeout(this.selectionMenuTimer); }
 
   private hasActions(): boolean {
-    return this.item.messageId.length > 0;
+    return this.item.content.messageId.length > 0;
   }
 
   private readonly textMenu: EditMenuOptions = {
@@ -105,31 +79,39 @@ export struct ChatMessageRow {
     }
   }
 
+  private handleContextKey(event: KeyEvent): void {
+    if (!this.hasActions() || !isContextMenuKey(event)) return;
+    const ui = this.getUIContext();
+    const rect = ui.getComponentUtils().getRectangleById('chat-message-' + this.item.key);
+    this.onMessageMenu(this.item, ui.px2vp(rect.windowOffset.x), ui.px2vp(rect.windowOffset.y + rect.size.height));
+    event.stopPropagation();
+  }
+
   @Builder
   private textBubble() {
     Text(undefined, { controller: this.textController }) {
-      if (this.item.textRuns.length === 0) {
-        Span(this.item.cleanText)
+      if (this.item.content.textRuns.length === 0) {
+        Span(this.item.content.cleanText)
       } else {
-        ForEach(this.item.textRuns, (run: ChatTextRun) => {
+        ForEach(this.item.content.textRuns, (run: ChatTextRun) => {
           if (run.oopzEmoji && this.oopzEmojiFontReady) {
             Span(run.text).fontFamily(OOPZ_EMOJI_FONT_FAMILY).fontSize(21)
           } else {
             Span(run.oopzEmoji ? '[表情]' : run.text).fontSize(14)
           }
-        }, (run: ChatTextRun, index: number) => `${index}-${run.text}-${this.oopzEmojiFontReady}`)
+        }, (run: ChatTextRun, index: number) => `${index}-${run.text}`)
       }
     }
       .fontSize(14)
       .fontColor(getTheme(this.isDark).text)
-      .lineHeight(this.item.textRuns.length > 0 ? 27 : 20)
+      .lineHeight(this.item.content.textRuns.length > 0 ? 27 : 20)
       .copyOption(!this.isDesktop && this.hasActions() ? CopyOptions.None : CopyOptions.InApp)
       .editMenuOptions(this.textMenu)
       .onMouse((event: MouseEvent) => { this.handleMouse(event); })
       .padding({ left: 12, right: 12, top: 8, bottom: 8 })
       .borderRadius(AppSpacing.radiusSm)
-      .backgroundColor(this.item.isSelf ? getTheme(this.isDark).tint : getTheme(this.isDark).surface)
-      .border({ width: 1, color: getTheme(this.isDark).borderSubtle })
+      .backgroundColor(this.item.content.isSelf ? getTheme(this.isDark).tint : getTheme(this.isDark).surface)
+      .border({ width: 1, color: this.hovered ? getTheme(this.isDark).border : getTheme(this.isDark).borderSubtle })
   }
 
   @Builder
@@ -149,14 +131,15 @@ export struct ChatMessageRow {
       Stack() { this.thumbnail(att) }
         .gesture(GestureGroup(GestureMode.Exclusive,
           LongPressGesture({ duration: 470 }).onAction(() => { this.onMessageMenu(this.item, 0, 0); }),
-          TapGesture().onAction(() => { if (isChatImage(att)) this.onPreview(att); })
+          TapGesture().onAction(() => { if (isChatImage(att)) this.onPreview(this.item, att); })
         ))
     } else if (isChatImage(att)) {
       Stack() { this.thumbnail(att) }
         .focusable(true).borderRadius(12)
         .accessibilityText('查看大图：' + (att.displayName || '图片附件'))
+        .hoverEffect(HoverEffect.Highlight)
         .onMouse((event: MouseEvent) => { this.handleMouse(event); })
-        .onClick(() => { this.onPreview(att); })
+        .onClick(() => { this.onPreview(this.item, att); })
     } else {
       this.thumbnail(att)
     }
@@ -166,7 +149,7 @@ export struct ChatMessageRow {
     Row({ space: 10 }) {
       Stack() {
         Column() {
-          Text(this.item.senderName.length > 0 ? this.item.senderName.slice(0, 1).toUpperCase() : 'U')
+          Text(this.item.content.senderName.length > 0 ? this.item.content.senderName.slice(0, 1).toUpperCase() : 'U')
             .fontSize(13)
             .fontWeight(FontWeight.Medium)
             .fontColor(getTheme(this.isDark).accent)
@@ -177,8 +160,8 @@ export struct ChatMessageRow {
         .backgroundColor(getTheme(this.isDark).surfaceAlt)
         .justifyContent(FlexAlign.Center)
 
-        if (this.item.senderAvatar.length > 0) {
-          Image(this.item.senderAvatar)
+        if (this.item.content.senderAvatar.length > 0) {
+          Image(this.item.content.senderAvatar)
             .width(34)
             .height(34)
             .borderRadius(17)
@@ -190,22 +173,22 @@ export struct ChatMessageRow {
 
       Column({ space: 4 }) {
         Row({ space: 8 }) {
-          Text(this.item.senderName)
+          Text(this.item.content.senderName)
             .fontSize(13)
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.item.isSelf ? getTheme(this.isDark).accent : getTheme(this.isDark).text)
+            .fontColor(this.item.content.isSelf ? getTheme(this.isDark).accent : getTheme(this.isDark).text)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text(this.item.timeText)
+          Text(this.item.content.timeText)
             .fontSize(11)
             .fontColor(getTheme(this.isDark).textMuted)
         }
 
-        if (this.item.reference !== undefined) {
-          ChatReferenceStrip({ reference: this.item.reference, isDark: this.isDark })
+        if (this.item.content.reference !== undefined) {
+          ChatReferenceStrip({ reference: this.item.content.reference, isDark: this.isDark })
         }
 
-        if (this.item.cleanText.length > 0) {
+        if (this.item.content.cleanText.length > 0) {
           if (!this.isDesktop && this.hasActions()) {
             Stack() { this.textBubble() }
               .gesture(LongPressGesture({ duration: 470 }).onAction(() => { this.onMessageMenu(this.item, 0, 0); }))
@@ -214,9 +197,9 @@ export struct ChatMessageRow {
           }
         }
 
-        if (this.item.attachments.length > 0) {
+        if (this.item.content.attachments.length > 0) {
           Column({ space: 6 }) {
-            ForEach(this.item.attachments, (att: OopzChatAttachment, idx: number) => {
+            ForEach(this.item.content.attachments, (att: OopzChatAttachment, idx: number) => {
               this.attachment(att)
             }, (att: OopzChatAttachment, idx: number) => `${att.fileKey}_${idx}_${att.url}`)
           }
@@ -230,7 +213,9 @@ export struct ChatMessageRow {
     .alignItems(VerticalAlign.Top)
     .padding({ top: 4, bottom: 4 })
     .id('chat-message-' + this.item.key).focusable(true)
+    .onHover((hovered: boolean) => { this.hovered = hovered; })
     .onMouse((event: MouseEvent) => { this.handleMouse(event); })
+    .onKeyEvent((event: KeyEvent) => { this.handleContextKey(event); })
   }
 }
 
@@ -248,7 +233,7 @@ const MENU_OVERLAY = 'chat-action-overlay';
 
 @Component
 export struct ChatMessageActions {
-  @Prop item: ChatMessageItem;
+  @ObjectLink item: ChatMessageItem;
   @Prop isDark: boolean = true;
   @Prop isDesktop: boolean = false;
   @Prop windowX: number = 0;
@@ -261,6 +246,7 @@ export struct ChatMessageActions {
   onChooseRecall: () => void = () => {};
   onSubmit: () => void = () => {};
 
+  @StorageProp('oopzWindowSafeArea') private safeArea: WindowSafeAreaState = new WindowSafeAreaState();
   @State private viewportWidth: number = MENU_WIDTH + MENU_EDGE * 2;
   @State private viewportHeight: number = 200;
   @State private originX: number = 0;
@@ -283,8 +269,8 @@ export struct ChatMessageActions {
   private menuItems(): string[] {
     if (this.confirming) return [MENU_CANCEL, MENU_CONFIRM];
     const items = [MENU_REPLY];
-    if (this.item.cleanText.trim()) items.push(MENU_COPY);
-    if (this.item.isSelf) items.push(MENU_RECALL);
+    if (this.item.content.cleanText.trim()) items.push(MENU_COPY);
+    if (this.item.content.isSelf) items.push(MENU_RECALL);
     items.push(MENU_CANCEL);
     return items;
   }
@@ -294,31 +280,40 @@ export struct ChatMessageActions {
     return count * MENU_ROW_HEIGHT + (count - 1) * MENU_SPACING + MENU_PADDING * 2;
   }
 
-  private onOverlayKey(event: KeyEvent): boolean {
-    if (event.type !== KeyType.Down) return false;
-    if (event.keyCode === KeyCode.KEYCODE_ESCAPE) {
-      if (!this.busy) this.onDismiss();
-    } else if (event.keyCode === KeyCode.KEYCODE_TAB) {
-      if (!this.busy) {
-        const items = this.menuItems();
-        const index = items.indexOf(this.focusedItem);
-        const direction = event.getModifierKeyState?.(['Shift']) ? -1 : 1;
-        const next = index < 0 ? 0 : (index + direction + items.length) % items.length;
-        this.getUIContext().getFocusController().requestFocus(items[next]);
-      }
-    } else {
-      return false;
+  private menuTop(): number {
+    return Math.max(MENU_EDGE, Math.min(this.windowY - this.originY, this.viewportHeight - this.menuHeight() - MENU_EDGE));
+  }
+
+  private menuRightBoundary(): number {
+    if (this.menuTop() + this.originY >= this.safeArea.captionBottom || this.safeArea.captionRight === 0) {
+      return this.viewportWidth;
+    }
+    return Math.min(this.viewportWidth, this.safeArea.width - this.safeArea.captionRight - this.originX);
+  }
+
+  private menuWidth(): number {
+    return Math.min(MENU_WIDTH, Math.max(1, this.menuRightBoundary() - MENU_EDGE * 2));
+  }
+
+  private onOverlayKey(event: KeyEvent): void {
+    if (event.type !== KeyType.Down || event.keyCode !== KeyCode.KEYCODE_TAB) return;
+    if (!this.busy) {
+      const items = this.menuItems();
+      const index = items.indexOf(this.focusedItem);
+      const direction = event.getModifierKeyState?.(['Shift']) ? -1 : 1;
+      const next = index < 0 ? 0 : (index + direction + items.length) % items.length;
+      this.getUIContext().getFocusController().requestFocus(items[next]);
     }
     event.stopPropagation();
-    return true;
   }
 
   @Builder
   private menuButton(label: string, key: string, action: () => void) {
     Button(label, { type: ButtonType.Normal }).id(key)
       .width('100%').height(MENU_ROW_HEIGHT).borderRadius(8).backgroundColor(Color.Transparent)
-      .fontColor(key === MENU_RECALL ? (this.isDark ? '#FFB4AF' : getTheme(this.isDark).dangerFill) :
+      .fontColor(key === MENU_RECALL ? getTheme(this.isDark).dangerForeground :
         getTheme(this.isDark).text)
+      .hoverEffect(HoverEffect.Highlight)
       .onFocus(() => { this.focusedItem = key; }).onClick(action)
   }
 
@@ -326,10 +321,10 @@ export struct ChatMessageActions {
   private menu() {
     Column({ space: MENU_SPACING }) {
       this.menuButton('引用回复', MENU_REPLY, () => { this.onReply(); })
-      if (this.item.cleanText.trim()) {
+      if (this.item.content.cleanText.trim()) {
         this.menuButton('复制文字', MENU_COPY, () => { this.onCopy(); })
       }
-      if (this.item.isSelf) {
+      if (this.item.content.isSelf) {
         this.menuButton('撤回消息…', MENU_RECALL, () => { this.onChooseRecall(); })
       }
       this.menuButton('取消', MENU_CANCEL, () => { this.onDismiss(); })
@@ -342,7 +337,7 @@ export struct ChatMessageActions {
   private confirmation() {
     Column({ space: 12 }) {
       Text('撤回这条消息？').fontSize(18).fontWeight(FontWeight.Medium).fontColor(getTheme(this.isDark).text)
-      Text(chatMessageExcerpt(this.item.cleanText, this.item.attachments)).width('100%')
+      Text(chatMessageExcerpt(this.item.content.cleanText, this.item.content.attachments)).width('100%')
         .fontSize(14).fontColor(getTheme(this.isDark).textSecondary)
         .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
       Row({ space: 8 }) {
@@ -360,19 +355,24 @@ export struct ChatMessageActions {
 
   build() {
     Stack({ alignContent: this.confirming ? Alignment.Center : (this.isDesktop ? Alignment.TopStart : Alignment.Bottom) }) {
-      Column().width('100%').height('100%').backgroundColor('#64000000')
+      WindowBackground({ color: DIALOG_SCRIM })
+      Column().width('100%').height('100%')
         .onClick(() => { if (!this.confirming && !this.busy) this.onDismiss(); })
       if (this.confirming) {
-        this.confirmation()
+        Column() { this.confirmation() }
+          .width('100%')
+          .padding({ left: this.safeArea.contentLeft, right: this.safeArea.contentRight })
       } else if (this.isDesktop) {
         Column() { this.menu() }
-          .width(Math.min(MENU_WIDTH, Math.max(1, this.viewportWidth - MENU_EDGE * 2)))
+          .width(this.menuWidth())
           .position({
-            x: Math.max(MENU_EDGE, Math.min(this.windowX - this.originX, this.viewportWidth - MENU_WIDTH - MENU_EDGE)),
-            y: Math.max(MENU_EDGE, Math.min(this.windowY - this.originY, this.viewportHeight - this.menuHeight() - MENU_EDGE))
+            x: Math.max(MENU_EDGE, Math.min(this.windowX - this.originX,
+              this.menuRightBoundary() - this.menuWidth() - MENU_EDGE)),
+            y: this.menuTop()
           })
       } else {
-        Column() { this.menu() }.width('100%').padding({ left: 10, right: 10, bottom: 10 })
+        Column() { this.menu() }.width('100%')
+          .padding({ left: 10 + this.safeArea.contentLeft, right: 10 + this.safeArea.contentRight, bottom: 10 })
       }
     }.width('100%').height('100%').id(MENU_OVERLAY).focusable(true)
       .onAreaChange((_previous: Area, area: Area) => {
@@ -381,6 +381,6 @@ export struct ChatMessageActions {
         this.originX = Number(area.globalPosition.x ?? 0);
         this.originY = Number(area.globalPosition.y ?? 0);
       })
-      .onKeyEvent((event: KeyEvent): boolean => this.onOverlayKey(event))
+      .onKeyEvent((event: KeyEvent) => { this.onOverlayKey(event); })
   }
 }

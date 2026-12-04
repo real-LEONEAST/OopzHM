@@ -7,6 +7,7 @@ export struct VoiceOutputPicker {
   @Prop isDark: boolean = true;
   @Prop compact: boolean = false;
   @Prop split: boolean = false;
+  @Prop splitWidth: number = 39;
   @Prop heightVp: number = 42;
   @Prop sessionType: string = '';
   onOpenChange: (open: boolean) => void = () => {};
@@ -39,14 +40,14 @@ export struct VoiceOutputPicker {
             if (state === AVCastPickerState.STATE_DISAPPEARING) this.onRefresh();
           }
         })
-          .width(this.split ? 39 : (this.compact ? 44 : 126))
+          .width(this.split ? this.splitWidth : (this.compact ? 44 : 126))
           .height('100%')
           .accessibilityText(this.label ? `选择声音输出，当前${this.label}` : '选择声音输出')
       } else {
         this.pickerGlyph()
       }
     }
-    .width(this.split ? 39 : (this.compact ? 44 : 126))
+    .width(this.split ? this.splitWidth : (this.compact ? 44 : 126))
     .height(this.heightVp)
     .justifyContent(FlexAlign.Center)
     .borderRadius(AppSpacing.radius)

@@ -5,7 +5,9 @@ import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { http } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { PRODUCT_NAME } from 'BuildProfile';
+import { IS_MATE90_EMULATOR } from '../common/BuildFlags';
+import { supportsApi, supportsHarmonyVersion } from '../common/PlatformCompat';
+import { getTheme } from '../common/Theme';
 import { NativeWebMicrophone } from '../voice/NativeWebMicrophone';
 import { VoiceBackgroundTest, VoiceTaskState } from '../voice/VoiceBackgroundTest';
 import {
@@ -14,6 +16,7 @@ import {
 } from '../web/OopzPage';
 
 const MICROPHONE: Permissions = 'ohos.permission.MICROPHONE';
+const CONTINUOUS_TASK_CAPABILITY = 'SystemCapability.ResourceSchedule.BackgroundTaskManager.ContinuousTask';
 const LOG_TAG = 'OopzVoiceTest';
 const PAGE_LOAD_TIMEOUT = 32000;
 
@@ -25,7 +28,8 @@ class WebMicrophoneObserver implements AttributeModifier<WebAttribute> {
   }
 
   applyNormalAttribute(instance: WebAttribute): void {
-    if (deviceInfo.apiAvailable(23)) {
+    if (supportsApi(23, 'SystemCapability.Web.Webview.Core')) {
+      // @SuppressWarnings compatibility
       instance.onMicrophoneCaptureStateChange(this.onChange);
     }
   }
@@ -34,6 +38,7 @@ class WebMicrophoneObserver implements AttributeModifier<WebAttribute> {
 @Entry
 @Component
 struct Index {
+  @StorageProp('oopzIsDark') private isDark: boolean = true;
   @StorageProp('oopzIndexLab') localLab: boolean = false;
   @StorageProp('oopzWebLabQuiet') quietLab: boolean = false;
   @State private webReady: boolean = false;
@@ -73,32 +78,38 @@ struct Index {
   private rendererRetryAttempted: boolean = false;
 
   private readonly onTaskCancelled = (info: backgroundTaskManager.ContinuousTaskCancelInfo): void => {
-    if (deviceInfo.apiAvailable(15)) {
+    if (supportsApi(15, CONTINUOUS_TASK_CAPABILITY)) {
+      // @SuppressWarnings compatibility
       if (this.voiceTest.matchesTask(info.id)) {
         this.voiceTest.taskEnded();
         this.taskOn = false;
         this.closeVoiceBridge();
-        if (deviceInfo.apiAvailable('26.0.0')) {
+        if (supportsHarmonyVersion('26.0.0', CONTINUOUS_TASK_CAPABILITY)) {
+          // @SuppressWarnings compatibility
+          const reason = info.detailedReason;
           hilog.info(0x0, LOG_TAG, 'Web task cancelled, detail=%{public}d, playback=%{public}d',
-            info.detailedReason, this.webPlaying ? 1 : 0);
-          if (info.detailedReason ===
+            reason, this.webPlaying ? 1 : 0);
+          // @SuppressWarnings compatibility
+          if (reason ===
             backgroundTaskManager.ContinuousTaskDetailedCancelReason.SYSTEM_CANCEL_AUDIO_RECORDING_NOT_RUNNING) {
             this.reportTask('系统未检测到麦克风采集，后台任务已结束。');
             return;
           }
-          if (info.detailedReason ===
+          // @SuppressWarnings compatibility
+          if (reason ===
             backgroundTaskManager.ContinuousTaskDetailedCancelReason.SYSTEM_CANCEL_AUDIO_PLAYBACK_NOT_RUNNING) {
             this.reportTask('系统未检测到网页播放，后台任务已结束。');
             return;
           }
         }
+        // @SuppressWarnings compatibility
         this.reportTask(`后台任务已取消（原因 ${info.reason}）。`);
       }
     }
   };
 
   aboutToAppear(): void {
-    if (deviceInfo.apiAvailable(15)) {
+    if (supportsApi(15, CONTINUOUS_TASK_CAPABILITY)) {
       try {
         backgroundTaskManager.on('continuousTaskCancel', this.onTaskCancelled);
         this.observingCancellation = true;
@@ -178,7 +189,7 @@ struct Index {
   }
 
   private isLocalLab(): boolean {
-    return String(PRODUCT_NAME) === 'mate90Emulator' && this.localLab;
+    return IS_MATE90_EMULATOR && this.localLab;
   }
 
   private voiceOrigin(): string {
@@ -550,7 +561,7 @@ struct Index {
     try {
       if (!this.isVoicePage(this.controller.getUrl())) {
         this.controller.loadUrl(this.isLocalLab() ? LOCAL_VOICE_ORIGIN + '/' : OOPZ_HOME);
-      } else if (deviceInfo.apiAvailable(24)) {
+      } else if (supportsApi(24, 'SystemCapability.Web.Webview.Core')) {
         this.controller.refresh(true);
       } else {
         this.controller.removeCache(true);
@@ -635,25 +646,28 @@ struct Index {
           Button(this.bridgeEnabled ? '关闭后台通话' : '开启后台通话')
             .height(36)
             .fontSize(13)
-            .fontColor('#10272B')
-            .backgroundColor('#A5E6D8')
+            .fontColor(getTheme(this.isDark).accentText)
+            .backgroundColor(getTheme(this.isDark).accent)
             .enabled((this.pageReady || this.bridgeEnabled) && !this.taskBusy)
             .onClick(() => { this.toggleTest(); })
           Button('重载')
             .height(36)
             .fontSize(13)
-            .backgroundColor('#304658')
+            .fontColor(getTheme(this.isDark).text)
+            .backgroundColor(getTheme(this.isDark).surfaceAlt)
             .enabled(this.webReady && !this.taskBusy)
             .onClick(() => { this.reloadWeb(); })
           Button('显示')
             .height(36)
             .fontSize(13)
-            .backgroundColor('#304658')
+            .fontColor(getTheme(this.isDark).text)
+            .backgroundColor(getTheme(this.isDark).surfaceAlt)
             .bindMenu(this.displayMenu())
           Button('原生语音')
             .height(30)
             .fontSize(13)
-            .backgroundColor('#304658')
+            .fontColor(getTheme(this.isDark).text)
+            .backgroundColor(getTheme(this.isDark).surfaceAlt)
             .onClick(() => {
               const router = this.getUIContext().getRouter();
               if (router.getStateByUrl('pages/NativeVoice').length > 0) {
@@ -669,7 +683,7 @@ struct Index {
 
         Text(this.webNotice || this.taskNotice)
           .fontSize(12)
-          .fontColor('#B7CAD8')
+          .fontColor(getTheme(this.isDark).textSecondary)
           .width('100%')
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -677,7 +691,8 @@ struct Index {
           .onClick(() => { this.showStatus(); })
       }
       .padding({ top: 4, bottom: 2, left: 8, right: 8 })
-      .backgroundColor('#142331')
+      .backgroundColor(getTheme(this.isDark).surfaceSolid)
+      .border({ width: { bottom: 1 }, color: getTheme(this.isDark).borderSubtle })
       .width('100%')
 
       Web({ src: this.isLocalLab() ? LOCAL_VOICE_ORIGIN + '/' : OOPZ_HOME, controller: this.controller })
@@ -734,6 +749,6 @@ struct Index {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor('#142331')
+    .backgroundColor(getTheme(this.isDark).bg)
   }
 }

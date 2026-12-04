@@ -5,8 +5,13 @@ import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { image } from '@kit.ImageKit';
 import { http } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { supportsApi } from '../common/PlatformCompat';
 import type { VoiceMode } from '../common/VoiceMode';
 
+const AUDIO_DEVICE_CAPABILITY = 'SystemCapability.Multimedia.Audio.Device';
+const AUDIO_CORE_CAPABILITY = 'SystemCapability.Multimedia.Audio.Core';
+const AUDIO_CAPTURER_CAPABILITY = 'SystemCapability.Multimedia.Audio.Capturer';
+const AUDIO_INTERRUPT_CAPABILITY = 'SystemCapability.Multimedia.Audio.Interrupt';
 const TAG = 'OopzAudioRoute';
 // HarmonyOS can report the separate NearLink microphone descriptor on a phone.
 const NEARLINK_INPUT_TYPE = 32;
@@ -28,6 +33,8 @@ export interface VoiceCallCard {
   domain: string;
   avatar: string;
 }
+
+export type VoiceFocusChange = 'interrupted' | 'resumed' | 'timed-out';
 
 export function isCallUsage(usage?: audio.StreamUsage): boolean {
   return usage === audio.StreamUsage.STREAM_USAGE_VOICE_COMMUNICATION ||
@@ -87,6 +94,11 @@ function voiceInputName(input: audio.AudioDeviceDescriptor | undefined, output: 
 export class VoiceAudioRoute {
   private context?: common.UIAbilityContext;
   private manager?: audio.AudioSessionManager;
+  private focusRenderer?: audio.AudioRenderer;
+  private focusCapturer?: audio.AudioCapturer;
+  private observingDeactivation: boolean = false;
+  private observingSessionFocus: boolean = false;
+  private onFocus?: (change: VoiceFocusChange) => void;
   private mixing?: Promise<void>;
   private ownsMixSession: boolean = false;
   private mode: VoiceMode = 'standard';
@@ -120,18 +132,56 @@ export class VoiceAudioRoute {
   private readonly onCapturerChange = (_infos: audio.AudioCapturerChangeInfoArray): void => { this.refresh(); };
   private readonly onOutputDeviceChange = (_event: audio.CurrentOutputDeviceChangedEvent): void => { this.refresh(); };
   private readonly onInputDeviceChange = (_event: audio.CurrentInputDeviceChangedEvent): void => { this.refresh(); };
+  private readonly onSessionDeactivated = (event: audio.AudioSessionDeactivatedEvent): void => {
+    this.ownsMixSession = false;
+    this.onFocus?.(event.reason === audio.AudioSessionDeactivatedReason.DEACTIVATED_TIMEOUT ?
+      'timed-out' : 'interrupted');
+    this.refresh();
+  };
+  private readonly onSessionFocus = (event: audio.AudioSessionStateChangedEvent): void => {
+    if (this.onFocus === undefined || !supportsApi(20, AUDIO_CORE_CAPABILITY)) return;
+    switch (event.stateChangeHint) {
+      case audio.AudioSessionStateChangeHint.AUDIO_SESSION_STATE_CHANGE_HINT_PAUSE:
+      case audio.AudioSessionStateChangeHint.AUDIO_SESSION_STATE_CHANGE_HINT_STOP:
+        this.onFocus?.('interrupted');
+        break;
+      case audio.AudioSessionStateChangeHint.AUDIO_SESSION_STATE_CHANGE_HINT_TIME_OUT_STOP:
+        this.onFocus?.('timed-out');
+        break;
+      case audio.AudioSessionStateChangeHint.AUDIO_SESSION_STATE_CHANGE_HINT_RESUME:
+        this.onFocus?.('resumed');
+        break;
+    }
+    this.refresh();
+  };
+  private readonly onStreamFocus = (event: audio.InterruptEvent): void => {
+    if (this.onFocus === undefined) return;
+    if (event.eventType === audio.InterruptType.INTERRUPT_TYPE_BEGIN &&
+      (event.hintType === audio.InterruptHint.INTERRUPT_HINT_PAUSE ||
+        event.hintType === audio.InterruptHint.INTERRUPT_HINT_STOP)) {
+      this.onFocus?.('interrupted');
+    } else if (event.eventType === audio.InterruptType.INTERRUPT_TYPE_END &&
+      event.hintType === audio.InterruptHint.INTERRUPT_HINT_RESUME) {
+      this.onFocus?.('resumed');
+    }
+    this.refresh();
+  };
 
   begin(context: common.UIAbilityContext, onChange: (status: VoiceRouteStatus) => void,
-    mode: VoiceMode = 'standard'): void {
+    mode: VoiceMode = 'standard', onFocus?: (change: VoiceFocusChange) => void): void {
     this.context = context;
     this.onChange = onChange;
     this.mode = mode;
+    this.onFocus = onFocus;
     try {
       const audioManager = audio.getAudioManager();
-      this.manager = audioManager.getSessionManager();
+      if (supportsApi(12, AUDIO_CORE_CAPABILITY)) {
+        this.manager = audioManager.getSessionManager();
+        if (onFocus !== undefined) this.observeSessionFocus(this.manager);
+      }
       const streams = audioManager.getStreamManager();
       this.streamManager = streams;
-      if (mode === 'native-voip' && deviceInfo.apiAvailable(20)) {
+      if (mode === 'native-voip' && supportsApi(20, AUDIO_CAPTURER_CAPABILITY)) {
         try {
           this.acousticEchoCancelerSupported =
             streams.isAcousticEchoCancelerSupported(audio.SourceType.SOURCE_TYPE_VOICE_COMMUNICATION);
@@ -157,17 +207,89 @@ export class VoiceAudioRoute {
       } catch {
         hilog.info(0x0, TAG, 'Capturer monitoring unavailable');
       }
-      if (deviceInfo.apiAvailable(20)) {
+      if (this.manager !== undefined && supportsApi(20, AUDIO_DEVICE_CAPABILITY)) {
         this.manager.on('currentOutputDeviceChanged', this.onOutputDeviceChange);
         this.observingOutputDevice = true;
       }
-      if (deviceInfo.apiAvailable(21)) {
+      if (this.manager !== undefined && supportsApi(21, AUDIO_DEVICE_CAPABILITY)) {
         this.manager.on('currentInputDeviceChanged', this.onInputDeviceChange);
         this.observingInputDevice = true;
       }
     } catch (error) {
       hilog.info(0x0, TAG, 'Audio route services unavailable, code=%{public}d', (error as BusinessError).code);
     }
+  }
+
+  private observeSessionFocus(manager: audio.AudioSessionManager): void {
+    try {
+      manager.on('audioSessionDeactivated', this.onSessionDeactivated);
+      this.observingDeactivation = true;
+    } catch {
+      hilog.debug(0x0, TAG, 'Audio session deactivation monitoring unavailable');
+    }
+    if (supportsApi(20, AUDIO_CORE_CAPABILITY)) {
+      try {
+        manager.on('audioSessionStateChanged', this.onSessionFocus);
+        this.observingSessionFocus = true;
+      } catch {
+        hilog.debug(0x0, TAG, 'Audio session focus monitoring unavailable');
+      }
+    }
+  }
+
+  observeCallStreams(renderer: audio.AudioRenderer, capturer?: audio.AudioCapturer): void {
+    if (this.context === undefined || this.onFocus === undefined) return;
+    // The native VoIP pipeline owns these streams. The standard SDK exposes session focus instead.
+    if (this.focusRenderer === undefined && supportsApi(9, AUDIO_INTERRUPT_CAPABILITY)) {
+      try {
+        renderer.on('audioInterrupt', this.onStreamFocus);
+        this.focusRenderer = renderer;
+      } catch {
+        hilog.debug(0x0, TAG, 'Renderer focus monitoring unavailable');
+      }
+    }
+    if (capturer !== undefined && this.focusCapturer === undefined && supportsApi(10, AUDIO_INTERRUPT_CAPABILITY)) {
+      try {
+        capturer.on('audioInterrupt', this.onStreamFocus);
+        this.focusCapturer = capturer;
+      } catch {
+        hilog.debug(0x0, TAG, 'Capturer focus monitoring unavailable');
+      }
+    }
+  }
+
+  private unobserveFocus(): void {
+    if (this.observingDeactivation) {
+      try {
+        this.manager?.off('audioSessionDeactivated', this.onSessionDeactivated);
+      } catch {
+        hilog.debug(0x0, TAG, 'Deactivation observer already released');
+      }
+    }
+    if (this.observingSessionFocus && supportsApi(20, AUDIO_CORE_CAPABILITY)) {
+      try {
+        this.manager?.off('audioSessionStateChanged', this.onSessionFocus);
+      } catch {
+        hilog.debug(0x0, TAG, 'Session focus observer already released');
+      }
+    }
+    // On API 13–17 the renderer unregisters this event when the VoIP engine releases the stream.
+    if (supportsApi(18, AUDIO_INTERRUPT_CAPABILITY)) {
+      try {
+        this.focusRenderer?.off('audioInterrupt', this.onStreamFocus);
+      } catch {
+        hilog.debug(0x0, TAG, 'Renderer focus observer already released');
+      }
+    }
+    try {
+      this.focusCapturer?.off('audioInterrupt');
+    } catch {
+      hilog.debug(0x0, TAG, 'Capturer focus observer already released');
+    }
+    this.observingDeactivation = false;
+    this.observingSessionFocus = false;
+    this.focusRenderer = undefined;
+    this.focusCapturer = undefined;
   }
 
   identifySystemStreams(captureId: number, playbackId: number): void {
@@ -183,7 +305,7 @@ export class VoiceAudioRoute {
     this.mixing = (async (): Promise<void> => {
       try {
         if (manager.isAudioSessionActivated()) return;
-        if (deviceInfo.apiAvailable(20)) {
+        if (supportsApi(20, AUDIO_CORE_CAPABILITY)) {
           try {
             const scene = this.mode === 'native-voip' ?
               audio.AudioSessionScene.AUDIO_SESSION_SCENE_VOICE_COMMUNICATION :
@@ -332,8 +454,7 @@ export class VoiceAudioRoute {
     const nativeVoip = this.mode === 'native-voip';
     next.acousticEchoCancelerSupported = this.acousticEchoCancelerSupported;
     next.pickerType = this.pickerType;
-    next.independentInput = isPc && deviceInfo.apiAvailable(20) &&
-      canIUse('SystemCapability.Multimedia.AVSession.AVInputCast');
+    next.independentInput = isPc && supportsApi(20, 'SystemCapability.Multimedia.AVSession.AVInputCast');
     let outputDevice: audio.AudioDeviceDescriptor | undefined;
     let activeUsage: audio.StreamUsage | undefined;
     try {
@@ -361,7 +482,7 @@ export class VoiceAudioRoute {
         next.voipStreams = isCallUsage(activeUsage) &&
           capturer?.capturerInfo.source === audio.SourceType.SOURCE_TYPE_VOICE_COMMUNICATION && capturer.muted !== true;
         next.mediaInput = isPc && !next.independentInput && next.source === audio.SourceType.SOURCE_TYPE_MIC &&
-          this.manager !== undefined && deviceInfo.apiAvailable(21);
+          this.manager !== undefined && supportsApi(21, AUDIO_DEVICE_CAPABILITY);
       }
     } catch (error) {
       hilog.debug(0x0, TAG, 'Audio route refresh unavailable, code=%{public}d', (error as BusinessError).code);
@@ -384,6 +505,7 @@ export class VoiceAudioRoute {
   }
 
   getMediaInputs(): audio.AudioDeviceDescriptors {
+    if (!supportsApi(21, AUDIO_DEVICE_CAPABILITY)) return [];
     try {
       return this.manager?.getAvailableDevices(audio.DeviceUsage.MEDIA_INPUT_DEVICES) ?? [];
     } catch {
@@ -393,7 +515,8 @@ export class VoiceAudioRoute {
 
   async selectMediaInput(device?: audio.AudioDeviceDescriptor): Promise<void> {
     const manager = this.manager;
-    if (manager === undefined || this.context === undefined || this.selectingMediaInput !== undefined) return;
+    if (manager === undefined || this.context === undefined || this.selectingMediaInput !== undefined ||
+      !supportsApi(21, AUDIO_DEVICE_CAPABILITY)) return;
     this.selectingMediaInput = device === undefined ? manager.clearSelectedMediaInputDevice() :
       manager.selectMediaInputDevice(device);
     try {
@@ -408,6 +531,8 @@ export class VoiceAudioRoute {
   async close(): Promise<void> {
     this.context = undefined;
     this.onChange = undefined;
+    this.onFocus = undefined;
+    this.unobserveFocus();
     this.onHangUp = undefined;
     this.onToggleMute = undefined;
     this.card = undefined;
@@ -422,14 +547,14 @@ export class VoiceAudioRoute {
     }
     this.observingRenderers = false;
     this.observingCapturers = false;
-    if (deviceInfo.apiAvailable(20) && this.observingOutputDevice) {
+    if (this.observingOutputDevice) {
       try {
         this.manager?.off('currentOutputDeviceChanged', this.onOutputDeviceChange);
       } catch {
         hilog.debug(0x0, TAG, 'Output device observer already released');
       }
     }
-    if (deviceInfo.apiAvailable(21) && this.observingInputDevice) {
+    if (this.observingInputDevice) {
       try {
         this.manager?.off('currentInputDeviceChanged', this.onInputDeviceChange);
       } catch {
@@ -447,7 +572,7 @@ export class VoiceAudioRoute {
     this.acousticEchoCancelerSupported = undefined;
     this.previous = new VoiceRouteStatus();
     await this.selectingMediaInput?.catch(() => {});
-    if (this.selectedMediaInput) {
+    if (this.selectedMediaInput && supportsApi(21, AUDIO_DEVICE_CAPABILITY)) {
       await this.manager?.clearSelectedMediaInputDevice().catch(() => {});
       this.selectedMediaInput = false;
     }

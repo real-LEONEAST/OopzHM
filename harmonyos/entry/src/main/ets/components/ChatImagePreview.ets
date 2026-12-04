@@ -1,7 +1,11 @@
-import { getTheme } from '../common/Theme';
+import { MediaViewerColors } from '../common/Theme';
+import { WindowSafeAreaState } from '../common/WindowSafeArea';
+import { WindowBackground } from './WindowBackground';
 
 const MAX_ZOOM = 4;
 const CLOSE_BUTTON = 'chat-image-preview-close';
+const HEADER_SIDE_PADDING = 12;
+const HEADER_VERTICAL_PADDING = 8;
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
@@ -12,6 +16,8 @@ export struct ChatImagePreview {
   @Prop @Watch('resetImage') imageUrl: string = '';
   @Prop imageName: string = '';
   @Prop isDesktop: boolean = false;
+  @Prop compactWidth: boolean = false;
+  @Prop compactHeight: boolean = false;
   onClose: () => void = () => {};
 
   @State private zoom: number = 1;
@@ -19,7 +25,7 @@ export struct ChatImagePreview {
   @State private panY: number = 0;
   @State private loaded: boolean = false;
   @State private failed: boolean = false;
-  @State private compactWindow: boolean = false;
+  @StorageProp('oopzWindowSafeArea') private safeArea: WindowSafeAreaState = new WindowSafeAreaState();
 
   private surfaceWidth: number = 0;
   private surfaceHeight: number = 0;
@@ -101,11 +107,35 @@ export struct ChatImagePreview {
     }
   }
 
+  private panelWidthPercent(): number {
+    if (!this.isDesktop) return 100;
+    return this.compactWidth ? 94 : 84;
+  }
+
+  private panelHeightPercent(): number {
+    if (!this.isDesktop) return 100;
+    return this.compactWidth || this.compactHeight ? 94 : 86;
+  }
+
+  private headerRightPadding(): number {
+    const panelTop = this.safeArea.layoutTop + this.safeArea.contentHeight * (100 - this.panelHeightPercent()) / 200;
+    if (!this.isDesktop || panelTop + HEADER_VERTICAL_PADDING >= this.safeArea.captionBottom) {
+      return HEADER_SIDE_PADDING;
+    }
+    const panelRight = this.safeArea.layoutRight + this.safeArea.contentRight +
+      this.safeArea.contentWidth * (100 - this.panelWidthPercent()) / 200;
+    return HEADER_SIDE_PADDING + Math.max(0, this.safeArea.captionRight - panelRight);
+  }
+
   @Builder
   private closeButton() {
-    Button(this.isDesktop ? '关闭 ×' : '‹ 返回聊天')
-      .id(CLOSE_BUTTON).defaultFocus(true).fontSize(15).fontColor(getTheme(true).text)
-      .backgroundColor(getTheme(true).surfaceAlt).accessibilityText('关闭图片预览，返回聊天')
+    Button({ type: ButtonType.Normal }) {
+      SymbolGlyph(this.isDesktop ? $r('sys.symbol.xmark') : $r('sys.symbol.chevron_left'))
+        .fontSize(16).fontColor([MediaViewerColors.text])
+    }
+      .id(CLOSE_BUTTON).defaultFocus(true).width(42).height(36).padding(0).borderRadius(10)
+      .backgroundColor(MediaViewerColors.control).accessibilityText('关闭图片预览，返回聊天')
+      .hoverEffect(HoverEffect.Highlight)
       .onAreaChange(() => {
         if (!this.focusRequested) {
           try {
@@ -121,7 +151,7 @@ export struct ChatImagePreview {
 
   @Builder
   private title() {
-    Text(this.imageName || '图片预览').layoutWeight(1).fontSize(16).fontColor(getTheme(true).text)
+    Text(this.imageName || '图片预览').layoutWeight(1).fontSize(16).fontColor(MediaViewerColors.text)
       .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
       .textAlign(this.isDesktop ? TextAlign.Start : TextAlign.End)
   }
@@ -153,16 +183,16 @@ export struct ChatImagePreview {
     Stack() {
       if (this.failed || !this.imageUrl) {
         Column({ space: 12 }) {
-          Text('图片加载失败').fontColor(getTheme(true).text)
+          Text('图片加载失败').fontColor(MediaViewerColors.text)
           if (this.imageUrl) {
-            Button('重新加载').fontColor(getTheme(true).text).backgroundColor(getTheme(true).surfaceAlt)
+            Button('重新加载').fontColor(MediaViewerColors.text).backgroundColor(MediaViewerColors.control)
               .onClick(() => { this.resetImage(); })
           }
         }
       } else {
         ForEach([this.imageUrl], (url: string) => { this.photo(url) }, (url: string) => url)
         if (!this.loaded) {
-          LoadingProgress().width(32).height(32).color(getTheme(true).accent).accessibilityText('正在加载图片')
+          LoadingProgress().width(32).height(32).color(MediaViewerColors.progress).accessibilityText('正在加载图片')
         }
       }
     }.width('100%').layoutWeight(1).clip(true)
@@ -184,39 +214,50 @@ export struct ChatImagePreview {
   @Builder
   private zoomButton(increase: boolean) {
     Button(increase ? '＋' : '−').width(44).height(40).fontSize(20)
-      .backgroundColor(getTheme(true).surfaceAlt).fontColor(getTheme(true).text)
+      .backgroundColor(MediaViewerColors.control).fontColor(MediaViewerColors.text)
       .accessibilityText(increase ? '放大图片' : '缩小图片')
       .enabled(this.loaded && (increase ? this.zoom < MAX_ZOOM : this.zoom > 1))
       .onClick(() => { this.zoomAt(this.zoom + (increase ? 0.5 : -0.5)); })
   }
 
+  @Builder
+  private panel() {
+    Column() {
+      Row({ space: 12 }) {
+        if (this.isDesktop) {
+          this.title()
+          this.closeButton()
+        } else {
+          this.closeButton()
+          this.title()
+        }
+      }.width('100%').padding({ left: HEADER_SIDE_PADDING, right: this.headerRightPadding(),
+        top: HEADER_VERTICAL_PADDING, bottom: HEADER_VERTICAL_PADDING })
+
+      this.imageSurface()
+
+      Row({ space: 12 }) {
+        if (this.isDesktop) { this.zoomButton(false) }
+        Text(Math.round(this.zoom * 100) + '%').fontSize(14).fontColor(MediaViewerColors.text)
+          .accessibilityText('缩放比例 ' + Math.round(this.zoom * 100) + '%')
+        if (this.isDesktop) { this.zoomButton(true) }
+      }.width('100%').height(this.compactHeight ? 42 : 54).justifyContent(FlexAlign.Center)
+    }
+    .width(`${this.panelWidthPercent()}%`)
+    .height(`${this.panelHeightPercent()}%`)
+    .backgroundColor(MediaViewerColors.surface).borderRadius(this.isDesktop ? 12 : 0)
+    .border({ width: this.isDesktop ? 1 : 0, color: MediaViewerColors.border }).clip(true)
+  }
+
   build() {
     Stack() {
-      Column() {
-        Row({ space: 12 }) {
-          if (this.isDesktop) {
-            this.title()
-            this.closeButton()
-          } else {
-            this.closeButton()
-            this.title()
-          }
-        }.width('100%').padding({ left: 12, right: 12, top: 8, bottom: 8 })
-
-        this.imageSurface()
-
-        Row({ space: 12 }) {
-          if (this.isDesktop) { this.zoomButton(false) }
-          Text(Math.round(this.zoom * 100) + '%').fontSize(14).fontColor(getTheme(true).text)
-            .accessibilityText('缩放比例 ' + Math.round(this.zoom * 100) + '%')
-          if (this.isDesktop) { this.zoomButton(true) }
-        }.width('100%').height(54).justifyContent(FlexAlign.Center)
+      WindowBackground({ color: MediaViewerColors.scrim })
+      Stack() {
+        this.panel()
       }
-      .width(this.isDesktop ? (this.compactWindow ? '94%' : '84%') : '100%')
-      .height(this.isDesktop ? (this.compactWindow ? '90%' : '86%') : '100%')
-      .backgroundColor('#18221F').borderRadius(this.isDesktop ? 12 : 0)
-      .border({ width: this.isDesktop ? 1 : 0, color: getTheme(true).border }).clip(true)
-    }.width('100%').height('100%').backgroundColor('#9918221F')
-      .onAreaChange((_old: Area, area: Area) => { this.compactWindow = Number(area.width) <= 600; })
+      .width('100%')
+      .height('100%')
+      .padding({ left: this.safeArea.contentLeft, right: this.safeArea.contentRight })
+    }.width('100%').height('100%')
   }
 }

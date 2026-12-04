@@ -232,7 +232,7 @@ export struct AreaAdminPanel {
     this.getUIContext().showAlertDialog({
       title: `删除${label}`, message: `${count}确认删除「${name}」？`,
       primaryButton: { value: '取消', action: () => {} },
-      secondaryButton: { value: '删除', fontColor: getTheme(this.isDark).dangerFill, action: () => {
+      secondaryButton: { value: '删除', fontColor: getTheme(this.isDark).dangerForeground, action: () => {
         if (generation === this.generation) this.submit(action, group.groupId, channelId, expected);
       } }
     });
@@ -445,11 +445,14 @@ export struct AreaAdminPanel {
           .fontSize(13).fontColor(getTheme(this.isDark).textSecondary)
         TextInput({ text: this.draftName, placeholder: '输入名称' }).enabled(!this.busy)
           .fontColor(getTheme(this.isDark).text).backgroundColor(getTheme(this.isDark).surfaceAlt)
+          .placeholderColor(getTheme(this.isDark).textMuted)
+          .border({ width: 1, color: getTheme(this.isDark).border })
           .onChange((value: string) => { this.draftName = value; })
         if (this.editor === 'editChannel') {
           Text(this.channelType === 'VOICE' ? '人数上限' : '发言间隔（秒）').fontSize(13).fontColor(getTheme(this.isDark).textSecondary)
           TextInput({ text: this.numberText }).type(InputType.Number).enabled(!this.busy)
             .fontColor(getTheme(this.isDark).text).backgroundColor(getTheme(this.isDark).surfaceAlt)
+            .border({ width: 1, color: getTheme(this.isDark).border })
             .onChange((value: string) => { this.numberText = value; })
         }
         Row({ space: 8 }) {
@@ -465,7 +468,7 @@ export struct AreaAdminPanel {
     Column({ space: 14 }) {
       this.titleBar()
       if (this.error) {
-        Text(this.error).fontSize(14).fontColor(getTheme(this.isDark).warn)
+        Text(this.error).fontSize(14).fontColor(getTheme(this.isDark).dangerForeground)
       } else if (this.notice) {
         Text(this.notice).fontSize(13).fontColor(getTheme(this.isDark).accent)
       }

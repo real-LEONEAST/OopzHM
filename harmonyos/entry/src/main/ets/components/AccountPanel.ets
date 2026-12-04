@@ -3,6 +3,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AppStore, DEFAULT_MIC_GAIN, MAX_MIC_GAIN } from '../store/AppStore';
 import { AppSpacing, getTheme } from '../common/Theme';
 import { VoiceMode, voiceModeLabel } from '../common/VoiceMode';
+import { CHANNELS_SHORTCUT, MICROPHONE_SHORTCUT, SPEAKER_SHORTCUT } from '../common/WorkspaceShortcuts';
 import { PcTrayManager } from '../desktop/PcTrayManager';
 import { VoiceGainSlider } from './VoiceGainSlider';
 
@@ -12,7 +13,6 @@ const TAG = 'OopzAccount';
 export struct AccountPanel {
   @Prop embedded: boolean = false;
   @Prop settingsFirst: boolean = false;
-  @Prop bottomInset: number = 0;
   onClose: () => void = () => {};
   @StorageProp('oopzIsDark') private isDark: boolean = true;
   @StorageProp('oopzThemeMode') private themeMode: string = 'system';
@@ -195,7 +195,7 @@ export struct AccountPanel {
     }
     .width('100%')
     .padding(AppSpacing.card)
-    .backgroundColor(getTheme(this.isDark).surface)
+    .backgroundColor(getTheme(this.isDark).surfaceSolid)
     .borderRadius(AppSpacing.radiusLg)
     .border({ width: 1, color: getTheme(this.isDark).borderSubtle })
   }
@@ -287,6 +287,15 @@ export struct AccountPanel {
             })
         }
         .width('100%')
+
+        Column({ space: 2 }) {
+          Text('键盘快捷键').fontSize(13).fontColor(getTheme(this.isDark).textSecondary)
+          this.row('麦克风静音', MICROPHONE_SHORTCUT)
+          this.row('扬声器静音', SPEAKER_SHORTCUT)
+          this.row('聚焦频道列表', CHANNELS_SHORTCUT)
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
       }
     }
     .width('100%')
@@ -408,8 +417,7 @@ export struct AccountPanel {
       }
       .width('100%')
       .constraintSize({ maxWidth: 620 })
-      .padding({ top: 20, bottom: 20 + this.bottomInset,
-        left: AppSpacing.page, right: AppSpacing.page })
+      .padding({ top: 20, bottom: 20, left: AppSpacing.page, right: AppSpacing.page })
       .alignItems(HorizontalAlign.Start)
     }
     .width('100%')

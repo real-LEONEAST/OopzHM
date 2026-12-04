@@ -7,10 +7,10 @@ const DOCK_BOTTOM_MARGIN = 12;
 const MINI_CALL_HEIGHT = 40;
 const MINI_CALL_GAP = 8;
 
-export const BOTTOM_BAR_INSET = TAB_HEIGHT + TAB_PADDING * 2 + DOCK_BOTTOM_MARGIN;
-export const BOTTOM_BAR_INSET_WITH_CALL = BOTTOM_BAR_INSET + MINI_CALL_HEIGHT + MINI_CALL_GAP;
+const TAB_ROW_HEIGHT = TAB_HEIGHT + TAB_PADDING * 2;
+const BOTTOM_BAR_HEIGHT = TAB_ROW_HEIGHT + DOCK_BOTTOM_MARGIN;
+const BOTTOM_BAR_HEIGHT_WITH_CALL = BOTTOM_BAR_HEIGHT + MINI_CALL_HEIGHT + MINI_CALL_GAP;
 
-// Floating spatial-glass bottom navigation dock + optional global mini call capsule.
 @Component
 export struct BottomBar {
   @Prop active: string = 'voice';
@@ -149,6 +149,7 @@ export struct BottomBar {
         this.tabItem('频道', 'voice')
         this.tabItem('我的', 'account')
       }
+      .height(TAB_ROW_HEIGHT)
       .padding(TAB_PADDING)
       .borderRadius(AppSpacing.radiusLg)
       .border({ width: 1, color: getTheme(this.isDark).borderSubtle })
@@ -157,6 +158,7 @@ export struct BottomBar {
       .onTouch((event: TouchEvent) => { this.handleDockTouch(event); })
     }
     .width('100%')
+    .height(this.inCall && this.showMiniBar ? BOTTOM_BAR_HEIGHT_WITH_CALL : BOTTOM_BAR_HEIGHT)
     .padding({ left: 16, right: 16, bottom: DOCK_BOTTOM_MARGIN })
     .alignItems(this.alignOfGrip())
     .hitTestBehavior(HitTestMode.None)

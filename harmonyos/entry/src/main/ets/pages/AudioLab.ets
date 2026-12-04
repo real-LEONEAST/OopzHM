@@ -1,6 +1,6 @@
 import { abilityAccessCtrl, common, Permissions } from '@kit.AbilityKit';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
-import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
+import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AUDIO_LAB_TAG, LocalVoiceCall } from '../voice/LocalVoiceCall';
 import { VoiceBackgroundTest } from '../voice/VoiceBackgroundTest';
@@ -8,8 +8,10 @@ import { VoiceAudioRoute, VoiceRouteStatus, volumeLabel } from '../voice/VoiceAu
 import { VoiceMicStatus, VoiceOutputPicker } from '../components/VoiceDevices';
 import { VoiceGainSlider } from '../components/VoiceGainSlider';
 import { AppStore, DEFAULT_MIC_GAIN, MAX_MIC_GAIN, MAX_MEMBER_GAIN } from '../store/AppStore';
+import { supportsApi } from '../common/PlatformCompat';
 import { getTheme } from '../common/Theme';
 
+const CONTINUOUS_TASK_CAPABILITY = 'SystemCapability.ResourceSchedule.BackgroundTaskManager.ContinuousTask';
 const MICROPHONE: Permissions = 'ohos.permission.MICROPHONE';
 
 @Entry
@@ -41,14 +43,16 @@ struct AudioLab {
     this.active = true;
     const context = this.context();
     if (context !== undefined) this.store.loadUiPrefs(context);
-    if (deviceInfo.apiAvailable(15)) {
+    if (supportsApi(15, CONTINUOUS_TASK_CAPABILITY)) {
+      // @SuppressWarnings compatibility
       backgroundTaskManager.on('continuousTaskCancel', this.onTaskCancelled);
     }
   }
 
   aboutToDisappear(): void {
     this.active = false;
-    if (deviceInfo.apiAvailable(15)) {
+    if (supportsApi(15, CONTINUOUS_TASK_CAPABILITY)) {
+      // @SuppressWarnings compatibility
       backgroundTaskManager.off('continuousTaskCancel', this.onTaskCancelled);
     }
     if (!this.busy) {

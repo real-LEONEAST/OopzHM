@@ -1,4 +1,4 @@
-import { getTheme, nativePopupMaterial, supportsImmersiveLight } from '../common/Theme';
+import { getTheme, nativePopupMaterial } from '../common/Theme';
 import { OOPZ_EMOJI_FONT_FAMILY } from '../oopz/OopzEmojiFont';
 
 interface ChatEmoji {
@@ -29,8 +29,8 @@ export struct ChatEmojiPicker {
   @Prop isDark: boolean = true;
   @Prop fontReady: boolean = false;
   @Prop fontLoading: boolean = false;
+  @Prop compactPalette: boolean = false;
   @Link @Watch('notifyOpenChange') isOpen: boolean;
-  @StorageProp('oopzImmersiveLight') private immersiveLight: boolean = true;
   onPick: (emoji: string) => void = () => {};
   onOpenChange: (open: boolean) => void = () => {};
 
@@ -43,29 +43,42 @@ export struct ChatEmojiPicker {
   }
 
   @Builder
+  private emojiButtons() {
+    ForEach(CHAT_EMOJIS, (item: ChatEmoji) => {
+      Button({ type: ButtonType.Normal }) {
+        Text(item.value)
+          .fontFamily(OOPZ_EMOJI_FONT_FAMILY)
+          .fontSize(24)
+      }
+      .width(44)
+      .height(44)
+      .padding(0)
+      .borderRadius(12)
+      .backgroundColor(Color.Transparent)
+      .accessibilityText(item.label)
+      .onClick(() => {
+        this.onPick(item.value);
+        this.isOpen = false;
+      })
+    }, (item: ChatEmoji) => item.value)
+  }
+
+  @Builder
   private emojiPalette() {
     Column() {
       if (this.fontReady) {
-        Flex({ wrap: FlexWrap.Wrap }) {
-          ForEach(CHAT_EMOJIS, (item: ChatEmoji) => {
-            Button({ type: ButtonType.Normal }) {
-              Text(item.value)
-                .fontFamily(OOPZ_EMOJI_FONT_FAMILY)
-                .fontSize(24)
-            }
-            .width(44)
-            .height(44)
-            .padding(0)
-            .borderRadius(12)
-            .backgroundColor(Color.Transparent)
-            .accessibilityText(item.label)
-            .onClick(() => {
-              this.onPick(item.value);
-              this.isOpen = false;
-            })
-          }, (item: ChatEmoji) => item.value)
+        if (this.compactPalette) {
+          Scroll() {
+            Row() { this.emojiButtons() }
+          }
+          .width('100%')
+          .height(44)
+          .scrollable(ScrollDirection.Horizontal)
+          .scrollBar(BarState.Off)
+        } else {
+          Flex({ wrap: FlexWrap.Wrap }) { this.emojiButtons() }
+            .width('100%')
         }
-        .width('100%')
       } else {
         Text(this.fontLoading ? '正在加载表情…' : '暂时无法加载 Oopz 表情')
           .fontSize(13)
@@ -77,28 +90,35 @@ export struct ChatEmojiPicker {
     .padding(7)
   }
 
+  private popupOptions(): CustomPopupOptions {
+    const material = nativePopupMaterial();
+    return {
+      builder: () => { this.emojiPalette(); },
+      placement: Placement.Top,
+      enableArrow: false,
+      focusable: false,
+      systemMaterial: material,
+      popupColor: material === undefined ? getTheme(this.isDark).surfaceSolid : undefined,
+      onStateChange: (event) => {
+        if (!event.isVisible) this.isOpen = false;
+      }
+    };
+  }
+
   build() {
     Button({ type: ButtonType.Normal }) {
       SymbolGlyph(this.isOpen ? $r('sys.symbol.face_smiling_fill') : $r('sys.symbol.face_smiling'))
         .fontSize(22)
         .fontColor([this.isOpen ? getTheme(this.isDark).accent : getTheme(this.isDark).text])
     }
-    .width(44)
+    .width(this.compactPalette ? 36 : 44)
     .height(42)
     .padding(0)
     .borderRadius(14)
     .backgroundColor(this.isOpen ? getTheme(this.isDark).accentSoft : getTheme(this.isDark).surfaceAlt)
     .accessibilityText('Oopz 表情')
+    .hoverEffect(HoverEffect.Highlight)
     .onClick(() => { this.isOpen = !this.isOpen; })
-    .bindPopup(this.isOpen, {
-      builder: () => { this.emojiPalette(); },
-      placement: Placement.Top,
-      enableArrow: false,
-      systemMaterial: nativePopupMaterial(this.immersiveLight),
-      popupColor: this.immersiveLight && supportsImmersiveLight() ? undefined : getTheme(this.isDark).surfaceSolid,
-      onStateChange: (event) => {
-        if (!event.isVisible) this.isOpen = false;
-      }
-    })
+    .bindPopup(this.isOpen, this.popupOptions())
   }
 }
