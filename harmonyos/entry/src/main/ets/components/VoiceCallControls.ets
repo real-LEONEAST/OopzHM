@@ -12,6 +12,7 @@ export const MIC_GAIN_BUTTON_ID = 'voice-mic-gain';
 
 @Component
 export struct VoiceCallControls {
+  @Prop dock: boolean = false;
   @Prop compact: boolean = false;
   @Prop state: CallState = CallState.IDLE;
   @Prop muted: boolean = false;
@@ -19,15 +20,27 @@ export struct VoiceCallControls {
   @Prop routes: VoiceRouteStatus = new VoiceRouteStatus();
   @Link showMicGain: boolean;
   @Link mediaInputMenuOpen: boolean;
+  @State private hoverHint: string = '';
   @StorageProp('oopzIsDark') private isDark: boolean = true;
   @StorageProp('oopzIsPc') private isPc: boolean = false;
   private readonly voice = VoiceSessionController.get();
   private readonly store = AppStore.get();
+  private hintTimer: number = -1;
 
   aboutToDisappear(): void {
+    clearTimeout(this.hintTimer);
     this.mediaInputMenuOpen = false;
     this.store.setGripInteractionActive('voice-input-picker', false);
     this.store.setGripInteractionActive('voice-output-picker', false);
+  }
+
+  private showHint(hovering: boolean, label: string): void {
+    if (!this.dock) return;
+    clearTimeout(this.hintTimer);
+    this.hoverHint = '';
+    if (hovering) {
+      this.hintTimer = setTimeout(() => { this.hoverHint = label; }, 550);
+    }
   }
 
   @Builder
@@ -41,6 +54,7 @@ export struct VoiceCallControls {
   }
 
   private deviceMenuState(source: string, open: boolean): void {
+    if (open) this.showHint(false, '');
     this.store.setGripInteractionActive(source, open);
     if (!open) this.voice.refreshRoute();
   }
@@ -74,22 +88,23 @@ export struct VoiceCallControls {
           this.deviceMenuState('voice-input-picker', state === AVCastPickerState.STATE_APPEARING);
         }
       })
-        .width(39)
-        .height(42)
+        .width(this.dock ? 24 : 39)
+        .height(this.dock ? 30 : 42)
         .accessibilityText(this.routes.input ? '选择麦克风，当前' + this.routes.input : '选择麦克风设备')
     } else {
       Button({ type: ButtonType.Normal }) {
         this.inputPickerGlyph()
       }
-      .width(39)
-      .height(42)
+      .width(this.dock ? 24 : 39)
+      .height(this.dock ? 30 : 42)
       .padding(0)
       .borderRadius(AppSpacing.radiusSm)
       .backgroundColor(Color.Transparent)
       .enabled(this.routes.mediaInput)
       .opacity(this.routes.mediaInput ? 1 : 0.42)
+      .hoverEffect(HoverEffect.Highlight)
       .accessibilityText(this.routes.mediaInput ? '选择麦克风设备' : '麦克风由系统选择')
-      .onClick(() => { this.mediaInputMenuOpen = !this.mediaInputMenuOpen; })
+      .onClick(() => { this.showHint(false, ''); this.mediaInputMenuOpen = !this.mediaInputMenuOpen; })
       .bindMenu(this.mediaInputMenuOpen, this.mediaInputMenu, {
         systemMaterial: nativePopupMaterial(),
         onDisappear: () => { this.mediaInputMenuOpen = false; }
@@ -99,28 +114,35 @@ export struct VoiceCallControls {
 
   build() {
     Flex({ wrap: FlexWrap.Wrap, justifyContent: this.isPc ? FlexAlign.End : FlexAlign.Center,
-      space: { main: LengthMetrics.vp(6), cross: LengthMetrics.vp(4) } }) {
+      space: { main: LengthMetrics.vp(this.dock ? 4 : 6), cross: LengthMetrics.vp(4) } }) {
       Row() {
         Button({ type: ButtonType.Normal }) {
           SymbolGlyph(this.muted ? $r('sys.symbol.mic_slash') : $r('sys.symbol.mic'))
             .fontSize(18)
             .fontColor([this.muted ? getTheme(this.isDark).accent : getTheme(this.isDark).text])
         }
-        .width(this.isPc ? 35 : 50)
-        .height(42)
+        .width(this.dock ? 28 : (this.isPc ? 35 : 50))
+        .height(this.dock ? 30 : 42)
         .padding(0)
         .borderRadius(AppSpacing.radiusSm)
         .backgroundColor(Color.Transparent)
         .accessibilityText(this.muted ? '麦克风已闭麦，点击打开' : '麦克风，点击闭麦')
         .enabled(this.state === CallState.CONNECTED || this.state === CallState.RECONNECTING)
         .hoverEffect(HoverEffect.Highlight)
-        .onClick(() => { this.voice.toggleMicrophone(); })
+        .onHover((hovering: boolean) => { this.showHint(hovering, '麦克风'); })
+        .bindPopup(this.hoverHint === '麦克风', { message: this.muted ? '打开麦克风' : '关闭麦克风',
+          placement: Placement.Top })
+        .onClick(() => { this.showHint(false, ''); this.voice.toggleMicrophone(); })
         if (this.isPc) {
           Divider().vertical(true).height(15).color(getTheme(this.isDark).borderSubtle)
-          this.inputDevicePicker()
+          Row() {
+            this.inputDevicePicker()
+          }
+          .onHover((hovering: boolean) => { this.showHint(hovering, '输入设备'); })
+          .bindPopup(this.hoverHint === '输入设备', { message: '输入设备', placement: Placement.Top })
         }
       }
-      .height(42)
+      .height(this.dock ? 30 : 42)
       .borderRadius(AppSpacing.radius)
       .backgroundColor(this.muted ? getTheme(this.isDark).accentSoft : getTheme(this.isDark).surfaceAlt)
 
@@ -130,25 +152,33 @@ export struct VoiceCallControls {
             .fontSize(18)
             .fontColor([this.speakerMuted ? getTheme(this.isDark).accent : getTheme(this.isDark).text])
         }
-        .width(35)
-        .height(42)
+        .width(this.dock ? 28 : 35)
+        .height(this.dock ? 30 : 42)
         .padding(0)
         .borderRadius(AppSpacing.radiusSm)
         .backgroundColor(Color.Transparent)
         .accessibilityText(this.speakerMuted ? '扬声器已静音，点击恢复' : '扬声器，点击静音')
         .enabled(this.state === CallState.CONNECTED || this.state === CallState.RECONNECTING)
         .hoverEffect(HoverEffect.Highlight)
-        .onClick(() => { this.voice.toggleSpeaker(); })
+        .onHover((hovering: boolean) => { this.showHint(hovering, '扬声器'); })
+        .bindPopup(this.hoverHint === '扬声器', { message: this.speakerMuted ? '恢复扬声器' : '静音扬声器',
+          placement: Placement.Top })
+        .onClick(() => { this.showHint(false, ''); this.voice.toggleSpeaker(); })
         Divider().vertical(true).height(15).color(getTheme(this.isDark).borderSubtle)
-        VoiceOutputPicker({
-          label: this.routes.output,
-          isDark: this.isDark,
-          split: true,
-          sessionType: this.state !== CallState.LEAVING ? (this.routes.pickerType ?? '') : '',
-          onOpenChange: (open: boolean) => { this.deviceMenuState('voice-output-picker', open); }
-        })
+        Row() {
+          VoiceOutputPicker({
+            label: this.routes.output,
+            isDark: this.isDark,
+            split: true,
+            splitWidth: this.dock ? 24 : 39, heightVp: this.dock ? 30 : 42,
+            sessionType: this.state !== CallState.LEAVING ? (this.routes.pickerType ?? '') : '',
+            onOpenChange: (open: boolean) => { this.deviceMenuState('voice-output-picker', open); }
+          })
+        }
+        .onHover((hovering: boolean) => { this.showHint(hovering, '输出设备'); })
+        .bindPopup(this.hoverHint === '输出设备', { message: '输出设备', placement: Placement.Top })
       }
-      .height(42)
+      .height(this.dock ? 30 : 42)
       .borderRadius(AppSpacing.radius)
       .backgroundColor(this.speakerMuted ? getTheme(this.isDark).accentSoft : getTheme(this.isDark).surfaceAlt)
 
@@ -157,14 +187,16 @@ export struct VoiceCallControls {
           .fontColor([this.showMicGain ? getTheme(this.isDark).accent : getTheme(this.isDark).text])
       }
       .id(MIC_GAIN_BUTTON_ID)
-      .width(40)
-      .height(42)
+      .width(this.dock ? 30 : 40)
+      .height(this.dock ? 30 : 42)
       .padding(0)
       .borderRadius(AppSpacing.radius)
       .backgroundColor(this.showMicGain ? getTheme(this.isDark).accentSoft : getTheme(this.isDark).surfaceAlt)
       .accessibilityText('调节麦克风发送音量')
       .hoverEffect(HoverEffect.Highlight)
-      .onClick(() => { this.showMicGain = !this.showMicGain; })
+      .onHover((hovering: boolean) => { this.showHint(hovering, '麦克风增益'); })
+      .bindPopup(this.hoverHint === '麦克风增益', { message: '麦克风增益', placement: Placement.Top })
+      .onClick(() => { this.showHint(false, ''); this.showMicGain = !this.showMicGain; })
 
       Button({ type: ButtonType.Capsule }) {
         Row({ space: 4 }) {
@@ -175,15 +207,17 @@ export struct VoiceCallControls {
           }
         }
       }
-      .height(42)
-      .padding({ left: 12, right: 12 })
+      .height(this.dock ? 30 : 42)
+      .padding({ left: this.dock ? 7 : 12, right: this.dock ? 7 : 12 })
       .backgroundColor(getTheme(this.isDark).dangerFill)
       .accessibilityText(this.state === CallState.JOINING ? '取消加入语音' : '离开语音频道')
       .enabled(this.state !== CallState.IDLE && this.state !== CallState.LEAVING)
       .hoverEffect(HoverEffect.Highlight)
-      .onClick(() => { this.voice.leave(); })
+      .onHover((hovering: boolean) => { this.showHint(hovering, '离开语音'); })
+      .bindPopup(this.hoverHint === '离开语音', { message: '离开语音', placement: Placement.Top })
+      .onClick(() => { this.showHint(false, ''); this.voice.leave(); })
     }
     .width('100%')
-    .constraintSize({ maxWidth: this.compact ? (this.isPc ? 256 : 232) : 286 })
+    .constraintSize({ maxWidth: this.dock ? 188 : this.compact ? (this.isPc ? 256 : 232) : 286 })
   }
 }

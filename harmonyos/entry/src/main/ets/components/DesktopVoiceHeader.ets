@@ -7,11 +7,16 @@ export const DESKTOP_BACK_TO_CHANNELS_ID = 'desktop-back-to-channels';
 
 @Component
 export struct DesktopVoiceHeader {
+  @Prop showCall: boolean = false;
   @Prop showBack: boolean = false;
   @Prop compactWidth: boolean = false;
   @StorageProp('oopzIsDark') private isDark: boolean = true;
   @StorageProp('oopzWindowSafeArea') private safeArea: WindowSafeAreaState = new WindowSafeAreaState();
+  @BuilderParam actions: () => void = this.emptyActions;
   onBack: () => void = () => {};
+
+  @Builder
+  private emptyActions() {}
 
   private desktopHeaderTopPadding(): number {
     const buttons = this.safeArea.titleButtons;
@@ -42,9 +47,10 @@ export struct DesktopVoiceHeader {
           Text($r('app.string.app_name')).fontSize(14).fontWeight(FontWeight.Medium)
             .fontColor(getTheme(this.isDark).text).layoutWeight(1)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        } else {
+        } else if (!this.showCall) {
           Blank()
         }
+        this.actions()
         Button({ type: ButtonType.Normal }) {
           SymbolGlyph($r('sys.symbol.square_and_arrow_down'))
             .fontSize(19).fontColor([getTheme(this.isDark).textSecondary])

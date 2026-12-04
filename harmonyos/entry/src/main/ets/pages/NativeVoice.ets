@@ -321,7 +321,8 @@ struct NativeVoice {
   }
 
   private micGainVisible(): boolean {
-    return this.showMicGain && (this.isPc || this.isViewingActiveRoom());
+    return this.showMicGain && ((this.isPc && this.layout.splitChannels) ||
+      (!this.areaAdminOpen && this.isViewingActiveRoom()));
   }
 
   private canCancelChatReply(): boolean {
@@ -481,7 +482,7 @@ struct NativeVoice {
     const previous = this.layout;
     const splitChanged = next.splitChannels !== previous.splitChannels;
     if (!splitChanged && next.widthClass === previous.widthClass && next.compactHeight === previous.compactHeight &&
-      next.desktopCallBar === previous.desktopCallBar && next.compactChat === previous.compactChat &&
+      next.compactChat === previous.compactChat &&
       next.hideChatNavigation === previous.hideChatNavigation) return;
     const restoreComposer = splitChanged && !this.isPc && this.chatComposerFocused;
     if (splitChanged) {
@@ -1226,6 +1227,7 @@ struct NativeVoice {
       return;
     }
     this.setAreaAdminOpen(false);
+    if (this.isPc) this.desktopPane = 'room';
     if (this.selectedAreaId !== this.callAreaId) {
       await this.selectArea(this.callAreaId, false);
     }
@@ -1447,18 +1449,19 @@ struct NativeVoice {
   }
 
   @Builder
-  private desktopUserButton(settings: boolean) {
+  private desktopUserButton(settings: boolean, compact: boolean = false) {
     Button({ type: ButtonType.Circle }) {
       if (!settings && this.selfAvatar.length > 0) {
-        Image(this.selfAvatar).width(30).height(30).borderRadius(15).objectFit(ImageFit.Cover)
+        Image(this.selfAvatar).width(compact ? 24 : 30).height(compact ? 24 : 30).borderRadius(15).objectFit(ImageFit.Cover)
       } else {
         SymbolGlyph(settings ? $r('sys.symbol.gearshape') : $r('sys.symbol.person'))
           .fontSize(18)
           .fontColor([getTheme(this.isDark).textSecondary])
       }
     }
-    .width(36)
-    .height(36)
+    .width(compact ? 28 : 36)
+    .height(compact ? 28 : 36)
+    .padding(0)
     .backgroundColor(this.desktopPane === (settings ? 'settings' : 'account')
       ? getTheme(this.isDark).accentSoft : Color.Transparent)
     .accessibilityText(settings ? '设置' : (this.selfName.length > 0 ? `我的，${this.selfName}` : '我的'))
@@ -1746,50 +1749,38 @@ struct NativeVoice {
   }
 
   @Builder
-  private desktopCallSummary(iconOnly: boolean) {
-    Button({ type: ButtonType.Normal }) {
-      Row({ space: 8 }) {
-        SymbolGlyph($r('sys.symbol.waveform'))
-          .fontSize(19)
-          .fontColor([this.isInCall() ? getTheme(this.isDark).accent : getTheme(this.isDark).textMuted])
-        if (!iconOnly) {
-          Column({ space: 2 }) {
-            Text(this.isInCall() ? (this.activeCallName || this.callTitle || '语音频道') : '未连接语音')
-              .fontSize(13)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(getTheme(this.isDark).text)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-            if (this.isInCall() && !this.layout.compactHeight) {
-              Text(this.callStateText())
-                .fontSize(11)
-                .fontColor(this.state === CallState.CONNECTED ? getTheme(this.isDark).speaking : getTheme(this.isDark).textMuted)
-                .maxLines(1)
-            }
-          }
-          .layoutWeight(1)
-          .alignItems(HorizontalAlign.Start)
+  private returnToCallButton(label: string, dock: boolean) {
+    Button({ type: dock ? ButtonType.Normal : ButtonType.Capsule }) {
+      Row({ space: 5 }) {
+        Circle().width(6).height(6)
+          .fill(this.state === CallState.CONNECTED ? getTheme(this.isDark).speaking : getTheme(this.isDark).warn)
+        Text(label)
+          .fontSize(12)
+          .fontColor(getTheme(this.isDark).text)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(dock || this.isPc ? 1 : 0)
+        if (dock) {
+          Text(this.callStateText()).fontSize(11).fontColor(getTheme(this.isDark).textMuted).maxLines(1)
         }
       }
-      .width('100%')
-      .justifyContent(iconOnly ? FlexAlign.Center : FlexAlign.Start)
+      .width(this.isPc ? '100%' : undefined)
     }
-    .layoutWeight(iconOnly ? 0 : 1)
-    .width(iconOnly ? 34 : undefined)
-    .height(this.layout.compactHeight && !iconOnly ? 36 : 42)
-    .padding({ left: 3, right: 3 })
-    .borderRadius(8)
-    .backgroundColor(Color.Transparent)
-    .accessibilityText(this.callAreaId.length > 0 ? `返回当前通话，${this.activeCallName || this.callTitle}` : this.callStateText())
-    .enabled(this.callAreaId.length > 0)
+    .width(dock ? '100%' : undefined)
+    .layoutWeight(this.isPc && !dock ? 1 : 0)
+    .constraintSize({ maxWidth: this.isPc && !dock ? 104 : '100%' })
+    .height(dock && !this.layout.compactHeight ? 30 : 26)
+    .padding({ left: 6, right: 6 })
+    .backgroundColor(dock ? Color.Transparent : getTheme(this.isDark).surfaceAlt)
+    .accessibilityText('返回当前通话，' + (this.activeCallName || this.callTitle) + '，' + this.callStateText())
     .hoverEffect(HoverEffect.Highlight)
-    .onClick(() => { this.desktopPane = 'room'; this.jumpToActiveRoom(); })
+    .onClick(() => { this.jumpToActiveRoom(); })
   }
 
   @Builder
-  private callActions(compact: boolean) {
+  private callActions(compact: boolean, dock: boolean = false) {
     VoiceCallControls({
-      compact: compact, state: this.state, muted: this.muted, speakerMuted: this.speakerMuted, routes: this.routes,
+      compact: compact, dock: dock, state: this.state, muted: this.muted, speakerMuted: this.speakerMuted, routes: this.routes,
       showMicGain: $showMicGain, mediaInputMenuOpen: $mediaInputMenuOpen
     })
   }
@@ -1813,58 +1804,49 @@ struct NativeVoice {
   }
 
   @Builder
-  private desktopCallBar() {
-    Column() {
-      Column() {
-        if (this.showMicGain && this.isInCall()) {
-          Column() {
-            this.microphoneGainPanel()
-          }
-          .width('100%')
-          .padding({ left: 10, right: 10, top: 4 })
-        }
-        if (this.layout.desktopCallBar === 'stacked' && this.isInCall()) {
-          Row({ space: 5 }) {
-            if (this.layout.domainRailWidth === 0) {
-              this.desktopUserButton(false)
-              this.desktopUserButton(true)
-            }
-            this.desktopCallSummary(false)
-          }
-          .width('100%')
-          .padding({ left: 8, right: 8, top: 2 })
-
-          Row() {
-            this.callActions(true)
-          }
-          .width('100%')
-          .padding({ left: 8, right: 8, bottom: 6 })
-          .justifyContent(FlexAlign.End)
-        } else {
-          Row({ space: this.layout.desktopCallBar === 'compact' ? 3 : 8 }) {
-            if (this.layout.domainRailWidth === 0) {
-              this.desktopUserButton(false)
-              this.desktopUserButton(true)
-            }
-            this.desktopCallSummary(this.isInCall() && this.layout.desktopCallBar === 'compact')
-            if (this.isInCall()) {
-              this.callActions(this.layout.desktopCallBar !== 'inline')
-            }
-          }
-          .width('100%')
-          .padding({ left: this.layout.compactHeight ? 5 : 10, right: this.layout.compactHeight ? 5 : 10,
-            top: this.layout.compactHeight ? 2 : 5, bottom: this.layout.compactHeight ? 2 : 5 })
-        }
+  private sidebarVoiceDock() {
+    Column({ space: 2 }) {
+      if (this.showMicGain) {
+        this.microphoneGainPanel()
       }
-      .width('100%')
-      .backgroundColor(getTheme(this.isDark).surfaceSolid)
-      .border({ width: 1, color: getTheme(this.isDark).borderSubtle })
-      .borderRadius(AppSpacing.radius)
-      .clip(true)
+      this.returnToCallButton(this.activeCallName || this.callTitle || '语音频道', true)
+      this.callActions(true, true)
     }
     .width('100%')
-    .padding({ left: this.layout.compactHeight ? 4 : 10, right: this.layout.compactHeight ? 4 : 10,
-      top: this.layout.compactHeight ? 2 : 5, bottom: this.layout.compactHeight ? 4 : 10 })
+    .padding({ left: 8, right: 8, top: 3, bottom: this.layout.compactHeight ? 3 : 6 })
+    .border({ width: { top: 1 }, color: getTheme(this.isDark).borderSubtle })
+  }
+
+  @Builder
+  private desktopHeaderActions() {
+    if (!this.layout.splitChannels) {
+      if (this.isInCall()) {
+        Row({ space: 2 }) {
+          this.returnToCallButton(this.activeCallName || this.callTitle || '通话中', false)
+          Button({ type: ButtonType.Circle }) {
+            SymbolGlyph(this.muted ? $r('sys.symbol.mic_slash') : $r('sys.symbol.mic'))
+              .fontSize(15)
+              .fontColor([this.muted ? getTheme(this.isDark).accent : getTheme(this.isDark).text])
+          }
+          .width(28)
+          .height(28)
+          .padding(0)
+          .backgroundColor(Color.Transparent)
+          .accessibilityText(this.muted ? '打开麦克风' : '关闭麦克风')
+          .enabled(this.state === CallState.CONNECTED || this.state === CallState.RECONNECTING)
+          .hoverEffect(HoverEffect.Highlight)
+          .onClick(() => { this.voice.toggleMicrophone(); })
+          Blank()
+        }
+        .layoutWeight(1)
+      }
+      this.desktopUserButton(false, true)
+      this.desktopUserButton(true, true)
+    }
+  }
+
+  private showsMobileCallCapsule(pane: MobilePane): boolean {
+    return this.isInCall() && (pane !== 'room' || !this.isViewingActiveRoom());
   }
 
   @Builder
@@ -1893,6 +1875,9 @@ struct NativeVoice {
           .fontColor(getTheme(this.isDark).text)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      if (this.showsMobileCallCapsule($$.pane)) {
+        this.returnToCallButton('通话中', false)
       }
       if (this.canManageArea && ($$.pane === 'channels' || this.layout.splitChannels)) { this.adminEntry() }
     }
@@ -2461,7 +2446,7 @@ struct NativeVoice {
             .backgroundColor(getTheme(this.isDark).surface)
             .border({ width: 1, color: getTheme(this.isDark).borderSubtle })
 
-          if (!this.isPc) {
+          if (!this.isPc || !this.layout.splitChannels) {
             Row() {
               this.callActions(true)
             }
@@ -2590,6 +2575,8 @@ struct NativeVoice {
       DesktopVoiceHeader({
         showBack: !this.layout.splitChannels && this.desktopPane === 'room' && this.mobilePane === 'room',
         compactWidth: this.layout.widthClass === 'compact',
+        showCall: !this.layout.splitChannels && this.isInCall(),
+        actions: () => { this.desktopHeaderActions(); },
         onBack: () => {
           if (!this.dismissTopLayer(false)) this.focusChannelList();
         }
@@ -2601,8 +2588,24 @@ struct NativeVoice {
         }
         if (this.layout.splitChannels) {
           Column() {
-            this.desktopChannelPane()
+            Column() {
+              this.desktopChannelPane()
+            }
+            .width('100%')
+            .layoutWeight(1)
+            if (this.layout.domainRailWidth === 0) {
+              Row({ space: 3 }) {
+                this.desktopUserButton(false, true)
+                this.desktopUserButton(true, true)
+              }
+              .width('100%')
+              .padding({ left: 8, bottom: 3 })
+            }
+            if (this.isInCall()) {
+              this.sidebarVoiceDock()
+            }
           }
+          .backgroundColor(getTheme(this.isDark).canvasTint)
           .width(this.layout.channelPaneWidth)
           .height('100%')
           .border({ width: { right: 1 }, color: getTheme(this.isDark).borderSubtle })
@@ -2626,8 +2629,6 @@ struct NativeVoice {
           }
           .width('100%')
           .layoutWeight(1)
-
-          this.desktopCallBar()
         }
         .height('100%')
         .layoutWeight(1)
@@ -2644,8 +2645,8 @@ struct NativeVoice {
   @Builder
   private mobileShell($$: MobileShellView) {
     Column() {
-      if ($$.pane !== 'account' && (this.showsMobileBottomBar($$.pane) ||
-        !this.layout.hideChatNavigation)) {
+      if (this.showsMobileCallCapsule($$.pane) || ($$.pane !== 'account' &&
+        (this.showsMobileBottomBar($$.pane) || !this.layout.hideChatNavigation))) {
         this.headerBar({ pane: $$.pane })
       }
 

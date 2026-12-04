@@ -498,11 +498,6 @@ function testWindowLayout() {
   const desktop = [599, 600, 839, 840, 1280].map((width) => layout('2in1', width, 600));
   assert.deepEqual(desktop.map((window) => [window.splitChannels, window.domainRailWidth]),
     [[false, 0], [true, 0], [true, 0], [true, 64], [true, 64]]);
-  assert.equal(layout('2in1', 600, 360).desktopCallBar, 'stacked');
-  assert.equal(layout('2in1', 600, 359).desktopCallBar, 'compact');
-  assert.equal(layout('2in1', 391, 270).desktopCallBar, 'stacked');
-  assert.equal(layout('2in1', 392, 270).desktopCallBar, 'compact');
-  assert.equal(layout('2in1', 840, 270).desktopCallBar, 'inline');
   assert.equal(layout('2in1', 600, 359).compactHeight, true);
   assert.equal(layout('2in1', 600, 360).compactHeight, false);
   assert.equal(layout('2in1', 600, 264).hideChatNavigation, false);
@@ -512,7 +507,24 @@ function testWindowLayout() {
   assert.equal(layout('phone', 360, 168).hideChatNavigation, false);
   assert.equal(layout('phone', 360, 167).hideChatNavigation, true);
   assert.equal(layout('phone', 0, 0).hideChatNavigation, false, 'before the first window geometry snapshot');
-  console.log('LayoutBreakpoints: usable viewport, phone Navigation, tablet split and desktop call bar folding passed');
+  const page = readFileSync(join(sources, 'pages/NativeVoice.ets'), 'utf8');
+  const header = readFileSync(join(sources, 'components/DesktopVoiceHeader.ets'), 'utf8');
+  const desktopShell = page.slice(page.indexOf('private desktopShell()'), page.indexOf('private mobileShell('));
+  assert.match(desktopShell, /if \(this\.layout\.splitChannels\) \{\s*Column\(\) \{[\s\S]*?if \(this\.isInCall\(\)\) \{\s*this\.sidebarVoiceDock\(\)\s*\}/,
+    'only the split sidebar mounts the dock and only during a call');
+  assert.match(desktopShell, /if \(this\.layout\.domainRailWidth === 0\) \{\s*Row[\s\S]*?this\.desktopUserButton\(false, true\)\s*this\.desktopUserButton\(true, true\)/);
+  assert.equal((page.match(/this\.sidebarVoiceDock\(\)/g) ?? []).length, 1);
+  assert.doesNotMatch(desktopShell, /desktopCallBar|BottomBar|callActions/);
+  assert.match(desktopShell, /showCall: !this\.layout\.splitChannels && this\.isInCall\(\)/);
+  assert.match(desktopShell, /actions: \(\) => \{ this\.desktopHeaderActions\(\); \}/);
+  assert.match(page, /private desktopHeaderActions\(\) \{\s*if \(!this\.layout\.splitChannels\) \{\s*if \(this\.isInCall\(\)\) \{[\s\S]*?this\.returnToCallButton[\s\S]*?this\.voice\.toggleMicrophone\(\)/);
+  assert.match(header, /this\.actions\(\)[\s\S]*?this\.safeArea\.captionRight - this\.safeArea\.layoutRight - this\.safeArea\.contentRight/);
+  assert.match(page, /return this\.isInCall\(\) && \(pane !== 'room' \|\| !this\.isViewingActiveRoom\(\)\);/);
+  assert.match(page, /if \(this\.showsMobileCallCapsule\(\$\$\.pane\)\) \{\s*this\.returnToCallButton\('通话中', false\)/);
+  assert.match(page, /private mobileShell[\s\S]*?if \(this\.showsMobileCallCapsule\(\$\$\.pane\) \|\|[\s\S]*?this\.headerBar/);
+  assert.match(page, /if \(this\.showsMobileBottomBar\(\$\$\.pane\)\) \{\s*BottomBar\(\{[\s\S]*?showMiniBar: false/);
+  assert.match(page, /private showsMobileBottomBar\(pane: MobilePane\): boolean \{\s*return pane !== 'room' \|\| this\.selectedChannelObj\?\.type !== 'TEXT';/);
+  console.log('LayoutBreakpoints: usable viewport, desktop sidebar and narrow caption, mobile call capsule and chat footer passed');
 }
 
 function testWorkspaceShortcuts() {
