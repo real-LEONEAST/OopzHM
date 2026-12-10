@@ -1,6 +1,6 @@
 # OopzHM
 
-<img src="harmonyos/AppScope/resources/base/media/app_icon.png" alt="OopzHM 应用图标" width="96">
+<img src="AppScope/resources/base/media/app_icon.png" alt="OopzHM 应用图标" width="96">
 
 OopzHM 是个人开发的 Oopz 鸿蒙原生客户端，面向鸿蒙手机、平板和电脑。应用使用 ArkTS 和 ArkUI 构建界面，并通过声网鸿蒙 SDK 收发语音。项目目前用于开发和测试。
 
@@ -47,18 +47,19 @@ OopzHM 是个人开发的 Oopz 鸿蒙原生客户端，面向鸿蒙手机、平�
 
 ## 构建与运行
 
-1. 用 DevEco Studio 打开 `harmonyos`，安装 HarmonyOS SDK 26.0.0。
-2. 按[首次检出说明](harmonyos/README.md#从-git-新检出后准备构建)准备本机构建配置和占位材料，再同步依赖或运行 `ohpm install --all`。
-3. 选择 `default` 产品运行到 arm64 真机。调试签名和安装步骤见[真机安装说明](harmonyos/README.md#安装到真机)。
+1. 用 DevEco Studio 打开仓库根目录（工程根与仓库根是同一层），安装 HarmonyOS SDK 26.0.0。
+2. 按[首次检出说明](docs/BUILD.md#从-git-新检出后准备构建)准备本机构建配置和占位材料，再同步依赖或运行 `ohpm install --all`。
+3. 选择 `default` 产品运行到 arm64 真机。调试签名和安装步骤见[真机安装说明](docs/BUILD.md#安装到真机)。
 
-构建输出位于 `harmonyos/entry/build/default/outputs/default/`。从旧目录迁移已有工作环境时，请在 DevEco Studio 重新打开 `harmonyos`，并按首次检出说明准备本机配置。
+构建输出位于 `entry/build/default/outputs/default/`。从旧目录结构（工程在 `harmonyos/` 子目录）迁移已有工作环境时，请在 DevEco Studio 关闭旧窗口并重新打开仓库根目录，再按首次检出说明准备本机配置。
 
 ## 工程入口
 
 | 路径 | 内容 |
 | --- | --- |
-| [harmonyos](harmonyos/) | HarmonyOS 应用工程 |
-| [entry/src/main/ets](harmonyos/entry/src/main/ets/) | ArkUI 页面、Oopz 会话和语音逻辑 |
-| [tools](harmonyos/tools/) | Node 联调与语音测试工具 |
+| [AppScope](AppScope/) | 应用级配置与图标资源 |
+| [entry/src/main/ets](entry/src/main/ets/) | ArkUI 页面、Oopz 会话和语音逻辑 |
+| [tools](tools/) | Node 联调与语音测试工具 |
+| [docs](docs/) | 构建说明、架构规划、回归矩阵与打包要求 |
 
 开发分支、PR 和回归要求见[开发协作说明](AGENTS.md)。

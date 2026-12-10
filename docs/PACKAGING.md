@@ -1,6 +1,6 @@
 # 打包与发布要求
 
-本文件规定生成 HAP、校验产物和发布 GitHub Release 的强制要求。构建环境准备、安装到真机和本地联调步骤见 [工程构建说明](../harmonyos/README.md)；涉及打包或发版时，先读完本文件再动手。
+本文件规定生成 HAP、校验产物和发布 GitHub Release 的强制要求。构建环境准备、安装到真机和本地联调步骤见 [工程构建说明](BUILD.md)；涉及打包或发版时，先读完本文件再动手。
 
 违反本文件的后果不是构建失败，而是**发出一个能装、能开、但一点登录就报错的包**——0.4.0 与 0.4.3 就是这样发出去的，见第 6 节。
 
@@ -21,7 +21,7 @@ $env:DEVECO_SDK_HOME='D:\Program Files\Huawei\DevEco Studio\sdk'
 $env:PATH="$env:JAVA_HOME\bin;$env:NODE_HOME;$env:PATH"
 $hvigor = 'D:\Program Files\Huawei\DevEco Studio\tools\hvigor\bin\hvigorw.bat'
 
-Push-Location -LiteralPath '<仓库根>\harmonyos'
+Push-Location -LiteralPath '<仓库根>'
 try {
     & $hvigor clean --no-daemon
     & $hvigor --mode module -p product=default -p buildMode=debug assembleHap --no-daemon
@@ -31,7 +31,7 @@ try {
 
 ## 2. 密钥材料必须在构建工作树内
 
-`harmonyos/entry/src/main/ets/oopz/OopzKeyMaterial.ets` 由 `.gitignore` 忽略，仓库里只有空模板 `OopzKeyMaterial.ets.example`。**每个新建的工作树、orca 工作区和临时克隆默认都是空配置**，编译照样通过，登录时才崩。
+`entry/src/main/ets/oopz/OopzKeyMaterial.ets` 由 `.gitignore` 忽略，仓库里只有空模板 `OopzKeyMaterial.ets.example`。**每个新建的工作树、orca 工作区和临时克隆默认都是空配置**，编译照样通过，登录时才崩。
 
 - 正式打包**只允许在已填好密钥材料的工作树**（目前是主工作树）执行。
 - 需要在新工作树打包时，先从受控渠道取回该文件放到同一路径，再执行第 3 节校验。文件含客户端签名私钥与测试令牌，只走私下渠道传递，不进仓库、不进 PR、不贴群。
@@ -103,7 +103,7 @@ if (-not $hit) { throw "产物未包含密钥材料，禁止上传：$hap" }
 
 ## 4. 发布流程
 
-1. 从最新 `origin/main` 建 `feat/release-vX.Y.Z` 分支；`harmonyos/AppScope/app.json5` 递增 `versionCode`、更新 `versionName`。
+1. 从最新 `origin/main` 建 `feat/release-vX.Y.Z` 分支；`AppScope/app.json5` 递增 `versionCode`、更新 `versionName`。
 2. `git diff --check origin/main...HEAD` 检查空白问题；按第 1 节构建。
 3. 按第 3 节断言产物，把未签名 HAP 复制到 `work/release-vX.Y.Z/OopzHM-vX.Y.Z-arm64-unsigned.hap`，并写 `release-notes.md`。
 4. PR 合入 `main`，确认合并提交的源树与本地构建的源树一致：`git diff <build-commit> <merge-commit> --name-status` 应为空。
