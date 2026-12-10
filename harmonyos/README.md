@@ -17,6 +17,8 @@ if (-not (Test-Path -LiteralPath 'entry/src/main/ets/oopz/OopzKeyMaterial.ets'))
 
 模板包含 `default` 和 `mate90Emulator` 产品。安装到设备前按下节配置调试签名。占位材料可用于编译检查，原生登录和语音联调需要获授权的本机配置。两个本机配置文件均由 Git 忽略。
 
+准备打包或发版时，先读 [打包与发布要求](../docs/PACKAGING.md)：那里规定构建环境、密钥材料检查、产物断言和上传复核，本页只讲环境准备与本地联调。
+
 ## 安装到真机
 
 1. 用 DevEco Studio 打开 `harmonyos` 目录。工程使用 HarmonyOS SDK 26.0.0 构建，声明支持鸿蒙电脑、手机和平板，目标设备须支持 API 13 或更高版本。
@@ -106,6 +108,8 @@ HiLog 的 `OopzVoiceTest` 和 `OopzNativeWebMic` 标签记录通话任务与采�
 - 入房与保活：原生调用 `userSubscribeArea/v1/list`、`area/v1/detail/v1/channels`、`person/v1/selfDetail`、`area/v2/channel/enter`（每 20 秒续期）、`member/v1/removeFromChannel`。声网 App ID 从进房返回的 `supplierSign`（Agora AccessToken2）里解出。
 
 ### 构建与安装（命令行）
+
+下面的命令用于本机构建和安装。制作对外发布的包时，除执行这里的命令外，还须按 [打包与发布要求](../docs/PACKAGING.md) 完成密钥材料检查、产物断言、提交与标签流程和上传后摘要复核。
 
 ```powershell
 $env:NODE_HOME='C:\Program Files\nodejs'

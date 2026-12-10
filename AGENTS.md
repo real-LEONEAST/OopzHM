@@ -44,6 +44,8 @@ PR 说明写明以下内容。
 
 按 [工程构建说明](harmonyos/README.md#构建与安装命令行) 准备环境和本机调试签名。当前工程使用 HarmonyOS SDK 26.0.0。每个工作树使用自身的构建输出和缓存，软件依赖按已提交的清单和锁文件恢复。
 
+生成 HAP、校验产物和发布 Release 前，按 [打包与发布要求](docs/PACKAGING.md) 执行。密钥材料只存在于填好的工作树，产物断言和上传后摘要复核不可跳过。
+
 在自己的工作树根目录运行以下命令。`DEVECO_SDK_HOME` 按工程说明指向 DevEco Studio 的 `sdk` 目录。
 
 ```powershell
