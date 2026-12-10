@@ -4,7 +4,7 @@
 
 ## 从 Git 新检出后准备构建
 
-在 `harmonyos` 目录用 PowerShell 准备本机配置，再用 DevEco Studio 同步依赖，或运行 `ohpm install --all`。
+在仓库根目录（即工程根）用 PowerShell 准备本机配置，再用 DevEco Studio 同步依赖，或运行 `ohpm install --all`。
 
 ```powershell
 if (-not (Test-Path -LiteralPath 'build-profile.json5')) {
@@ -17,11 +17,11 @@ if (-not (Test-Path -LiteralPath 'entry/src/main/ets/oopz/OopzKeyMaterial.ets'))
 
 模板包含 `default` 和 `mate90Emulator` 产品。安装到设备前按下节配置调试签名。占位材料可用于编译检查，原生登录和语音联调需要获授权的本机配置。两个本机配置文件均由 Git 忽略。
 
-准备打包或发版时，先读 [打包与发布要求](../docs/PACKAGING.md)：那里规定构建环境、密钥材料检查、产物断言和上传复核，本页只讲环境准备与本地联调。
+准备打包或发版时，先读 [打包与发布要求](PACKAGING.md)：那里规定构建环境、密钥材料检查、产物断言和上传复核，本页只讲环境准备与本地联调。
 
 ## 安装到真机
 
-1. 用 DevEco Studio 打开 `harmonyos` 目录。工程使用 HarmonyOS SDK 26.0.0 构建，声明支持鸿蒙电脑、手机和平板，目标设备须支持 API 13 或更高版本。
+1. 用 DevEco Studio 打开仓库根目录。工程使用 HarmonyOS SDK 26.0.0 构建，声明支持鸿蒙电脑、手机和平板，目标设备须支持 API 13 或更高版本。
 2. 在目标设备上启用开发者模式，通过无线调试或 USB 调试连到运行 DevEco Studio 的电脑。在 DevEco Studio 的设备列表中选中要测试的设备。
 3. 在 **File → Project Structure → Project → Signing Configs** 勾选自动签名，选择 HarmonyOS 支持。按 DevEco Studio 提示登录华为开发者账号并生成设备调试签名。
 4. 选择 `entry` 后点 **Run**。安装后的应用名为「Oopz 语音测试」。
@@ -59,7 +59,7 @@ node tools/oopz-room-bridge.mjs --auth-adapter 'D:\Test\oopz-evaluation-auth.mjs
 
 用获准接入 Oopz 的测试账号和该账号已加入的语音频道。Node 读取本地会话 JSON，字段为 `device_id`、`person_uid`、`jwt_token`、`private_key`，可选 `app_version`。上游 dsh-oopz-voice 的「语音房」登录流程在 `<DSH_HOME>/oopz-voice/cred.json` 生成这个格式的缓存，`DSH_HOME` 默认是用户目录下的 `.dsh`。会话文件放在工程外，启动时传路径。另一位测试者使用自己的账号从官方客户端进同一个频道对讲。 [上游登录实现](https://github.com/Kingyibin/dsh-oopz-voice/blob/5a77cf383793417309c62bf4e536deca1a0e0a97/tools/login.mjs#L215-L237)
 
-在 `harmonyos` 目录用 Node 20 或更新版本启动服务，把示例路径换成实际凭据文件的路径。
+在仓库根目录用 Node 20 或更新版本启动服务，把示例路径换成实际凭据文件的路径。
 
 ```powershell
 npm ci --prefix tools --ignore-scripts
@@ -109,7 +109,7 @@ HiLog 的 `OopzVoiceTest` 和 `OopzNativeWebMic` 标签记录通话任务与采�
 
 ### 构建与安装（命令行）
 
-下面的命令用于本机构建和安装。制作对外发布的包时，除执行这里的命令外，还须按 [打包与发布要求](../docs/PACKAGING.md) 完成密钥材料检查、产物断言、提交与标签流程和上传后摘要复核。
+下面的命令用于本机构建和安装。制作对外发布的包时，除执行这里的命令外，还须按 [打包与发布要求](PACKAGING.md) 完成密钥材料检查、产物断言、提交与标签流程和上传后摘要复核。
 
 ```powershell
 $env:NODE_HOME='C:\Program Files\nodejs'

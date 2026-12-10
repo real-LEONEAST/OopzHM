@@ -4,7 +4,7 @@
 
 ## 本地检查
 
-按工程说明配置 DevEco Studio 和 SDK 26.0.0，在 `harmonyos` 目录准备本机配置并执行 `ohpm install --all`。使用未配置签名的模板可生成无签名包用于编译验收。 [工程构建说明](../README.md#从-git-新检出后准备构建)
+按工程说明配置 DevEco Studio 和 SDK 26.0.0，在仓库根目录（即工程根）准备本机配置并执行 `ohpm install --all`。使用未配置签名的模板可生成无签名包用于编译验收。 [工程构建说明](BUILD.md#从-git-新检出后准备构建)
 
 ```powershell
 node tools/p2-self-test.mjs

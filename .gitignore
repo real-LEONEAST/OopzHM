@@ -1,9 +1,15 @@
-# 本机工作树和构建缓存
+# 工作树与构建缓存
 /.worktrees/
 /.build-cache/
 /.hvigor/
+/.idea/
+/.sign/
 **/.cxx/
+**/build/
+**/oh_modules/
+/tools/node_modules/
 /work/
+local.properties
 
 # 已下载的对照安装包和鸿蒙打包产物
 /oopz_setup_*.exe
@@ -22,8 +28,11 @@
 *.keystore
 *.jks
 *.pfx
-/harmonyos/build-profile.json5
-/harmonyos/entry/src/main/ets/oopz/OopzKeyMaterial.ets
-# Git 更新后仍可能留有改名前的本机文件
-/OopzWebTest/build-profile.json5
-/OopzWebTest/entry/src/main/ets/oopz/OopzKeyMaterial.ets
+*.cer
+*.csr
+*.p12
+*.p7b
+
+# 本机工程配置与密钥材料（按 build-profile.template.json5 与 *.example 自行准备）
+/build-profile.json5
+/entry/src/main/ets/oopz/OopzKeyMaterial.ets
