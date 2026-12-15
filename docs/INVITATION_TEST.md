@@ -79,7 +79,7 @@ AGC 已解析出的信息：包名 `com.leoneast.oopzhm`，版本 `0.5.0（500�
 - 运营者与联系邮箱：LEONEAST，`xuyusennuaa@gmail.com`
 - 源码：`docs/legal/privacy.html`、`docs/legal/user-agreement.html`、`docs/legal/style.css`
 
-**发布前置条件：** 这些 URL 只有在包含页面的提交合并进 `main`、GitHub Pages 启用且 HTTPS 部署完成后才对外可用。提交 AGC 审核前必须实际打开验证页面、样式和链接，届时同步核对 AGC 已保存的自定义隐私政策网址。
+**发布状态：** 上述邀请测试改动已通过 [PR #17](https://github.com/real-LEONEAST/OopzHM/pull/17) 合并到 `main`；GitHub Pages 已从 `main` 的 `/docs` 目录部署并启用 HTTPS。运营主页 `https://real-LEONEAST.github.io/OopzHM/` 提供第三方定位、邀请测试说明、联系方式与协议导航；隐私政策和用户协议已探测返回 HTTPS 200，需在浏览器再做一次视觉核对。提交 AGC 审核前同步复核 AGC 已保存的自定义隐私政策网址。
 
 首启实现：`EntryAbility` 在加载业务页面前只读取本机同意状态，未同意时显示 `pages/PrivacyConsent`；同意后保存政策版本 `2026-12-15` 并进入原启动流程，不同意则退出且不保存同意。未同意前不恢复会话、不连接 Oopz、不加载远端业务网页、不初始化 RTC，也不申请麦克风。用户可随时从登录页或账号页重新打开两份文档。
 
