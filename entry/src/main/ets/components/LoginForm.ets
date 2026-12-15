@@ -1,6 +1,8 @@
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AppStore } from '../store/AppStore';
+import { openLegalPage } from '../common/LegalLinks';
+import { PRIVACY_POLICY_URL, USER_AGREEMENT_URL } from '../common/PrivacyPolicy';
 import { AppSpacing, getTheme } from '../common/Theme';
 import { WindowSafeAreaState } from '../common/WindowSafeArea';
 
@@ -19,6 +21,11 @@ export struct LoginForm {
 
   private context(): common.UIAbilityContext | undefined {
     return this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+  }
+
+  private openPolicy(uri: string): void {
+    const ctx = this.context();
+    if (ctx !== undefined) openLegalPage(ctx, uri);
   }
 
   private async doLogin(): Promise<void> {
@@ -103,6 +110,27 @@ export struct LoginForm {
           }
 
           Text('会话凭据采用系统 Asset Store 加密保存于本机。')
+            .fontSize(11)
+            .fontColor(getTheme(this.isDark).textMuted)
+
+          Row({ space: 6 }) {
+            Text('隐私政策')
+              .fontSize(12)
+              .fontColor(getTheme(this.isDark).accent)
+              .decoration({ type: TextDecorationType.Underline, color: getTheme(this.isDark).accent })
+              .accessibilityText('打开隐私政策')
+              .onClick(() => { this.openPolicy(PRIVACY_POLICY_URL); })
+            Text('·').fontSize(12).fontColor(getTheme(this.isDark).textMuted)
+            Text('用户协议')
+              .fontSize(12)
+              .fontColor(getTheme(this.isDark).accent)
+              .decoration({ type: TextDecorationType.Underline, color: getTheme(this.isDark).accent })
+              .accessibilityText('打开用户协议')
+              .onClick(() => { this.openPolicy(USER_AGREEMENT_URL); })
+          }
+          .width('100%')
+
+          Text('OopzHM 由 LEONEAST 开发，是第三方客户端，非 Oopz 官方出品。')
             .fontSize(11)
             .fontColor(getTheme(this.isDark).textMuted)
         }

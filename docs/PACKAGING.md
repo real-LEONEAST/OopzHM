@@ -1,6 +1,6 @@
 # 打包与发布要求
 
-本文件规定生成 HAP、校验产物和发布 GitHub Release 的强制要求。构建环境准备、安装到真机和本地联调步骤见 [工程构建说明](BUILD.md)；涉及打包或发版时，先读完本文件再动手。
+本文件规定生成 HAP、校验产物和发布 GitHub Release 的强制要求。构建环境准备、安装到真机和本地联调步骤见 [工程构建说明](BUILD.md)，AGC 邀请测试的独立流程与材料见[邀请测试准备](INVITATION_TEST.md)；涉及打包或发版时，先读完本文件再动手。
 
 违反本文件的后果不是构建失败，而是**发出一个能装、能开、但一点登录就报错的包**——0.4.0 与 0.4.3 就是这样发出去的，见第 6 节。
 
@@ -74,7 +74,7 @@ $r = New-Object IO.StreamReader($e.Open()); $j = $r.ReadToEnd() | ConvertFrom-Js
 "bundle={0} version={1} code={2}" -f $j.app.bundleName, $j.app.versionName, $j.app.versionCode
 ```
 
-`versionName`、`versionCode` 必须与本次发版一致，`bundleName` 必须为 `dev.oopzwebtest.voice`。
+`versionName`、`versionCode` 必须与本次发版一致，`bundleName` 必须为 `com.leoneast.oopzhm`。这是 AGC 邀请测试及后续 HarmonyOS 发布使用的正式身份；`dev.oopzwebtest.voice` 仅属于旧开发版，不能用于新身份提审。
 
 **3.2 字节码内含密钥材料**
 

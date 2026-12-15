@@ -1,6 +1,6 @@
 # OopzHM 构建与联调
 
-这是一个个人调试用的鸿蒙应用，启动后直接进入原生 Oopz 选房。Node 负责 Oopz 会话和频道操作，鸿蒙用声网原生 SDK 收发语音。需要使用官方网页时，点 **Oopz 网页登录与通话**。
+OopzHM 是鸿蒙原生客户端，启动后可直接登录 Oopz、浏览域和频道，并用声网鸿蒙 SDK 收发语音。`tools/` 下的 Node 服务用于本地协议联调和授权登录评估；需要使用官方网页时，点 **Oopz 网页登录与通话**。
 
 ## 从 Git 新检出后准备构建
 
@@ -24,7 +24,7 @@ if (-not (Test-Path -LiteralPath 'entry/src/main/ets/oopz/OopzKeyMaterial.ets'))
 1. 用 DevEco Studio 打开仓库根目录。工程使用 HarmonyOS SDK 26.0.0 构建，声明支持鸿蒙电脑、手机和平板，目标设备须支持 API 13 或更高版本。
 2. 在目标设备上启用开发者模式，通过无线调试或 USB 调试连到运行 DevEco Studio 的电脑。在 DevEco Studio 的设备列表中选中要测试的设备。
 3. 在 **File → Project Structure → Project → Signing Configs** 勾选自动签名，选择 HarmonyOS 支持。按 DevEco Studio 提示登录华为开发者账号并生成设备调试签名。
-4. 选择 `entry` 后点 **Run**。安装后的应用名为「Oopz 语音测试」。
+4. 选择 `entry` 后点 **Run**。安装后的应用显示名为「OopzHM」，应用包名为 `com.leoneast.oopzhm`。旧的 `dev.oopzwebtest.voice` 调试包使用另一身份，其登录会话和设备偏好不会迁移到新包。
 
 构建产物在 `entry/build/default/outputs/default/`。真机安装需要适用于该设备的调试签名。
 
@@ -104,7 +104,7 @@ HiLog 的 `OopzVoiceTest` 和 `OopzNativeWebMic` 标签记录通话任务与采�
 
 - 登录加密：`@kit.CryptoArchitectureKit`。密码用 RSA-OAEP(SHA256) 加密；请求头 `Oopz-Sign = RSA-SHA256(MD5(path+body)+时间)`，与原插件 `tools/login.mjs` 一致。相关实现见 `entry/src/main/ets/oopz/`（`OopzCrypto`、`Md5`、`OopzSession`、`OopzToken`、`Inflate`）。
 - 会话保存：优先用 `@kit.AssetStoreKit`（Asset Store，加密存储）保存会话，回退到 `@kit.ArkData` preferences；设备 ID 存 preferences。UI 可「退出 Oopz 账号」清除。
-- `mate90Emulator` 产品可用 `hdc shell aa start -a EntryAbility -b dev.oopzwebtest.voice --ps oopzSelfTest yes` 自检，在日志中查看签名和加密长度及令牌 App ID 解析结果。
+- `mate90Emulator` 产品可用 `hdc shell aa start -a EntryAbility -b com.leoneast.oopzhm --ps oopzSelfTest yes` 自检，在日志中查看签名和加密长度及令牌 App ID 解析结果。
 - 入房与保活：原生调用 `userSubscribeArea/v1/list`、`area/v1/detail/v1/channels`、`person/v1/selfDetail`、`area/v2/channel/enter`（每 20 秒续期）、`member/v1/removeFromChannel`。声网 App ID 从进房返回的 `supplierSign`（Agora AccessToken2）里解出。
 
 ### 构建与安装（命令行）

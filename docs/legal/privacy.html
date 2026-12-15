@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>OopzHM 隐私政策</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <article>
+    <h1>OopzHM 隐私政策</h1>
+    <p class="meta">运营者：LEONEAST · 生效日期：2026-12-15 · 更新日期：2026-12-15 · 版本：2026-12-15</p>
+
+    <p class="lead">
+      OopzHM 是由 LEONEAST 基于网页版开发的第三方 Oopz 鸿蒙客户端，不是 Oopz 官方出品，与 Oopz、声网等不存在隶属或背书关系。
+      本政策说明 OopzHM 如何处理你的信息，以及 Oopz、声网等第三方服务在提供服务时可能进行的处理。
+    </p>
+
+    <h2>1. 我们处理哪些信息</h2>
+
+    <h3>1.1 账号登录与会话</h3>
+    <ul>
+      <li>你输入手机号和密码登录 Oopz 账号。密码由客户端加密后发送给 Oopz 登录服务；OopzHM 不保存密码明文。</li>
+      <li>登录成功后，应用在本机保存 Oopz 返回的会话令牌、Oopz 账号标识、设备 ID，以及展示所需的昵称、头像等资料。</li>
+      <li>会话凭据优先保存到 HarmonyOS 系统 Asset Store（加密存储）；设备不支持或调用失败时，回退保存到应用私有 preferences。</li>
+      <li>OopzHM 没有自建的业务后台或账号系统。Oopz 账号、域、频道、成员和消息等资料实际由 Oopz 服务处理。</li>
+    </ul>
+
+    <h3>1.2 聊天、图片、域与频道</h3>
+    <ul>
+      <li>应用会读取并展示你已加入的域、频道分组、频道和在线成员信息。</li>
+      <li>你发送的文字、表情、引用回复和图片会发送到 Oopz 服务，并展示给相应频道中的成员。</li>
+      <li>选择图片时，应用通过系统相册或文件选择器读取你主动选择的图片；为发送和预览，会在应用缓存目录生成临时图片文件，发送完成或放弃后按实现清理。</li>
+      <li>为展示聊天表情，应用可能从 Oopz 静态资源地址下载表情字体并校验后缓存到应用缓存目录。</li>
+    </ul>
+
+    <h3>1.3 语音房间与声网 RTC</h3>
+    <ul>
+      <li>加入语音频道后，应用通过声网（Shengwang / Agora）鸿蒙 RTC SDK 建立实时音频通话。</li>
+      <li>麦克风音频仅用于你主动参与的语音通话。OopzHM 本身不提供通话录音功能，不会把通话音频保存到本机或 LEONEAST 的服务器。</li>
+      <li>通话期间，应用可能申请系统后台长时任务，使你在切换应用、锁屏或窗口隐藏后仍能继续通话。系统会显示相应的任务通知。</li>
+      <li>麦克风权限只在你进入语音频道并实际开麦时按需申请。拒绝后仍可浏览域、频道和聊天；再次使用时才会重新征求授权，不会循环强索。</li>
+    </ul>
+
+    <h3>1.4 本机设置、缓存与诊断</h3>
+    <ul>
+      <li>应用在本机保存主题、麦克风增益、通话模式、提示音开关、智感握姿和托盘等界面设置。</li>
+      <li>应用可能在缓存目录保存表情字体、聊天图片临时文件、通话提示音副本和调试用网页缓存；这些内容会随系统清理、应用更新或清除应用数据而删除。</li>
+      <li>应用通过系统日志输出运行状态，用于本机开发和故障定位；不会主动上传日志或进行远端遥测。</li>
+    </ul>
+
+    <h2>2. 设备权限与使用场景</h2>
+    <ul>
+      <li><strong>ohos.permission.INTERNET</strong>：访问 Oopz 登录、业务接口、实时消息和语音服务。</li>
+      <li><strong>ohos.permission.MICROPHONE</strong>：仅在进入语音频道并主动开麦，或使用网页开麦时采集音频用于通话。</li>
+      <li><strong>ohos.permission.KEEP_BACKGROUND_RUNNING</strong>：在通话期间申请后台长时任务，使后台或锁屏时继续语音。</li>
+      <li><strong>ohos.permission.DETECT_GESTURE</strong>：在支持智感握姿的手机上识别左右手握持，用于调整底部操作区；可在应用设置中关闭。</li>
+    </ul>
+    <p>应用不会在首次启动同意前申请麦克风权限，也不会为上述目的之外使用这些权限。</p>
+
+    <h2>3. 第三方服务与网页</h2>
+    <p>OopzHM 依赖以下第三方服务或系统能力完成功能。它们可能按照各自的隐私政策处理必要信息：</p>
+    <ul>
+      <li><strong>Oopz 服务</strong>：提供账号登录、域、频道、成员、聊天、图片、实时消息和语音房间等服务（如 web.oopz.cn、gateway.oopz.cn、gateway-n.oopz.cn、staticcdn.oopz.cn 等域名）。</li>
+      <li><strong>声网 RTC SDK</strong>：应用使用 <code>@shengwang/rtc-voice</code> 建立实时语音通话，麦克风音频和房间内的音频数据会经过声网服务。</li>
+      <li><strong>HarmonyOS 系统能力</strong>：Asset Store、preferences、系统相册/文件选择器、后台任务、音频与窗口管理等由系统提供。</li>
+      <li><strong>网页测试页</strong>：正式主界面为原生页面；测试或调试构建中可能包含使用 ArkWeb 加载 Oopz 网页的页面，这些页面受 Oopz 自身的规则约束。</li>
+    </ul>
+    <p>除实现功能所必需、履行法律义务或取得你的同意外，LEONEAST 不会出售你的个人信息。</p>
+
+    <h2>4. 保存位置与期限</h2>
+    <ul>
+      <li>同意状态、界面设置、设备 ID 和会话凭据只保存在本机应用私有空间，保存到你退出登录、清除应用数据或卸载应用为止。</li>
+      <li>聊天记录和图片主要由 Oopz 服务保存；OopzHM 仅在内存中保留当前会话所需内容，并可能产生临时缓存。</li>
+      <li>语音通话音频不在 OopzHM 本机留存；相关实时传输由声网服务处理。</li>
+      <li>Oopz、声网等第三方保存数据的位置和期限由相应服务提供方决定。无法从 OopzHM 代码证明的具体期限，应以对应服务提供方的政策或实际服务所需期间为准。</li>
+    </ul>
+
+    <h2>5. 你的权利</h2>
+    <ul>
+      <li>你可以在应用内退出登录，应用会清理本机会话和业务缓存，并离开当前语音频道；这不会删除 Oopz 服务端保存的账号和聊天记录。</li>
+      <li>你可以通过卸载应用或清除应用数据，删除本机保存的同意状态、设置和缓存。</li>
+      <li>Oopz 账号资料、聊天内容和域成员信息的查询、更正或删除，需要通过 Oopz 官方渠道办理。</li>
+      <li>对本政策或 OopzHM 的信息处理有疑问，可发送邮件至 <a href="mailto:xuyusennuaa@gmail.com">xuyusennuaa@gmail.com</a>。</li>
+    </ul>
+
+    <h2>6. 安全措施</h2>
+    <p>
+      应用使用 HTTPS 与 Oopz 服务通信，并优先使用系统 Asset Store 加密保存会话凭据。受设备和系统能力限制，部分环境会回退到应用私有 preferences 保存会话。
+      我们会采取与实现相称的措施保护信息，但任何传输或存储方式都无法保证绝对安全。
+    </p>
+
+    <h2>7. 未成年人</h2>
+    <p>
+      OopzHM 不面向未成年人单独设计。未成年人应在监护人同意和指导下使用，并遵守 Oopz 的账号年龄要求。若发现未经监护人同意处理了未成年人信息，可通过联系邮箱反馈。
+    </p>
+
+    <h2>8. 政策更新与同意</h2>
+    <p>
+      政策发生实质变化时，LEONEAST 会更新本页面的版本和日期，并在应用启动时重新征求同意。你可以随时在应用登录页或账号页重新打开本政策。
+      首次启动且尚未同意时，应用不会恢复业务会话、连接 Oopz 服务、加载远端业务网页或初始化语音引擎；选择不同意会退出应用，且不会保存同意状态。
+    </p>
+
+    <h2>9. 联系我们</h2>
+    <p>运营者：LEONEAST</p>
+    <p>联系邮箱：<a href="mailto:xuyusennuaa@gmail.com">xuyusennuaa@gmail.com</a></p>
+
+    <footer>
+      <p><a href="user-agreement.html">阅读《OopzHM 用户协议》</a></p>
+      <p>OopzHM 是第三方客户端，不是 Oopz 官方应用。</p>
+    </footer>
+  </article>
+</main>
+</body>
+</html>

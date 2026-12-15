@@ -114,6 +114,87 @@ function storeMocks() {
   };
 }
 
+async function testPrivacyConsent() {
+  const { load } = runtime({});
+  const policy = load('common/PrivacyPolicy');
+  assert.equal(policy.OPERATOR_NAME, 'LEONEAST');
+  assert.equal(policy.CONTACT_EMAIL, 'xuyusennuaa@gmail.com');
+  assert.equal(policy.PRIVACY_POLICY_VERSION, '2026-12-15');
+  assert.equal(policy.PRIVACY_POLICY_URL, 'https://real-LEONEAST.github.io/OopzHM/legal/privacy.html');
+  assert.equal(policy.USER_AGREEMENT_URL, 'https://real-LEONEAST.github.io/OopzHM/legal/user-agreement.html');
+
+  assert.equal(policy.privacyConsentState(''), 'missing', 'first launch has no accepted record');
+  assert.equal(policy.privacyConsentRequired(''), true);
+  assert.equal(policy.privacyConsentState(policy.PRIVACY_POLICY_VERSION), 'valid', 'accepted record survives restart');
+  assert.equal(policy.privacyConsentRequired(policy.PRIVACY_POLICY_VERSION), false);
+  assert.equal(policy.privacyConsentState('2025-12-15'), 'stale', 'policy upgrade asks again');
+  assert.equal(policy.privacyConsentRequired('2025-12-15'), true);
+  const rejected = { version: '', acceptedAt: '' };
+  assert.equal(policy.privacyConsentRequired(rejected.version), true, 'rejecting never stores consent');
+
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  const privacy = readFileSync(join(root, 'docs/legal/privacy.html'), 'utf8');
+  const agreement = readFileSync(join(root, 'docs/legal/user-agreement.html'), 'utf8');
+  const css = readFileSync(join(root, 'docs/legal/style.css'), 'utf8');
+  for (const document of [privacy, agreement]) {
+    assert.match(document, /<meta name="viewport"/);
+    assert.match(document, /LEONEAST/);
+    assert.match(document, /xuyusennuaa@gmail\.com/);
+    assert.match(document, /2026-12-15/);
+    assert.doesNotMatch(document, /<script/i, 'legal pages must not load scripts');
+    assert.doesNotMatch(document, /https?:\/\/[^"]+\.(?:js|css|woff2?)/i, 'no external runtime assets');
+  }
+  assert.match(privacy, /href="user-agreement\.html"/);
+  assert.match(agreement, /href="privacy\.html"/);
+  assert.match(privacy, /ohos\.permission\.MICROPHONE/);
+  assert.match(privacy, /KEEP_BACKGROUND_RUNNING/);
+  assert.match(privacy, /DETECT_GESTURE/);
+  assert.match(privacy, /INTERNET/);
+  assert.ok(css.length > 0);
+
+  const ability = readFileSync(join(sources, 'entryability/EntryAbility.ets'), 'utf8');
+  assert.match(ability, /PRIVACY_CONSENT_PAGE/);
+  assert.match(ability, /loadPrivacyConsent\(this\.context\)/);
+  assert.match(ability, /page = PRIVACY_CONSENT_PAGE/);
+  const consentPage = readFileSync(join(sources, 'pages/PrivacyConsent.ets'), 'utf8');
+  assert.match(consentPage, /savePrivacyConsent\(context\)/);
+  assert.match(consentPage, /terminateSelf\(\)/);
+  assert.match(consentPage, /PRIVACY_POLICY_URL/);
+  assert.match(consentPage, /USER_AGREEMENT_URL/);
+  const abilityGate = ability.slice(ability.indexOf('private async loadWindowContent'));
+  assert.ok(abilityGate.indexOf('await loadPrivacyConsent(this.context)') < abilityGate.indexOf('store.setPrivacyConsentGranted'),
+    'consent must be checked before enabling the app');
+  assert.ok(abilityGate.indexOf('store.setPrivacyConsentGranted') < abilityGate.indexOf('store.loadUiPrefs'),
+    'local preferences must load only after the consent decision');
+  assert.match(abilityGate, /if \(nativePage\) \{\s*\/\/[^\n]*\n\s*await store\.loadUiPrefs/);
+  assert.match(consentPage, /await savePrivacyConsent\(context\);[\s\S]*?AppStore\.get\(\)\.setPrivacyConsentGranted\(true\);/,
+    'only a successfully saved consent may enable sensors');
+
+  const calls = { on: 0, off: 0 };
+  const motionMock = {
+    HoldingHandStatus: { UNKNOWN_STATUS: 0, LEFT_HAND_HELD: 1, RIGHT_HAND_HELD: 2 },
+    on: () => { calls.on++; }, off: () => { calls.off++; }
+  };
+  const mocks = storeMocks();
+  mocks['@kit.MultimodalAwarenessKit'] = { motion: motionMock };
+  mocks['common/PlatformCompat'] = { supportsApi: (_version, capability) => capability === 'SystemCapability.MultimodalAwareness.Motion' };
+  const { load: loadStore } = runtime(mocks);
+  const store = loadStore('store/AppStore').AppStore.get();
+  store.setForeground(true);
+  store.setGripEnabled(undefined, true);
+  assert.equal(calls.on, 0, 'foreground and grip preference must not subscribe before consent');
+  store.setPrivacyConsentGranted(false);
+  assert.equal(calls.on, 0, 'withheld or stale consent keeps motion sensors off');
+  store.setPrivacyConsentGranted(true);
+  assert.equal(calls.on, 1, 'valid consent enables grip observation on a supported phone');
+  store.setForeground(false);
+  assert.equal(calls.off, 1, 'background still releases a consented subscription');
+  store.setPrivacyConsentGranted(false);
+  store.setForeground(true);
+  assert.equal(calls.on, 1, 'revoking consent never resubscribes');
+  console.log('Privacy consent: first launch, restart, policy upgrade, rejection, fail-closed sensor gate and legal pages passed');
+}
+
 async function testVoiceSession() {
   const time = clock();
   const trace = [];
@@ -662,6 +743,7 @@ function testWsFrames() {
   console.log('OopzWs: JSON strings, binary UTF-8, zlib, raw DEFLATE and null frames passed');
 }
 
+await testPrivacyConsent();
 await testVoiceSession();
 await testAppStore();
 await testVoiceRoute();
