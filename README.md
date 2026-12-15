@@ -2,7 +2,9 @@
 
 <img src="AppScope/resources/base/media/app_icon.png" alt="OopzHM 应用图标" width="96">
 
-OopzHM 是个人开发的 Oopz 鸿蒙原生客户端，面向鸿蒙手机、平板和电脑。应用使用 ArkTS 和 ArkUI 构建界面，并通过声网鸿蒙 SDK 收发语音。项目目前用于开发和测试。
+OopzHM 是 LEONEAST 基于网页版开发的第三方 Oopz 鸿蒙客户端，不是 Oopz 官方出品，与 Oopz、声网等不存在隶属或背书关系。应用面向 HarmonyOS 手机、平板和 2in1，使用 ArkTS 和 ArkUI 构建界面，并通过声网鸿蒙 SDK 收发语音。项目目前用于邀请测试。
+
+首次启动需要阅读并同意[隐私政策](https://real-LEONEAST.github.io/OopzHM/legal/privacy.html)和[用户协议](https://real-LEONEAST.github.io/OopzHM/legal/user-agreement.html)。两页源码位于 [`docs/legal/`](docs/legal/)，由 GitHub Pages 从 `docs/` 发布。
 
 ## 主要功能
 
@@ -43,7 +45,9 @@ OopzHM 是个人开发的 Oopz 鸿蒙原生客户端，面向鸿蒙手机、平�
 
 ## 下载
 
-[GitHub Releases](https://github.com/real-LEONEAST/OopzHM/releases) 提供 `default` 产品的未签名 HAP。安装到鸿蒙设备前需要使用适用于设备的签名。发布包使用占位材料，完成真实账号登录和语音联调时，请从源码构建并按需准备获授权的本机配置。
+[GitHub Releases](https://github.com/real-LEONEAST/OopzHM/releases) 提供 `default` 产品的未签名 HAP。安装到鸿蒙设备前需要使用适用于设备的签名。公开包必须按[打包与发布要求](docs/PACKAGING.md)带上已核验的客户端材料；从 Git 新检出的占位文件只供编译，真实账号登录和语音联调仍需准备获授权的本机配置。
+
+当前版本 `0.5.0` 的应用身份为 `com.leoneast.oopzhm`。AGC 邀请测试的候选包状态、提审步骤和待补材料见[邀请测试准备](docs/INVITATION_TEST.md)。
 
 ## 构建与运行
 

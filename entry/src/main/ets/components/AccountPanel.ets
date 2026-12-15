@@ -2,6 +2,8 @@ import { bundleManager, common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AppStore, DEFAULT_MIC_GAIN, MAX_MIC_GAIN } from '../store/AppStore';
 import { AppSpacing, getTheme } from '../common/Theme';
+import { openLegalPage } from '../common/LegalLinks';
+import { CONTACT_EMAIL, PRIVACY_POLICY_URL, USER_AGREEMENT_URL } from '../common/PrivacyPolicy';
 import { VoiceMode, voiceModeLabel } from '../common/VoiceMode';
 import { CHANNELS_SHORTCUT, MICROPHONE_SHORTCUT, SPEAKER_SHORTCUT } from '../common/WorkspaceShortcuts';
 import { PcTrayManager } from '../desktop/PcTrayManager';
@@ -344,6 +346,51 @@ export struct AccountPanel {
   }
 
   @Builder
+  private legalOptions() {
+    Column({ space: 10 }) {
+      Text('隐私与协议').fontSize(13).fontColor(getTheme(this.isDark).textMuted)
+      Text('随时查看 OopzHM 的数据处理说明和使用条款。')
+        .fontSize(12)
+        .fontColor(getTheme(this.isDark).textSecondary)
+      Row({ space: 8 }) {
+        Button('隐私政策')
+          .height(36)
+          .padding({ left: 14, right: 14 })
+          .fontSize(13)
+          .borderRadius(AppSpacing.radiusSm)
+          .backgroundColor(getTheme(this.isDark).surfaceAlt)
+          .fontColor(getTheme(this.isDark).text)
+          .accessibilityText('打开隐私政策')
+          .onClick(() => {
+            const context = this.context();
+            if (context !== undefined) openLegalPage(context, PRIVACY_POLICY_URL);
+          })
+        Button('用户协议')
+          .height(36)
+          .padding({ left: 14, right: 14 })
+          .fontSize(13)
+          .borderRadius(AppSpacing.radiusSm)
+          .backgroundColor(getTheme(this.isDark).surfaceAlt)
+          .fontColor(getTheme(this.isDark).text)
+          .accessibilityText('打开用户协议')
+          .onClick(() => {
+            const context = this.context();
+            if (context !== undefined) openLegalPage(context, USER_AGREEMENT_URL);
+          })
+      }
+      Text('联系邮箱：' + CONTACT_EMAIL)
+        .fontSize(11)
+        .fontColor(getTheme(this.isDark).textMuted)
+    }
+    .width('100%')
+    .padding(AppSpacing.card)
+    .backgroundColor(getTheme(this.isDark).surface)
+    .borderRadius(AppSpacing.radiusLg)
+    .border({ width: 1, color: getTheme(this.isDark).borderSubtle })
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
   private securityOptions() {
     Column({ space: 10 }) {
       Text('账号与安全').fontSize(13).fontColor(getTheme(this.isDark).textMuted)
@@ -409,6 +456,7 @@ export struct AccountPanel {
           this.appearanceOptions()
         }
         this.connectionStatus()
+        this.legalOptions()
         this.securityOptions()
 
         if (this.notice.length > 0) {
