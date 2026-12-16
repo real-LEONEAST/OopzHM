@@ -1,3 +1,3 @@
 {
-  "src": ["pages/PrivacyConsent", "pages/Index", "pages/Login", "pages/NativeVoice", "pages/Account", "pages/AudioLab", "pages/WebAudioLab"]
+  "src": ["pages/Index", "pages/Login", "pages/NativeVoice", "pages/Account", "pages/AudioLab", "pages/WebAudioLab"]
 }

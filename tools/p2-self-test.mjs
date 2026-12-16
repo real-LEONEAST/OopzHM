@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -114,23 +114,14 @@ function storeMocks() {
   };
 }
 
-async function testPrivacyConsent() {
+async function testPrivacyPolicy() {
   const { load } = runtime({});
   const policy = load('common/PrivacyPolicy');
   assert.equal(policy.OPERATOR_NAME, 'LEONEAST');
   assert.equal(policy.CONTACT_EMAIL, 'xuyusennuaa@gmail.com');
-  assert.equal(policy.PRIVACY_POLICY_VERSION, '2026-12-15');
   assert.equal(policy.PRIVACY_POLICY_URL, 'https://real-LEONEAST.github.io/OopzHM/legal/privacy.html');
   assert.equal(policy.USER_AGREEMENT_URL, 'https://real-LEONEAST.github.io/OopzHM/legal/user-agreement.html');
-
-  assert.equal(policy.privacyConsentState(''), 'missing', 'first launch has no accepted record');
-  assert.equal(policy.privacyConsentRequired(''), true);
-  assert.equal(policy.privacyConsentState(policy.PRIVACY_POLICY_VERSION), 'valid', 'accepted record survives restart');
-  assert.equal(policy.privacyConsentRequired(policy.PRIVACY_POLICY_VERSION), false);
-  assert.equal(policy.privacyConsentState('2025-12-15'), 'stale', 'policy upgrade asks again');
-  assert.equal(policy.privacyConsentRequired('2025-12-15'), true);
-  const rejected = { version: '', acceptedAt: '' };
-  assert.equal(policy.privacyConsentRequired(rejected.version), true, 'rejecting never stores consent');
+  assert.equal('privacyConsentRequired' in policy, false, 'first-launch consent gate is removed');
 
   const root = fileURLToPath(new URL('../', import.meta.url));
   const privacy = readFileSync(join(root, 'docs/legal/privacy.html'), 'utf8');
@@ -153,22 +144,24 @@ async function testPrivacyConsent() {
   assert.ok(css.length > 0);
 
   const ability = readFileSync(join(sources, 'entryability/EntryAbility.ets'), 'utf8');
-  assert.match(ability, /PRIVACY_CONSENT_PAGE/);
-  assert.match(ability, /loadPrivacyConsent\(this\.context\)/);
-  assert.match(ability, /page = PRIVACY_CONSENT_PAGE/);
-  const consentPage = readFileSync(join(sources, 'pages/PrivacyConsent.ets'), 'utf8');
-  assert.match(consentPage, /savePrivacyConsent\(context\)/);
-  assert.match(consentPage, /terminateSelf\(\)/);
-  assert.match(consentPage, /PRIVACY_POLICY_URL/);
-  assert.match(consentPage, /USER_AGREEMENT_URL/);
-  const abilityGate = ability.slice(ability.indexOf('private async loadWindowContent'));
-  assert.ok(abilityGate.indexOf('await loadPrivacyConsent(this.context)') < abilityGate.indexOf('store.setPrivacyConsentGranted'),
-    'consent must be checked before enabling the app');
-  assert.ok(abilityGate.indexOf('store.setPrivacyConsentGranted') < abilityGate.indexOf('store.loadUiPrefs'),
-    'local preferences must load only after the consent decision');
-  assert.match(abilityGate, /if \(nativePage\) \{\s*\/\/[^\n]*\n\s*await store\.loadUiPrefs/);
-  assert.match(consentPage, /await savePrivacyConsent\(context\);[\s\S]*?AppStore\.get\(\)\.setPrivacyConsentGranted\(true\);/,
-    'only a successfully saved consent may enable sensors');
+  assert.doesNotMatch(ability, /PrivacyConsent|loadPrivacyConsent|oopzPrivacyConsent/);
+  const abilityLoad = ability.slice(ability.indexOf('private async loadWindowContent'));
+  assert.match(abilityLoad, /await windowStage\.loadContent\(this\.page\)/);
+  assert.ok(abilityLoad.indexOf('await store.loadUiPrefs(this.context)') < abilityLoad.indexOf('await windowStage.loadContent(this.page)'),
+    'local preferences load before the native page');
+  assert.equal(existsSync(join(sources, 'pages/PrivacyConsent.ets')), false, 'first-launch consent page is removed');
+  assert.equal(existsSync(join(sources, 'common/PrivacyConsentStore.ets')), false, 'local consent storage is removed');
+  const pages = JSON.parse(readFileSync(join(root, 'entry/src/main/resources/base/profile/main_pages.json'), 'utf8'));
+  assert.ok(!pages.src.includes('pages/PrivacyConsent'));
+  assert.ok(pages.src.includes('pages/NativeVoice'));
+  const native = readFileSync(join(sources, 'pages/NativeVoice.ets'), 'utf8');
+  assert.doesNotMatch(native, /oopzPrivacyConsentRequired|pages\/PrivacyConsent/);
+  const login = readFileSync(join(sources, 'components/LoginForm.ets'), 'utf8');
+  const account = readFileSync(join(sources, 'components/AccountPanel.ets'), 'utf8');
+  assert.match(login, /PRIVACY_POLICY_URL/);
+  assert.match(login, /USER_AGREEMENT_URL/);
+  assert.match(account, /PRIVACY_POLICY_URL/);
+  assert.match(account, /USER_AGREEMENT_URL/);
 
   const calls = { on: 0, off: 0 };
   const motionMock = {
@@ -181,18 +174,18 @@ async function testPrivacyConsent() {
   const { load: loadStore } = runtime(mocks);
   const store = loadStore('store/AppStore').AppStore.get();
   store.setForeground(true);
+  assert.equal(calls.on, 1, 'foreground enables grip observation without a consent gate');
   store.setGripEnabled(undefined, true);
-  assert.equal(calls.on, 0, 'foreground and grip preference must not subscribe before consent');
-  store.setPrivacyConsentGranted(false);
-  assert.equal(calls.on, 0, 'withheld or stale consent keeps motion sensors off');
-  store.setPrivacyConsentGranted(true);
-  assert.equal(calls.on, 1, 'valid consent enables grip observation on a supported phone');
+  assert.equal(calls.on, 1);
+  store.setGripEnabled(undefined, false);
+  assert.equal(calls.off, 1, 'disabling grip releases the subscription');
+  store.setGripEnabled(undefined, true);
+  assert.equal(calls.on, 2);
   store.setForeground(false);
-  assert.equal(calls.off, 1, 'background still releases a consented subscription');
-  store.setPrivacyConsentGranted(false);
+  assert.equal(calls.off, 2, 'background releases the subscription');
   store.setForeground(true);
-  assert.equal(calls.on, 1, 'revoking consent never resubscribes');
-  console.log('Privacy consent: first launch, restart, policy upgrade, rejection, fail-closed sensor gate and legal pages passed');
+  assert.equal(calls.on, 3);
+  console.log('Privacy policy: in-app legal links, static legal pages, removed first-launch consent gate and grip observation passed');
 }
 
 async function testVoiceSession() {
@@ -743,7 +736,7 @@ function testWsFrames() {
   console.log('OopzWs: JSON strings, binary UTF-8, zlib, raw DEFLATE and null frames passed');
 }
 
-await testPrivacyConsent();
+await testPrivacyPolicy();
 await testVoiceSession();
 await testAppStore();
 await testVoiceRoute();

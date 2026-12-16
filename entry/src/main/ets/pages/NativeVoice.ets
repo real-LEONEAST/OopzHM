@@ -213,16 +213,10 @@ struct NativeVoice {
     this.onWindowGeometryChange();
     this.startupCoverEnabled = AppStorage.get<boolean>('oopzStartupCoverPending') === true;
     if (this.startupCoverEnabled) AppStorage.setOrCreate<boolean>('oopzStartupCoverPending', false);
-    if (AppStorage.get<boolean>('oopzPrivacyConsentRequired') === true) {
-      this.activePage = false;
-      this.getUIContext().getRouter().replaceUrl({ url: 'pages/PrivacyConsent' }).catch(() => {});
-      return;
-    }
     const context = this.getAbilityContext();
     if (context !== undefined) {
       this.store.bind(context);
       this.store.loadUiPrefs(context);
-      this.voice.attach(context);
     }
     this.subscriptions.push(this.store.subscribePresence((areaId: string, _channelId: string) => {
       if (areaId === this.selectedAreaId) {
