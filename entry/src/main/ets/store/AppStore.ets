@@ -93,7 +93,6 @@ export class AppStore {
   private uiPrefs?: Promise<void>;
   private voiceModeSave: Promise<void> = Promise.resolve();
   private foreground: boolean = false;
-  private privacyConsentGranted: boolean = false;
   private observingGrip: boolean = false;
   private gripUnavailable: boolean = false;
   private gripSubscriptionFailed: boolean = false;
@@ -313,17 +312,10 @@ export class AppStore {
     this.updateGripObserver();
   }
 
-  setPrivacyConsentGranted(granted: boolean): void {
-    if (this.privacyConsentGranted === granted) return;
-    this.privacyConsentGranted = granted;
-    this.updateGripObserver();
-  }
-
   private updateGripObserver(): void {
     const supported = !this.gripUnavailable && deviceInfo.deviceType === 'phone' &&
       supportsApi(20, 'SystemCapability.MultimodalAwareness.Motion');
-    // Do not subscribe to motion sensors before the current policy has been accepted.
-    const shouldObserve = supported && this.privacyConsentGranted && this.foreground &&
+    const shouldObserve = supported && this.foreground &&
       (AppStorage.get<boolean>('oopzGripEnabled') ?? true);
     if (shouldObserve !== this.observingGrip) {
       this.observingGrip = shouldObserve;

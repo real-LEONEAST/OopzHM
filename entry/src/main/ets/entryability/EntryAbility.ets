@@ -3,7 +3,6 @@ import { KeyboardAvoidMode, window } from '@kit.ArkUI';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { IS_MATE90_EMULATOR } from '../common/BuildFlags';
-import { hasValidPrivacyConsent, loadPrivacyConsent } from '../common/PrivacyConsentStore';
 import { getTheme } from '../common/Theme';
 import { windowSafeArea } from '../common/WindowSafeArea';
 import { PcTrayManager } from '../desktop/PcTrayManager';
@@ -11,7 +10,6 @@ import { AppStore } from '../store/AppStore';
 import { VoiceSessionController } from '../voice/VoiceSessionController';
 
 const LOG_TAG = 'OopzVoiceTest';
-const PRIVACY_CONSENT_PAGE = 'pages/PrivacyConsent';
 
 export default class EntryAbility extends UIAbility {
   private page = 'pages/NativeVoice';
@@ -134,19 +132,8 @@ export default class EntryAbility extends UIAbility {
   }
 
   private async loadWindowContent(windowStage: window.WindowStage, store: AppStore): Promise<void> {
-    const consentRecord = await loadPrivacyConsent(this.context);
-    if (this.windowStage !== windowStage) return;
-    const consentRequired = !hasValidPrivacyConsent(consentRecord);
-    AppStorage.setOrCreate<boolean>('oopzPrivacyConsentRequired', consentRequired);
-    store.setPrivacyConsentGranted(!consentRequired);
-    let page = this.page;
-    if (consentRequired) {
-      AppStorage.setOrCreate<string>('oopzConsentNextPage', this.page);
-      page = PRIVACY_CONSENT_PAGE;
-    }
-    const nativePage = page === 'pages/NativeVoice';
+    const nativePage = this.page === 'pages/NativeVoice';
     if (nativePage) {
-      // Local preferences (including the grip setting) are restored only after consent.
       await store.loadUiPrefs(this.context);
       if (this.windowStage !== windowStage) return;
       VoiceSessionController.get().attach(this.context);
@@ -155,7 +142,7 @@ export default class EntryAbility extends UIAbility {
     this.applyWindowTheme(AppStorage.get<boolean>('oopzIsDark') ?? true);
     AppStorage.setOrCreate<boolean>('oopzStartupCoverPending', nativePage);
     try {
-      await windowStage.loadContent(page);
+      await windowStage.loadContent(this.page);
     } catch (error) {
       hilog.error(0x0, LOG_TAG, 'Unable to load the test page, code=%{public}d', (error as BusinessError).code);
       return;

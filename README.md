@@ -4,7 +4,7 @@
 
 OopzHM 是 LEONEAST 基于网页版开发的第三方 Oopz 鸿蒙客户端，不是 Oopz 官方出品，与 Oopz、声网等不存在隶属或背书关系。应用面向 HarmonyOS 手机、平板和 2in1，使用 ArkTS 和 ArkUI 构建界面，并通过声网鸿蒙 SDK 收发语音。项目目前用于邀请测试。
 
-首次启动需要阅读并同意[隐私政策](https://real-LEONEAST.github.io/OopzHM/legal/privacy.html)和[用户协议](https://real-LEONEAST.github.io/OopzHM/legal/user-agreement.html)。两页源码位于 [`docs/legal/`](docs/legal/)，由 GitHub Pages 从 `docs/` 发布。
+应用内可在登录页和账号页查看[隐私政策](https://real-LEONEAST.github.io/OopzHM/legal/privacy.html)和[用户协议](https://real-LEONEAST.github.io/OopzHM/legal/user-agreement.html)，邀请测试版本同时使用华为 AppGallery 托管的隐私政策。两页源码位于 [`docs/legal/`](docs/legal/)，由 GitHub Pages 从 `docs/` 发布。
 
 ## 主要功能
 
