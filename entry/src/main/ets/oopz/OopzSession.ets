@@ -4,7 +4,7 @@
 import { url, util } from '@kit.ArkTS';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
-  OOPZ_API_BASE, OOPZ_APP_VERSION_NUMBER, OOPZ_CHANNEL, OOPZ_PLATFORM, OOPZ_SIGNING_KEY_PEM
+  OOPZ_API_BASE, OOPZ_APP_VERSION_NUMBER, OOPZ_CHANNEL, OOPZ_CLIENT_VERSION, OOPZ_PLATFORM, OOPZ_SIGNING_KEY_PEM
 } from './OopzKeyMaterial';
 import { rsaEncryptPassword, rsaSignBase64 } from './OopzCrypto';
 import { md5Hex, md5HexUtf8 } from './Md5';
@@ -13,10 +13,15 @@ import { extractAppId } from './OopzToken';
 import { normalizeChatText } from './OopzChatText';
 
 const LOGIN_PATH: string = '/client/v1/login/v2/login';
+const SMS_SEND_CODE_PATH: string = '/client/v1/sms/v2/sendSmsCode';
+const QR_CREATE_PATH: string = '/uni/login/v1/qr/create';
+const QR_STATUS_PATH: string = '/uni/login/v1/qr/status';
+const QR_CANCEL_PATH: string = '/uni/login/v1/qr/cancel';
 const CHAT_IMAGE_UPLOAD_PATH: string = '/rtc/v1/cos/v1/signedUploadUrl';
 const OOPZ_LEGACY_GATEWAY: string = 'https://gateway.oopz.cn';
 // Published by Oopz at https://staticcdn.oopz.cn/config/eo_gateways_web.json.
 const OOPZ_WEB_GATEWAY: string = 'https://gateway-n.oopz.cn';
+const OOPZ_WEB_ORIGIN: string = 'https://web.oopz.cn';
 const TAG: string = 'OopzNative';
 const USER_AGENT: string =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36';
@@ -137,11 +142,13 @@ interface OopzEnvelope {
   code?: number;
   message?: string;
   msg?: string;
+  error?: string | null;
 }
 
 interface LoginData {
   uid?: string | number;
   signature?: string;
+  status?: string;
 }
 
 interface LoginPayload {
@@ -156,7 +163,9 @@ interface LoginRequest {
   code: string;
   loginType: string;
   phone: string;
+  country_code?: string;
   autoRegister: boolean;
+  yunhaiToken?: string;
   deviceId: string;
   deviceRam: string;
   deviceProcessor: string;
@@ -166,6 +175,75 @@ interface LoginRequest {
   resolution: string;
   graphics: string;
   clientVersion: string;
+}
+
+interface SmsSendCodeRequest {
+  phone: string;
+  country_code: string;
+  randStr: string;
+  ticket: string;
+}
+
+export interface OopzQrLoginTicket {
+  code: string;
+  qrContent: string;
+  expireAt: number;
+}
+
+export interface OopzQrLoginStatus {
+  state: string;
+  expireAt: number;
+  picked: boolean;
+  uid: string;
+  signature: string;
+  signatureNearExpired: number;
+  personStatus: string;
+}
+
+interface QrCreateRequest {
+  deviceRam: string;
+  deviceProcessor: string;
+  osVersion: string;
+  graphics: string;
+  clientVersion: string;
+  loggedIn: string;
+}
+
+interface QrCodeRequest {
+  code: string;
+}
+
+interface QrCreateData {
+  code?: string;
+  qrContent?: string;
+  expireAt?: number | string;
+}
+
+interface QrStatusData {
+  state?: string;
+  expireAt?: number | string;
+  picked?: boolean;
+  uid?: string | number;
+  signature?: string;
+  signatureNearExpired?: number | string;
+  personStatus?: string;
+  status?: string;
+}
+
+interface QrCreatePayload {
+  status?: boolean;
+  message?: string;
+  msg?: string;
+  error?: string | null;
+  data?: QrCreateData;
+}
+
+interface QrStatusPayload {
+  status?: boolean;
+  message?: string;
+  msg?: string;
+  error?: string | null;
+  data?: QrStatusData;
 }
 
 interface AreaItem {
@@ -396,6 +474,17 @@ function asString(value: string | number | undefined | null): string {
   return '';
 }
 
+function asNumber(value: number | string | undefined | null): number {
+  if (typeof value === 'number') {
+    return isFinite(value as number) ? value as number : 0;
+  }
+  if (typeof value === 'string' && value.length > 0) {
+    const parsed = Number(value);
+    return isFinite(parsed) ? parsed : 0;
+  }
+  return 0;
+}
+
 function parseTimestampMs(raw: string | number | undefined | null): number {
   if (typeof raw === 'number') {
     return raw > 1e14 ? Math.floor(raw / 1000) : raw;
@@ -506,6 +595,10 @@ export class OopzSession {
   }
 
   seedCred(deviceId: string, personUid: string, jwtToken: string): OopzCred {
+    return this.activateCred(deviceId, personUid, jwtToken);
+  }
+
+  private activateCred(deviceId: string, personUid: string, jwtToken: string): OopzCred {
     const cred: OopzCred = {
       deviceId: deviceId,
       personUid: personUid,
@@ -547,7 +640,9 @@ export class OopzSession {
       'Oopz-Request-Id': util.generateRandomUUID(true),
       'Oopz-Time': time,
       'Oopz-Web': 'true',
-      'Origin': 'https://web.oopz.cn',
+      'Connection': 'keep-alive',
+      'Origin': OOPZ_WEB_ORIGIN,
+      'Referer': OOPZ_WEB_ORIGIN + '/',
       'User-Agent': USER_AGENT,
       'Oopz-Sign': signature
     };
@@ -568,7 +663,9 @@ export class OopzSession {
       'Oopz-Request-Id': util.generateRandomUUID(true),
       'Oopz-Time': time,
       'Oopz-Web': 'true',
-      'Origin': 'https://web.oopz.cn',
+      'Connection': 'keep-alive',
+      'Origin': OOPZ_WEB_ORIGIN,
+      'Referer': OOPZ_WEB_ORIGIN + '/',
       'User-Agent': USER_AGENT,
       'Oopz-Sign': signature,
       'Oopz-Person': personUid,
@@ -657,24 +754,135 @@ export class OopzSession {
     return parsed;
   }
 
-  async login(phone: string, password: string, deviceId: string): Promise<OopzCred> {
-    const encrypted = await rsaEncryptPassword(password);
-    const body: LoginRequest = {
-      auto: true,
-      code: encrypted,
-      loginType: 'PASSWORD',
-      phone: phone,
-      autoRegister: true,
-      deviceId: deviceId,
+  private responseMessage(env: OopzEnvelope): string {
+    if (env.message !== undefined && env.message !== null && env.message.length > 0) {
+      return env.message;
+    }
+    if (env.msg !== undefined && env.msg !== null && env.msg.length > 0) {
+      return env.msg;
+    }
+    if (env.error !== undefined && env.error !== null && env.error.length > 0) {
+      return env.error;
+    }
+    return '';
+  }
+
+  // 扫码接口在登录前调用，只需要设备标识和签名，不携带 Oopz-Person / Oopz-Signature。
+  private async preloginRequestJson(deviceId: string, path: string, method: string,
+    body?: string): Promise<Object> {
+    const signBody = body === undefined ? '' : body;
+    const header = await this.makeLoginHeaders(deviceId, path, signBody);
+    const result = await httpSend(method, OOPZ_API_BASE + path, header, body);
+    hilog.info(0x0, TAG, 'prelogin %{public}s -> %{public}d', method, result.status);
+    let parsed: Object | undefined = undefined;
+    if (result.text.length > 0) {
+      try {
+        parsed = JSON.parse(result.text) as Object;
+      } catch (error) {
+        parsed = undefined;
+      }
+    }
+    if (result.status !== 200) {
+      let detail = 'HTTP ' + result.status;
+      if (parsed !== undefined) {
+        const msg = this.responseMessage(parsed as OopzEnvelope);
+        if (msg.length > 0) {
+          detail = msg;
+        }
+      }
+      throw new Error('Oopz 请求失败：' + detail);
+    }
+    if (parsed === undefined) {
+      throw new Error('Oopz 返回了无效数据');
+    }
+    const envelope = parsed as OopzEnvelope;
+    if (envelope.status === false) {
+      const msg = this.responseMessage(envelope);
+      throw new Error(msg.length > 0 ? msg : 'Oopz 拒绝了请求');
+    }
+    return parsed;
+  }
+
+  async createQrLogin(deviceId: string): Promise<OopzQrLoginTicket> {
+    const request: QrCreateRequest = {
       deviceRam: 'TBD',
       deviceProcessor: '0',
-      loggedIn: deviceId,
-      osEdition: 'web',
-      osVersion: 'web/BrowserName.chrome',
-      resolution: 'TBD',
+      osVersion: 'web/chrome',
       graphics: 'TBD',
-      clientVersion: '0.73.817'
+      clientVersion: OOPZ_CLIENT_VERSION,
+      loggedIn: deviceId
     };
+    const raw = await this.preloginRequestJson(deviceId, QR_CREATE_PATH, 'POST', JSON.stringify(request));
+    const payload = raw as QrCreatePayload;
+    if (payload.data === undefined) {
+      throw new Error('Oopz 二维码登录返回缺少必要字段');
+    }
+    const data = payload.data;
+    const code = asString(data.code);
+    const qrContent = asString(data.qrContent);
+    if (code.length === 0 || qrContent.length === 0) {
+      throw new Error('Oopz 二维码登录返回缺少必要字段');
+    }
+    return {
+      code: code,
+      qrContent: qrContent,
+      expireAt: asNumber(data.expireAt)
+    };
+  }
+
+  async pollQrLogin(deviceId: string, code: string): Promise<OopzQrLoginStatus> {
+    const path = QR_STATUS_PATH + '?code=' + encodeURIComponent(code);
+    const raw = await this.preloginRequestJson(deviceId, path, 'GET');
+    const payload = raw as QrStatusPayload;
+    if (payload.data === undefined) {
+      throw new Error('Oopz 二维码登录返回缺少必要字段');
+    }
+    const data = payload.data;
+    return {
+      state: asString(data.state),
+      expireAt: asNumber(data.expireAt),
+      picked: data.picked === true,
+      uid: asString(data.uid),
+      signature: asString(data.signature),
+      signatureNearExpired: asNumber(data.signatureNearExpired),
+      personStatus: asString(data.personStatus)
+    };
+  }
+
+  async cancelQrLogin(deviceId: string, code: string): Promise<void> {
+    const request: QrCodeRequest = { code: code };
+    await this.preloginRequestJson(deviceId, QR_CANCEL_PATH, 'POST', JSON.stringify(request));
+  }
+
+  // 网页端扫码确认后，状态接口直接下发会话凭证；这里校验并生成与密码登录相同的 OopzCred。
+  async acceptQrLogin(deviceId: string, status: OopzQrLoginStatus): Promise<OopzCred> {
+    if (status.state !== 'CONFIRMED') {
+      throw new Error('二维码尚未确认');
+    }
+    if (status.picked) {
+      throw new Error('该二维码凭证已使用，请刷新二维码');
+    }
+    if (status.uid.length === 0 || status.signature.length === 0 || status.signatureNearExpired <= 0) {
+      throw new Error('登录凭证无效，请刷新二维码');
+    }
+    const rawExpiry = status.signatureNearExpired;
+    if (rawExpiry >= 1e12 && rawExpiry <= Date.now()) {
+      throw new Error('登录凭证已过期，请刷新二维码');
+    }
+    if (rawExpiry >= 1e9 && rawExpiry < 1e12 && rawExpiry * 1000 <= Date.now()) {
+      throw new Error('登录凭证已过期，请刷新二维码');
+    }
+    if (status.personStatus === 'DISABLED') {
+      throw new Error('该 Oopz 账号已被禁用');
+    }
+    if (status.personStatus !== 'ENABLED') {
+      const label = status.personStatus.length > 0 ? status.personStatus : 'UNKNOWN';
+      throw new Error('该 Oopz 账号状态不可用（' + label + '）');
+    }
+    return this.activateCred(deviceId, status.uid, status.signature);
+  }
+
+  private async submitLogin(deviceId: string, body: LoginRequest, fallbackError: string): Promise<OopzCred> {
     const bodyStr = JSON.stringify(body);
     const header = await this.makeLoginHeaders(deviceId, LOGIN_PATH, bodyStr);
     const result = await httpSend('POST', OOPZ_API_BASE + LOGIN_PATH, header, bodyStr);
@@ -691,8 +899,8 @@ export class OopzSession {
     }
     const payload = parsed as LoginPayload;
     if (payload.status === false) {
-      const msg = payload.message !== undefined ? payload.message : payload.msg;
-      throw new Error(msg !== undefined && msg.length > 0 ? msg : '账号或密码不正确');
+      const msg = this.responseMessage(payload as OopzEnvelope);
+      throw new Error(msg.length > 0 ? msg : fallbackError);
     }
     const data: LoginData = payload.data !== undefined ? payload.data : {};
     const personUid = asString(data.uid);
@@ -700,16 +908,66 @@ export class OopzSession {
     if (personUid.length === 0 || jwt.length === 0) {
       throw new Error('Oopz 登录返回缺少会话字段');
     }
-    const cred: OopzCred = {
+    if (data.status === 'DISABLED') {
+      throw new Error('该 Oopz 账号已被禁用');
+    }
+    return this.activateCred(deviceId, personUid, jwt);
+  }
+
+  async login(phone: string, password: string, deviceId: string): Promise<OopzCred> {
+    const encrypted = await rsaEncryptPassword(password);
+    const body: LoginRequest = {
+      auto: true,
+      code: encrypted,
+      loginType: 'PASSWORD',
+      phone: phone,
+      autoRegister: true,
       deviceId: deviceId,
-      personUid: personUid,
-      jwtToken: jwt,
-      privateKey: OOPZ_SIGNING_KEY_PEM,
-      appVersion: OOPZ_APP_VERSION_NUMBER
+      deviceRam: 'TBD',
+      deviceProcessor: '0',
+      loggedIn: deviceId,
+      osEdition: 'web',
+      osVersion: 'web/BrowserName.chrome',
+      resolution: 'TBD',
+      graphics: 'TBD',
+      clientVersion: OOPZ_CLIENT_VERSION
     };
-    this.cred = cred;
-    this.cachedPid = '';
-    return cred;
+    return await this.submitLogin(deviceId, body, '账号或密码不正确');
+  }
+
+  // 登录前发送短信验证码。randStr / ticket 由官方腾讯防水墙在 ArkWeb 中签发。
+  async sendSmsCode(deviceId: string, phone: string, countryCode: string, ticket: string, randStr: string): Promise<void> {
+    const body: SmsSendCodeRequest = {
+      phone: phone,
+      country_code: countryCode,
+      randStr: randStr,
+      ticket: ticket
+    };
+    await this.preloginRequestJson(deviceId, SMS_SEND_CODE_PATH, 'POST', JSON.stringify(body));
+    hilog.info(0x0, TAG, 'sms code requested');
+  }
+
+  // 与网页端 SMSCODE 登录一致：短信码明文放在 code 中，不走 RSA 加密。
+  async loginBySms(deviceId: string, phone: string, smsCode: string, countryCode: string): Promise<OopzCred> {
+    const body: LoginRequest = {
+      auto: false,
+      code: smsCode,
+      loginType: 'SMSCODE',
+      phone: phone,
+      country_code: countryCode,
+      autoRegister: false,
+      yunhaiToken: '',
+      deviceId: deviceId,
+      deviceRam: 'TBD',
+      deviceProcessor: '0',
+      loggedIn: deviceId,
+      osEdition: 'web',
+      osVersion: 'web/BrowserName.chrome',
+      resolution: 'TBD',
+      graphics: 'TBD',
+      clientVersion: OOPZ_CLIENT_VERSION
+    };
+    return await this.submitLogin(deviceId, body, '验证码不正确或已过期');
   }
 
   async areas(): Promise<OopzArea[]> {

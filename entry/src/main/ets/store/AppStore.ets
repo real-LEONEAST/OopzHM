@@ -19,7 +19,8 @@ import {
   OopzChannelGroup, OopzPrivilege
 } from '../oopz/OopzAreaAdmin';
 import type {
-  OopzArea, OopzChannelMember, OopzChatMessage, OopzChatSendOptions, OopzCred, OopzPersonInfo, OopzVoiceChannel
+  OopzArea, OopzChannelMember, OopzChatMessage, OopzChatSendOptions, OopzCred, OopzPersonInfo, OopzQrLoginStatus,
+  OopzQrLoginTicket, OopzVoiceChannel
 } from '../oopz/OopzSession';
 
 const TAG: string = 'OopzStore';
@@ -462,6 +463,43 @@ export class AppStore {
 
   async login(phone: string, password: string, deviceId: string): Promise<OopzCred> {
     const cred = await this.session.login(phone, password, deviceId);
+    this.sessionRevision++;
+    if (this.credStore !== undefined) {
+      await this.credStore.saveCred(cred);
+    }
+    this.syncCredStorage(cred);
+    return cred;
+  }
+
+  async createQrLogin(deviceId: string): Promise<OopzQrLoginTicket> {
+    return await this.session.createQrLogin(deviceId);
+  }
+
+  async pollQrLogin(deviceId: string, code: string): Promise<OopzQrLoginStatus> {
+    return await this.session.pollQrLogin(deviceId, code);
+  }
+
+  async cancelQrLogin(deviceId: string, code: string): Promise<void> {
+    await this.session.cancelQrLogin(deviceId, code);
+  }
+
+  async completeQrLogin(deviceId: string, status: OopzQrLoginStatus): Promise<OopzCred> {
+    const cred = await this.session.acceptQrLogin(deviceId, status);
+    this.sessionRevision++;
+    if (this.credStore !== undefined) {
+      await this.credStore.saveCred(cred);
+    }
+    this.syncCredStorage(cred);
+    return cred;
+  }
+
+  async sendSmsCode(deviceId: string, phone: string, countryCode: string, ticket: string,
+    randStr: string): Promise<void> {
+    await this.session.sendSmsCode(deviceId, phone, countryCode, ticket, randStr);
+  }
+
+  async loginBySms(deviceId: string, phone: string, smsCode: string, countryCode: string): Promise<OopzCred> {
+    const cred = await this.session.loginBySms(deviceId, phone, smsCode, countryCode);
     this.sessionRevision++;
     if (this.credStore !== undefined) {
       await this.credStore.saveCred(cred);
