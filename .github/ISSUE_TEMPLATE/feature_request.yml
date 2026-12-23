@@ -1,0 +1,45 @@
+name: 功能建议
+description: 提出新功能想法、交互改进或多设备适配建议
+title: "[建议] "
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        欢迎提出实用的功能或体验改进建议。请勿粘贴账号密码、token、Cookie 等敏感信息。
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 期望解决的场景或痛点
+      description: 描述你在什么使用场景下遇到了什么不便。
+      placeholder: 例如：在平板分屏或横屏时……
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 建议方案
+      description: 描述你希望的交互方式、功能表现或参考做法。
+      placeholder: 简单说说你的想法
+    validations:
+      required: true
+
+  - type: dropdown
+    id: device_types
+    attributes:
+      label: 常用设备形态（可多选）
+      multiple: true
+      options:
+        - 手机
+        - 折叠屏
+        - 平板
+        - 鸿蒙电脑（2in1）
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: 补充说明（可选）
+      placeholder: 相关截图、对比参考或其他上下文
