@@ -127,25 +127,253 @@ def select_release_asset(
     return selected
 
 
+_FENCE_PATTERN = re.compile(r"^\s*(`{3,}|~{3,})")
+_HEADING_PATTERN = re.compile(r"^\s*(#{1,6})\s+(.+?)\s*#*\s*$")
+_SKIP_SECTION_ZH_PATTERN = re.compile(
+    r"^(?:下载(?:安装)?|安装)(?:与(?:使用|安装|签名|校验|说明)|说明|方式|指南|步骤)?$"
+)
+_SKIP_SECTION_EN_PATTERN = re.compile(
+    r"^(?:downloads?|install(?:ation)?|how\s+to\s+install)(?:\s*(?:&|and|/)\s*(?:use|usage|install(?:ation)?))?$",
+    re.IGNORECASE,
+)
+_CHANGELOG_PATTERNS = (
+    re.compile(r"^(?:\[)?full\s+changelog(?:\]\([^)]*\))?(?:\s*[:：].*)?$", re.IGNORECASE),
+    re.compile(
+        r"^(?:\[)?查看(?:自\s*.+?\s*以来的)?(?:全部|完整)(?:变更|更新|日志|改动|提交)(?:\]\([^)]*\))?(?:\s*[:：].*)?$"
+    ),
+    re.compile(
+        r"^(?:\[)?(?:全部|完整)(?:变更|更新日志|更新说明|改动)(?:\]\([^)]*\))?\s*[:：]\s*(?:<?(?:https?://|www\.)|\[[^\]]+\]\(\s*<?(?:https?://|www\.))",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^\[[^\]]+\]\(\s*<?https?://[^\s)>]+/compare/[^\s)>]+>?\s*\)$",
+        re.IGNORECASE,
+    ),
+)
+_REF_LINK_DEF_PATTERN = re.compile(
+    r"^\s*\[[^\]]+\]:\s*<?(?:https?://|www\.|mailto:|tg://)[^\s>]+>?(?:\s+.*)?$",
+    re.IGNORECASE,
+)
+_MD_IMAGE_URL_PATTERN = re.compile(
+    r"!\[[^\]]*\]\(\s*<?(?:https?://|www\.)(?:\([^)\s]*\)|[^)\s])+>?(?:\s+(?:\"[^\"]*\"|'[^']*'))?\s*\)",
+    re.IGNORECASE,
+)
+_MD_LINK_URL_PATTERN = re.compile(
+    r"\[([^\]]*)\]\(\s*<?(?:https?://|www\.|mailto:|tg://)(?:\([^)\s]*\)|[^)\s])+>?(?:\s+(?:\"[^\"]*\"|'[^']*'))?\s*\)",
+    re.IGNORECASE,
+)
+_ANGLE_URL_PATTERN = re.compile(r"<(?:https?://|www\.|mailto:|tg://)[^>\s]+>", re.IGNORECASE)
+_BACKTICK_URL_PATTERN = re.compile(r"`(?:https?://|www\.|mailto:|tg://)[^`\s]+`", re.IGNORECASE)
+_PAREN_URL_PATTERN = re.compile(
+    r"(?:\(\s*(?:https?://|www\.)[^\s)]+\s*\)|（\s*(?:https?://|www\.)[^\s）]+\s*）)",
+    re.IGNORECASE,
+)
+_BARE_HTTP_URL_PATTERN = re.compile(
+    r"https?://[^\s<>()\[\]\"'`，。；：！？、）】【》」』]+",
+    re.IGNORECASE,
+)
+_BARE_WWW_URL_PATTERN = re.compile(
+    r"(?<![\w/])www\.[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?:[^\s<>()\[\]\"'`，。；：！？、）】【》」』]*)",
+    re.IGNORECASE,
+)
+_EMPTY_LIST_ITEM_PATTERN = re.compile(r"^\s*(?:>+\s*)?(?:[-*+•]|\d+[.)])?\s*[:：]?\s*$")
+_MULTI_SPACE_PATTERN = re.compile(r"[ \t]{2,}")
+_SENTENCE_END_CHARS = frozenset("。！？.!?;；")
+
+
+def _is_skipped_section_heading(title: str) -> bool:
+    cleaned = title.replace("*", "").replace("_", "").replace("`", "")
+    cleaned = re.sub(r"^[^\w]+|[^\w]+$", "", cleaned)
+    cleaned = _MULTI_SPACE_PATTERN.sub(" ", cleaned).strip()
+    if not cleaned:
+        return False
+    return bool(
+        _SKIP_SECTION_ZH_PATTERN.fullmatch(cleaned)
+        or _SKIP_SECTION_EN_PATTERN.fullmatch(cleaned)
+    )
+
+
+def _is_changelog_line(line: str) -> bool:
+    stripped = re.sub(r"^\s*(?:[-*+•]|\d+[.)])\s+", "", line).strip()
+    if not stripped:
+        return False
+    normalized = stripped.replace("**", "").replace("__", "")
+    if len(normalized) >= 2 and normalized[0] in {"*", "_"} and normalized[-1] == normalized[0]:
+        normalized = normalized[1:-1].strip()
+    return any(pattern.fullmatch(normalized) for pattern in _CHANGELOG_PATTERNS)
+
+
+def _strip_line_urls(line: str) -> Optional[str]:
+    if not line.strip():
+        return ""
+    updated = line
+    updated = _MD_IMAGE_URL_PATTERN.sub("", updated)
+    updated = _MD_LINK_URL_PATTERN.sub(r"\1", updated)
+    updated = _ANGLE_URL_PATTERN.sub("", updated)
+    updated = _BACKTICK_URL_PATTERN.sub("", updated)
+    updated = _PAREN_URL_PATTERN.sub("", updated)
+    updated = _BARE_HTTP_URL_PATTERN.sub("", updated)
+    updated = _BARE_WWW_URL_PATTERN.sub("", updated)
+    if updated != line:
+        leading_len = len(updated) - len(updated.lstrip(" \t"))
+        leading = updated[:leading_len]
+        body = _MULTI_SPACE_PATTERN.sub(" ", updated[leading_len:]).rstrip()
+        updated = f"{leading}{body}"
+        if not updated.strip() or _EMPTY_LIST_ITEM_PATTERN.fullmatch(updated):
+            return None
+        return updated
+    return updated.rstrip()
+
+
+def _truncate_notes(text: str, max_length: int) -> str:
+    if max_length <= 0:
+        return ""
+    if len(text) <= max_length:
+        return text
+    suffix = "..."
+    if max_length <= len(suffix):
+        return text[:max_length]
+    budget = max_length - len(suffix)
+    candidate = text[:budget]
+    min_keep = budget // 2
+
+    cut = -1
+    newline_pos = candidate.rfind("\n")
+    if newline_pos >= min_keep:
+        cut = newline_pos
+    if cut < 0:
+        for idx in range(len(candidate) - 1, min_keep - 1, -1):
+            if candidate[idx] in _SENTENCE_END_CHARS:
+                cut = idx + 1
+                break
+    if cut < 0 and newline_pos > 0:
+        cut = newline_pos
+    if cut < 0:
+        for idx in range(len(candidate) - 1, -1, -1):
+            if candidate[idx] in _SENTENCE_END_CHARS:
+                cut = idx + 1
+                break
+    if cut < 0:
+        space_pos = max(candidate.rfind(" "), candidate.rfind("\t"))
+        if space_pos >= min_keep:
+            cut = space_pos
+
+    if cut > 0:
+        prefix = candidate[:cut].rstrip() or candidate.rstrip()
+    else:
+        prefix = candidate.rstrip()
+    return f"{prefix}{suffix}"
+
+
+def sanitize_notes(text: Optional[str], max_length: int = MAX_NOTES_LENGTH) -> str:
+    """Remove download/install sections, changelog links, and external URLs from release notes."""
+    if text is None:
+        return ""
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    kept = []
+    skip_level: Optional[int] = None
+    fence_char: Optional[str] = None
+    fence_len = 0
+
+    for line in normalized.split("\n"):
+        fence_match = _FENCE_PATTERN.match(line)
+        if fence_char is not None:
+            if (
+                fence_match
+                and fence_match.group(1)[0] == fence_char
+                and len(fence_match.group(1)) >= fence_len
+                and not line[fence_match.end():].strip()
+            ):
+                fence_char = None
+                fence_len = 0
+            if skip_level is not None:
+                continue
+            if _REF_LINK_DEF_PATTERN.fullmatch(line) or _is_changelog_line(line):
+                continue
+            cleaned_line = _strip_line_urls(line)
+            if cleaned_line is not None:
+                kept.append(cleaned_line)
+            continue
+
+        if fence_match:
+            fence_char = fence_match.group(1)[0]
+            fence_len = len(fence_match.group(1))
+            if skip_level is not None:
+                continue
+            cleaned_line = _strip_line_urls(line)
+            if cleaned_line is not None:
+                kept.append(cleaned_line)
+            continue
+
+        heading_match = _HEADING_PATTERN.match(line)
+        if heading_match:
+            level = len(heading_match.group(1))
+            title = heading_match.group(2)
+            if skip_level is not None and level <= skip_level:
+                skip_level = None
+            if skip_level is None and _is_skipped_section_heading(title):
+                skip_level = level
+                continue
+
+        if skip_level is not None:
+            continue
+        if _REF_LINK_DEF_PATTERN.fullmatch(line) or _is_changelog_line(line):
+            continue
+        cleaned_line = _strip_line_urls(line)
+        if cleaned_line is not None:
+            kept.append(cleaned_line)
+
+    collapsed = re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
+    return _truncate_notes(collapsed, max_length)
+
+
+def format_notes_preview_markdown(notes: Optional[str]) -> str:
+    """Format sanitized update_notes preview as Markdown for GITHUB_STEP_SUMMARY."""
+    if not notes:
+        return (
+            "### HAP Store 清洗后更新说明\n\n"
+            "清洗后为空，本次提交将省略 `update_notes` 字段。\n\n"
+        )
+    tilde_runs = [len(match.group(0)) for match in re.finditer(r"~{3,}", notes)]
+    fence = "~" * max(4, (max(tilde_runs) + 1) if tilde_runs else 4)
+    return (
+        f"### HAP Store 清洗后更新说明（{len(notes)} 字符）\n\n"
+        f"{fence}markdown\n"
+        f"{notes}\n"
+        f"{fence}\n\n"
+    )
+
+
+def emit_notes_preview(
+    notes: Optional[str],
+    secret: Optional[str] = None,
+    env: Optional[Mapping[str, str]] = None,
+) -> None:
+    """Print sanitized notes preview to stdout and append to GITHUB_STEP_SUMMARY."""
+    source = os.environ if env is None else env
+    key = secret if secret is not None else (source.get("HAPSTORE_API_KEY", "").strip() or None)
+    safe_notes = sanitize_message(notes, secret=key) if notes else ""
+    if safe_notes:
+        print(
+            f"=== Sanitized HAP Store update_notes ({len(safe_notes)} chars) ===\n"
+            f"{safe_notes}\n"
+            "=== End sanitized HAP Store update_notes ==="
+        )
+    else:
+        print("=== Sanitized HAP Store update_notes (empty; update_notes will be omitted) ===")
+
+    markdown = sanitize_message(format_notes_preview_markdown(safe_notes), secret=key)
+    write_step_summary(markdown, env=source)
+
+
 def prepare_release_notes(
     body: Optional[str],
     release_url: str = "",
     max_length: int = MAX_NOTES_LENGTH,
 ) -> str:
-    """Normalize Release notes and truncate to max_length with Release URL."""
-    if not body:
-        return ""
-    text = body.replace("\r\n", "\n").replace("\r", "\n")
-    if not text.strip():
-        return ""
-    if len(text) <= max_length:
-        return text
-    url = release_url.strip()
-    suffix = f"\n\n...\n\n完整更新说明请查看：{url}" if url else "\n\n..."
-    if len(suffix) >= max_length:
-        return text[:max_length]
-    head = text[: max_length - len(suffix)].rstrip()
-    return f"{head}{suffix}"
+    """Sanitize Release notes for HAP Store without appending any external URL."""
+    del release_url
+    return sanitize_notes(body, max_length=max_length)
 
 
 def prepare_release_metadata(
@@ -192,6 +420,7 @@ def prepare_release_dir(
         work_dir.mkdir(parents=True, exist_ok=True)
         with (work_dir / "notes.md").open("w", encoding="utf-8", newline="\n") as handle:
             handle.write(notes)
+        emit_notes_preview(notes)
         with (work_dir / "tag.txt").open("w", encoding="utf-8", newline="\n") as handle:
             handle.write(tag)
         with (work_dir / "asset_name.txt").open("w", encoding="utf-8", newline="\n") as handle:
@@ -217,16 +446,15 @@ def read_update_notes(
     path: Optional[Path],
     max_length: int = MAX_NOTES_LENGTH,
 ) -> Optional[str]:
-    """Read optional UTF-8 Markdown notes; return None when omitted or blank."""
+    """Read optional UTF-8 Markdown notes and sanitize; return None when empty."""
     if path is None:
         return None
     with path.open(encoding="utf-8-sig") as handle:
         content = handle.read(max_length + 1)
     if len(content) > max_length:
         raise HapStoreError(f"{path.name} 超过 {max_length} 字。")
-    if not content.strip():
-        return None
-    return content
+    normalized = sanitize_notes(content, max_length=max_length)
+    return normalized or None
 
 
 def build_multipart_envelope(
@@ -316,8 +544,9 @@ def upload_package_update(
         "operation": "update",
         "id": str(validated_id),
     }
-    if update_notes is not None and update_notes.strip():
-        fields["update_notes"] = update_notes
+    effective_notes = sanitize_notes(update_notes) if update_notes is not None else None
+    if effective_notes:
+        fields["update_notes"] = effective_notes
 
     multipart_boundary = boundary or uuid.uuid4().hex
     prefix, suffix = build_multipart_envelope(multipart_boundary, fields, extension)

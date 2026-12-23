@@ -30,7 +30,7 @@ jobs:
       HAPSTORE_ASSET_PATTERN: ${{ vars.HAPSTORE_ASSET_PATTERN }}
     steps:
       - name: Checkout publish script
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           sparse-checkout: .github/scripts
           persist-credentials: false
@@ -96,7 +96,7 @@ jobs:
           ASSET_NAME: ${{ steps.release.outputs.asset_name }}
         run: |
           set -euo pipefail
-          python3 .github/scripts/publish_hapstore.py \
+          python3 -B .github/scripts/publish_hapstore.py \
             --id "${HAPSTORE_APP_ID}" \
             --package "${RUNNER_TEMP}/hapstore/${ASSET_NAME}" \
             --notes-file "${RUNNER_TEMP}/hapstore/notes.md" \
