@@ -1,0 +1,14 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 下载与版本说明（GitHub Releases）
+    url: https://github.com/real-LEONEAST/OopzHM/releases
+    about: 查看各版本更新说明并获取未签名 HAP 安装包
+  - name: HAP Store 应用页
+    url: https://www.sydxky.cn/detail.php?id=1358
+    about: 查看 OopzHM 在 HAP Store 的详情与版本信息
+  - name: 构建与签名说明
+    url: https://github.com/real-LEONEAST/OopzHM/blob/main/docs/BUILD.md
+    about: 本地编译、调试签名与真机安装步骤
+  - name: 项目主页与隐私协议
+    url: https://real-LEONEAST.github.io/OopzHM/
+    about: 第三方声明、隐私政策、用户协议与联系方式

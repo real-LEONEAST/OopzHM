@@ -1,0 +1,93 @@
+name: 问题反馈
+description: 反馈 OopzHM 的 Bug、闪退、语音异常或多端布局问题
+title: "[Bug] "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前请先搜索是否已有相同问题。请勿在标题、描述或日志中粘贴账号密码、验证码、token、Cookie、私钥或完整会话凭据。
+
+  - type: input
+    id: version
+    attributes:
+      label: OopzHM 版本号
+      description: 填写应用内或安装包标注的版本，例如 `v0.5.0`。
+      placeholder: v0.5.0
+    validations:
+      required: true
+
+  - type: dropdown
+    id: source
+    attributes:
+      label: 安装来源
+      options:
+        - GitHub 无签名包
+        - HAP Store
+        - 华为邀测
+        - 源码自编
+    validations:
+      required: true
+
+  - type: input
+    id: device
+    attributes:
+      label: 设备型号与形态
+      description: 请写明设备形态（手机 / 折叠屏 / 平板 / PC 2in1）及具体机型。
+      placeholder: 例如：PC 2in1 / HUAWEI MateBook Pro；或手机 / Mate 70
+    validations:
+      required: true
+
+  - type: input
+    id: os_version
+    attributes:
+      label: HarmonyOS / API 版本
+      description: 可在系统“关于本机”中查看，不确定 API 版本时只填系统版本即可。
+      placeholder: 例如：HarmonyOS 5.1.0（API 17）
+    validations:
+      required: true
+
+  - type: dropdown
+    id: module
+    attributes:
+      label: 问题模块
+      options:
+        - 登录
+        - 域与频道
+        - 文字聊天
+        - 语音通话
+        - 音频路由
+        - 后台保活
+        - 多端布局
+        - 其他
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 打开应用并进入……
+        2. 点击……
+        3. 出现……
+    validations:
+      required: true
+
+  - type: textarea
+    id: behavior
+    attributes:
+      label: 预期与实际现象
+      placeholder: |
+        预期：
+        实际：
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关截图或脱敏日志（可选）
+      description: 可直接拖入截图，或粘贴相关 HiLog（如 `OopzNativeVoice`）。请先确认已删除账号密码、手机号、token、Cookie、私钥等敏感信息。
+      placeholder: 粘贴脱敏后的关键日志或补充说明
