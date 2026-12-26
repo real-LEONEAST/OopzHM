@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.leoneast.oopzhm",
     "vendor": "LEONEAST",
-    "versionCode": 600,
-    "versionName": "0.6.0",
+    "versionCode": 700,
+    "versionName": "0.7.0",
     "icon": "$media:app_layered_image",
     "label": "$string:app_name"
   }
