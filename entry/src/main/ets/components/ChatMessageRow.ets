@@ -332,7 +332,8 @@ export struct ChatMessageActions {
   }
 
   private menuTop(): number {
-    return Math.max(MENU_EDGE, Math.min(this.windowY - this.originY, this.viewportHeight - this.menuHeight() - MENU_EDGE));
+    return Math.max(this.safeArea.contentTop + MENU_EDGE, Math.min(this.windowY - this.originY,
+      this.viewportHeight - this.safeArea.contentBottom - this.menuHeight() - MENU_EDGE));
   }
 
   private menuRightBoundary(): number {
@@ -410,22 +411,24 @@ export struct ChatMessageActions {
       Column().width('100%').height('100%')
         .onClick(() => { if (!this.confirming && !this.busy) this.onDismiss(); })
       if (this.confirming) {
-        Column() { this.confirmation() }
+        Scroll() { this.confirmation() }
           .width('100%')
+          .constraintSize({ maxHeight: '100%' })
           .padding({ left: this.safeArea.contentLeft, right: this.safeArea.contentRight,
             top: this.safeArea.contentTop, bottom: this.safeArea.contentBottom })
       } else if (this.isDesktop) {
-        Column() { this.menu() }
+        Scroll() { this.menu() }
           .width(this.menuWidth())
+          .constraintSize({ maxHeight: Math.max(0, this.viewportHeight - this.safeArea.contentBottom - this.menuTop() - MENU_EDGE) })
           .position({
             x: Math.max(MENU_EDGE, Math.min(this.windowX - this.originX,
               this.menuRightBoundary() - this.menuWidth() - MENU_EDGE)),
             y: this.menuTop()
           })
       } else {
-        Column() { this.menu() }.width('100%')
+        Scroll() { this.menu() }.width('100%').constraintSize({ maxHeight: '100%' })
           .padding({ left: 10 + this.safeArea.contentLeft, right: 10 + this.safeArea.contentRight,
-            bottom: 10 + this.safeArea.contentBottom })
+            top: this.safeArea.contentTop, bottom: 10 + this.safeArea.contentBottom })
       }
     }.width('100%').height('100%').id(MENU_OVERLAY).focusable(true)
       .onAreaChange((_previous: Area, area: Area) => {

@@ -140,5 +140,4 @@ export class AppSpacing {
   static readonly radiusLg: number = 24;
   static readonly radius: number = 16;
   static readonly radiusSm: number = 12;
-  static readonly navHeight: number = 56;
 }

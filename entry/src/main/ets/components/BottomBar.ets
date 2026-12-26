@@ -1,14 +1,24 @@
+import { BottomBarLayout } from '../common/LayoutBreakpoints';
 import { AppSpacing, getTheme } from '../common/Theme';
 import { WindowSafeAreaState } from '../common/WindowSafeArea';
 import { AppStore } from '../store/AppStore';
 
-const TAB_HEIGHT = 42;
-const TAB_PADDING = 4;
-const MIN_BOTTOM_GAP = 12;
-const MINI_CALL_HEIGHT = 40;
-const MINI_CALL_GAP = 8;
+// Place at the bottom of the content Stack, below transient notices and dialogs.
+@Component
+export struct BottomBarFade {
+  @StorageProp('oopzIsDark') private isDark: boolean = true;
 
-const TAB_ROW_HEIGHT = TAB_HEIGHT + TAB_PADDING * 2;
+  build() {
+    Row()
+      .width('100%')
+      .height(BottomBarLayout.fadeHeight)
+      .linearGradient({ direction: GradientDirection.Bottom, colors: [
+        ['#00' + getTheme(this.isDark).bg.slice(1), 0], [getTheme(this.isDark).bg, 1]
+      ] })
+      .hitTestBehavior(HitTestMode.None)
+      .accessibilityLevel('no')
+  }
+}
 
 @Component
 export struct BottomBar {
@@ -104,7 +114,7 @@ export struct BottomBar {
         .fontWeight(this.active === key ? FontWeight.Medium : FontWeight.Normal)
     }
     .width(76)
-    .height(TAB_HEIGHT)
+    .height(BottomBarLayout.tabHeight)
     .borderRadius(AppSpacing.radiusLg)
     .backgroundColor(this.active === key ? getTheme(this.isDark).accentSoft : Color.Transparent)
     .justifyContent(FlexAlign.Center)
@@ -113,7 +123,7 @@ export struct BottomBar {
   }
 
   build() {
-    Column({ space: MINI_CALL_GAP }) {
+    Column({ space: BottomBarLayout.miniCallGap }) {
       if (this.inCall && this.showMiniBar) {
         Row({ space: 8 }) {
           Row()
@@ -135,7 +145,7 @@ export struct BottomBar {
             .borderRadius(AppSpacing.radiusSm)
             .backgroundColor(this.callMuted ? getTheme(this.isDark).warnSoft : getTheme(this.isDark).speakingSoft)
         }
-        .height(MINI_CALL_HEIGHT)
+        .height(BottomBarLayout.miniCallHeight)
         .padding({ left: 14, right: 10 })
         .borderRadius(AppSpacing.radiusLg)
         .border({ width: 1, color: getTheme(this.isDark).borderSubtle })
@@ -149,8 +159,8 @@ export struct BottomBar {
         this.tabItem('频道', 'voice')
         this.tabItem('我的', 'account')
       }
-      .height(TAB_ROW_HEIGHT)
-      .padding(TAB_PADDING)
+      .height(BottomBarLayout.capsuleHeight)
+      .padding(BottomBarLayout.tabPadding)
       .borderRadius(AppSpacing.radiusLg)
       .border({ width: 1, color: getTheme(this.isDark).borderSubtle })
       .shadow({ radius: 22, color: getTheme(this.isDark).shadowColor, offsetY: 8 })
@@ -158,14 +168,12 @@ export struct BottomBar {
       .onTouch((event: TouchEvent) => { this.handleDockTouch(event); })
     }
     .width('100%')
-    .height(TAB_ROW_HEIGHT + (this.inCall && this.showMiniBar ? MINI_CALL_HEIGHT + MINI_CALL_GAP : 0) +
-      Math.max(MIN_BOTTOM_GAP, this.safeArea.contentBottom))
+    .height(BottomBarLayout.height(this.safeArea.contentBottom, this.inCall && this.showMiniBar))
     .padding({ left: 16 + this.safeArea.contentLeft, right: 16 + this.safeArea.contentRight,
-      bottom: Math.max(MIN_BOTTOM_GAP, this.safeArea.contentBottom) })
+      top: BottomBarLayout.topGap, bottom: BottomBarLayout.bottomPadding(this.safeArea.contentBottom) })
     .linearGradient({ direction: GradientDirection.Bottom, colors: [
       [getTheme(this.isDark).bg, 0], [this.safeArea.immersive ? getTheme(this.isDark).surface : getTheme(this.isDark).bg, 1]
     ] })
-    .visibility(this.safeArea.immersive && this.safeArea.keyboard.bottom > 0 ? Visibility.None : Visibility.Visible)
     .alignItems(this.alignOfGrip())
     .hitTestBehavior(HitTestMode.None)
   }

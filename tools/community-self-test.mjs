@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import { dirname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createContext, Script } from 'node:vm';
-import { pageMethods } from './native-page-test.mjs';
+import { assertPageOrder, pageMethods, pageMethodSource } from './native-page-test.mjs';
 
 const requireFromHere = createRequire(import.meta.url);
 function loadTypeScript() {
@@ -361,10 +361,39 @@ async function testDiscoveryNavigation() {
   assert.match(entry, /accessibilityText\(.+发现或加入域/);
   assert.match(entry, /\.onClick\(\(\) => \{ this\.toggleDiscovery\(\); \}\)/);
   for (const rail of ['desktopDomainRail', 'mobileDomainRail']) {
-    const body = source.split('private ' + rail + '()')[1].split('\n  }')[0];
+    const body = pageMethodSource(source, rail);
     assert.equal(body.split('this.discoveryEntry()').length, 2, 'one plus button per rail');
     assert.match(body, /ForEach\(this\.areas,[\s\S]*?\}, \(area: OopzArea\) => [^\n]+\n\s*this\.discoveryEntry\(\)\s*\}/,
       rail + ' ends the area list with the discovery button');
+    if (rail === 'mobileDomainRail') {
+      assertPageOrder(body, 'this.discoveryEntry()', 'bottom: this.mobileDockVisible($$.pane) ? BottomBarLayout.fadeHeight',
+        '.layoutWeight(1)');
+    } else {
+      assert.doesNotMatch(body, /contentBottom|BottomBarLayout/, 'desktop shell already owns the safe area');
+    }
+  }
+  const mobile = pageMethodSource(source, 'mobileShell');
+  assert.equal(mobile.split('this.mobileChannels({ pane: $$.pane })').length - 1, 2, 'single and split panes');
+  assertPageOrder(pageMethodSource(source, 'mobileChannels'), 'this.mobileDomainRail({ pane: $$.pane })',
+    'this.mobileChannelBrowser({ pane: $$.pane })', 'this.discoveryEntry(true)', 'domainRailWidth === 0 &&',
+    'this.mobileDockVisible($$.pane) ? BottomBarLayout.fadeHeight : 0', 'if (this.mobileDockVisible($$.pane)) { BottomBarFade() }');
+  assertPageOrder(pageMethodSource(source, 'mobileChannelBrowser'), 'this.mobileChannelRow(',
+    'bottom: this.layout.splitChannels && this.layout.domainRailWidth === 0 ? 8 :',
+    'this.mobileDockVisible($$.pane) ? BottomBarLayout.fadeHeight');
+  const discovery = readFileSync(join(sources, 'components/DiscoveryPanel.ets'), 'utf8');
+  assert.match(pageMethodSource(source, 'discoveryPanel'), /bottomBarVisible: this\.mobileDockVisible\('discover'\)/);
+  assertPageOrder(pageMethodSource(discovery, 'browse'), 'Scroll() { Column', 'this.find()', 'this.resultsList()',
+    'bottom: this.bottomBarVisible ? BottomBarLayout.fadeHeight', '.layoutWeight(1)');
+  assert.match(pageMethodSource(discovery, 'build'), /BottomBarFade\(\)[^]*this\.previewCard\(/, 'preview above fade');
+  assert.match(pageMethodSource(discovery, 'previewCard'), /Scroll\(\)[^]*加入该域[^]*maxHeight: '92%'/);
+  assert.match(pageMethodSource(source, 'mobileDestination'), /if \(name === 'admin'\) \{\s*this\.adminPanel\(\)\s*\} else/);
+  assert.match(pageMethodSource(source, 'adminPanel'), /bottom: this\.isPc \? 0 : this\.safeArea\.contentBottom/);
+  const admin = readFileSync(join(sources, 'components/AreaAdminPanel.ets'), 'utf8');
+  const members = readFileSync(join(sources, 'components/AreaMemberAdmin.ets'), 'utf8');
+  for (const [panel, builder] of [[admin, 'structureList'], [admin, 'editorForm'], [members, 'memberBody'], [members, 'listBody']]) {
+    const body = pageMethodSource(panel, builder);
+    assert.match(body, /(?:Scroll|List)\([^]*\.layoutWeight\(1\)/);
+    assert.doesNotMatch(body, /BottomBar|contentBottom/, 'admin viewport already excludes system controls');
   }
   const current = { areaId: 'current' }, fresh = { areaId: 'new' }, first = { areaId: 'first' };
   const account = {};
