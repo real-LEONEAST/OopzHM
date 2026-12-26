@@ -165,11 +165,22 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageRestore(windowStage: window.WindowStage): void {
-    // SUPPORT_CONTINUE_PAGE_STACK_KEY is set to false, so restore by mounting NativeVoice cleanly.
+    if (this.windowStage === windowStage && this.contentLoaded) {
+      windowSafeArea.refresh();
+      return;
+    }
+    // SUPPORT_CONTINUE_PAGE_STACK_KEY is set to false, so cold restore mounts NativeVoice cleanly.
     this.onWindowStageCreate(windowStage);
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
+    if (this.windowStage !== undefined) {
+      try {
+        this.windowStage.off('windowStageEvent', this.onWindowStageEvent);
+      } catch {
+        // The previous stage may already be closed.
+      }
+    }
     this.windowStage = windowStage;
     this.contentLoaded = false;
     try {
@@ -181,6 +192,11 @@ export default class EntryAbility extends UIAbility {
     const store = AppStore.get();
     this.unsubscribeTheme?.();
     this.unsubscribeTheme = store.subscribeTheme((isDark: boolean) => { this.applyWindowTheme(isDark); });
+    try {
+      windowStage.off('windowStageEvent', this.onWindowStageEvent);
+    } catch {
+      // No prior listener on this stage.
+    }
     try {
       windowStage.on('windowStageEvent', this.onWindowStageEvent);
     } catch (error) {

@@ -1,4 +1,5 @@
 // PC/2in1 window size and position persistence with strict boundary clamping.
+// Supports negative coordinates on multi-monitor secondary displays.
 
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
@@ -31,6 +32,8 @@ export interface WindowLimitsConfig {
   minHeight?: number;
   maxWidth?: number;
   maxHeight?: number;
+  screenX?: number;
+  screenY?: number;
   screenWidth?: number;
   screenHeight?: number;
 }
@@ -45,6 +48,12 @@ const KEY_WIDTH = 'win_width';
 const KEY_HEIGHT = 'win_height';
 const KEY_X = 'win_x';
 const KEY_Y = 'win_y';
+
+function sanitizeLimit(value: number | undefined, fallback: number, floor: number): number {
+  if (value === undefined || !Number.isFinite(value)) return fallback;
+  const rounded = Math.round(value);
+  return rounded < floor ? floor : rounded;
+}
 
 function clampInt(value: number, min: number, max: number, fallback: number): number {
   if (!Number.isFinite(value)) return fallback;
@@ -67,30 +76,48 @@ export function clampWindowBounds(
   raw: Partial<WindowBounds>,
   limits?: WindowLimitsConfig
 ): WindowBounds {
-  const minW = Math.max(320, Math.round(limits?.minWidth ?? MIN_WINDOW_WIDTH));
-  const minH = Math.max(240, Math.round(limits?.minHeight ?? MIN_WINDOW_HEIGHT));
-  const rawScreenW = limits?.screenWidth;
-  const rawScreenH = limits?.screenHeight;
-  const hasScreenW = rawScreenW !== undefined && Number.isFinite(rawScreenW) && rawScreenW > 0;
-  const hasScreenH = rawScreenH !== undefined && Number.isFinite(rawScreenH) && rawScreenH > 0;
+  const minW = sanitizeLimit(limits?.minWidth, MIN_WINDOW_WIDTH, 320);
+  const minH = sanitizeLimit(limits?.minHeight, MIN_WINDOW_HEIGHT, 240);
+  const rawMaxW = sanitizeLimit(limits?.maxWidth, MAX_WINDOW_WIDTH, minW);
+  const rawMaxH = sanitizeLimit(limits?.maxHeight, MAX_WINDOW_HEIGHT, minH);
 
-  const baseMaxW = Math.max(minW, Math.round(limits?.maxWidth ?? MAX_WINDOW_WIDTH));
-  const baseMaxH = Math.max(minH, Math.round(limits?.maxHeight ?? MAX_WINDOW_HEIGHT));
-  const maxW = hasScreenW ? Math.max(minW, Math.min(baseMaxW, Math.round(rawScreenW as number))) : baseMaxW;
-  const maxH = hasScreenH ? Math.max(minH, Math.min(baseMaxH, Math.round(rawScreenH as number))) : baseMaxH;
+  const hasScreenW = limits?.screenWidth !== undefined && Number.isFinite(limits.screenWidth) && limits.screenWidth > 0;
+  const hasScreenH = limits?.screenHeight !== undefined && Number.isFinite(limits.screenHeight) && limits.screenHeight > 0;
+  const screenW = hasScreenW ? Math.round(limits!.screenWidth as number) : 0;
+  const screenH = hasScreenH ? Math.round(limits!.screenHeight as number) : 0;
+
+  const maxW = hasScreenW ? Math.max(minW, Math.min(rawMaxW, screenW)) : Math.max(minW, rawMaxW);
+  const maxH = hasScreenH ? Math.max(minH, Math.min(rawMaxH, screenH)) : Math.max(minH, rawMaxH);
 
   const defaultW = clampInt(DEFAULT_WINDOW_WIDTH, minW, maxW, minW);
   const defaultH = clampInt(DEFAULT_WINDOW_HEIGHT, minH, maxH, minH);
   const width = clampInt(raw.width ?? defaultW, minW, maxW, defaultW);
   const height = clampInt(raw.height ?? defaultH, minH, maxH, defaultH);
 
-  const maxX = hasScreenW ? Math.max(0, Math.round(rawScreenW as number) - width) : MAX_UNKNOWN_SCREEN_COORD;
-  const maxY = hasScreenH ? Math.max(0, Math.round(rawScreenH as number) - height) : MAX_UNKNOWN_SCREEN_COORD;
+  const hasScreenX = limits?.screenX !== undefined && Number.isFinite(limits.screenX);
+  const hasScreenY = limits?.screenY !== undefined && Number.isFinite(limits.screenY);
 
-  const defaultX = clampInt(DEFAULT_WINDOW_X, 0, maxX, 0);
-  const defaultY = clampInt(DEFAULT_WINDOW_Y, 0, maxY, 0);
-  const x = clampInt(raw.x ?? defaultX, 0, maxX, defaultX);
-  const y = clampInt(raw.y ?? defaultY, 0, maxY, defaultY);
+  // Allow negative coordinates for secondary monitors placed left/above the primary display.
+  const minX = hasScreenX
+    ? Math.round(limits!.screenX as number)
+    : (hasScreenW ? -screenW : -MAX_UNKNOWN_SCREEN_COORD);
+  const minY = hasScreenY
+    ? Math.round(limits!.screenY as number)
+    : (hasScreenH ? -screenH : -MAX_UNKNOWN_SCREEN_COORD);
+  const maxX = hasScreenW
+    ? (hasScreenX ? Math.round(limits!.screenX as number) : 0) + Math.max(0, screenW - width)
+    : MAX_UNKNOWN_SCREEN_COORD;
+  const maxY = hasScreenH
+    ? (hasScreenY ? Math.round(limits!.screenY as number) : 0) + Math.max(0, screenH - height)
+    : MAX_UNKNOWN_SCREEN_COORD;
+
+  const safeMaxX = Math.max(minX, maxX);
+  const safeMaxY = Math.max(minY, maxY);
+
+  const defaultX = clampInt(DEFAULT_WINDOW_X, minX, safeMaxX, minX);
+  const defaultY = clampInt(DEFAULT_WINDOW_Y, minY, safeMaxY, minY);
+  const x = clampInt(raw.x ?? defaultX, minX, safeMaxX, defaultX);
+  const y = clampInt(raw.y ?? defaultY, minY, safeMaxY, defaultY);
 
   return { width: width, height: height, x: x, y: y };
 }
@@ -112,7 +139,13 @@ export class MemoryWindowPrefsStorage implements WindowPrefsStorage {
 }
 
 export function createPreferencesWindowStorage(context: common.UIAbilityContext): WindowPrefsStorage {
-  const open = (): Promise<preferences.Preferences> => preferences.getPreferences(context, WINDOW_PREF_STORE);
+  let cached: Promise<preferences.Preferences> | undefined = undefined;
+  const open = (): Promise<preferences.Preferences> => {
+    if (cached === undefined) {
+      cached = preferences.getPreferences(context, WINDOW_PREF_STORE);
+    }
+    return cached;
+  };
   return {
     getNumber: async (key: string, fallback: number): Promise<number> => {
       const store = await open();
@@ -180,10 +213,10 @@ export class WindowPrefsManager {
 
   async applyToWindow(mainWindow: window.Window, limits?: WindowLimitsConfig): Promise<WindowBounds | undefined> {
     if (deviceInfo.deviceType !== '2in1') return undefined;
-    const minW = Math.round(limits?.minWidth ?? MIN_WINDOW_WIDTH);
-    const minH = Math.round(limits?.minHeight ?? MIN_WINDOW_HEIGHT);
-    const maxW = Math.round(limits?.maxWidth ?? MAX_WINDOW_WIDTH);
-    const maxH = Math.round(limits?.maxHeight ?? MAX_WINDOW_HEIGHT);
+    const minW = sanitizeLimit(limits?.minWidth, MIN_WINDOW_WIDTH, 320);
+    const minH = sanitizeLimit(limits?.minHeight, MIN_WINDOW_HEIGHT, 240);
+    const maxW = Math.max(minW, sanitizeLimit(limits?.maxWidth, MAX_WINDOW_WIDTH, minW));
+    const maxH = Math.max(minH, sanitizeLimit(limits?.maxHeight, MAX_WINDOW_HEIGHT, minH));
     try {
       await mainWindow.setWindowLimits({
         minWidth: minW,

@@ -98,6 +98,11 @@ function hasPathTraversal(uri: string): boolean {
   return false;
 }
 
+function normalizeImageExtension(ext: string): string {
+  if (ext === '.jpg' || ext === '.jpeg') return '.jpg';
+  return ext;
+}
+
 function mimeMatchesExtension(mime: string, ext: string): boolean {
   if (mime === 'image/jpeg' || mime === 'image/jpg') return ext === '.jpg' || ext === '.jpeg';
   if (mime === 'image/png') return ext === '.png';
@@ -112,6 +117,19 @@ function mimeMatchesExtension(mime: string, ext: string): boolean {
 function hasAllowedScheme(uriLower: string): boolean {
   for (let i = 0; i < ALLOWED_URI_SCHEMES.length; i++) {
     if (uriLower.startsWith(ALLOWED_URI_SCHEMES[i])) return true;
+  }
+  return false;
+}
+
+function belongsToUtd(recordType: string, baseType: string): boolean {
+  if (recordType === baseType) return true;
+  try {
+    const desc = uniformTypeDescriptor.getTypeDescriptor(recordType);
+    if (desc !== undefined && desc !== null) {
+      return desc.belongsTo(baseType);
+    }
+  } catch {
+    // Unknown custom UTD falls back to exact equality above.
   }
   return false;
 }
@@ -135,14 +153,26 @@ export function validateDroppedImageCandidate(
   }
 
   const extFromName = candidate.name !== undefined ? extractExtension(candidate.name) : '';
-  const ext = extFromName.length > 0 ? extFromName : extractExtension(uri);
-  if (ext.length > 0 && !EXTENSION_SET.has(ext)) {
+  const extFromUri = extractExtension(uri);
+  if (extFromName.length > 0 && !EXTENSION_SET.has(extFromName)) {
     return { accepted: false, reason: 'unsupported_extension' };
   }
+  if (extFromUri.length > 0 && !EXTENSION_SET.has(extFromUri)) {
+    return { accepted: false, reason: 'unsupported_extension' };
+  }
+  if (extFromName.length > 0 && extFromUri.length > 0 &&
+    normalizeImageExtension(extFromName) !== normalizeImageExtension(extFromUri)) {
+    return { accepted: false, reason: 'mime_extension_mismatch' };
+  }
+
+  const ext = extFromUri.length > 0 ? extFromUri : extFromName;
   if (!hasMime && ext.length === 0) {
     return { accepted: false, reason: 'unsupported_extension' };
   }
-  if (hasMime && ext.length > 0 && !mimeMatchesExtension(mime, ext)) {
+  if (hasMime && extFromName.length > 0 && !mimeMatchesExtension(mime, extFromName)) {
+    return { accepted: false, reason: 'mime_extension_mismatch' };
+  }
+  if (hasMime && extFromUri.length > 0 && !mimeMatchesExtension(mime, extFromUri)) {
     return { accepted: false, reason: 'mime_extension_mismatch' };
   }
 
@@ -207,14 +237,16 @@ export function extractDroppedImageCandidates(event: DragEvent): DropImageCandid
     for (let i = 0; i < records.length; i++) {
       const record = records[i];
       const recordType = record.getType();
-      if (recordType === uniformTypeDescriptor.UniformDataType.IMAGE) {
+      if (belongsToUtd(recordType, uniformTypeDescriptor.UniformDataType.IMAGE)) {
         const img = record as unifiedDataChannel.Image;
+        const resolvedUri = (img.imageUri !== undefined && img.imageUri.length > 0) ? img.imageUri : (img.uri ?? '');
         out.push({
-          uri: img.imageUri ?? '',
+          uri: resolvedUri,
           name: img.details?.['name'],
           mimeType: img.details?.['mimeType']
         });
-      } else if (recordType === uniformTypeDescriptor.UniformDataType.FILE) {
+      } else if (belongsToUtd(recordType, uniformTypeDescriptor.UniformDataType.FILE) ||
+        belongsToUtd(recordType, uniformTypeDescriptor.UniformDataType.FILE_URI)) {
         const file = record as unifiedDataChannel.File;
         out.push({
           uri: file.uri ?? '',

@@ -1,4 +1,5 @@
 // Voice enhancement and Push-to-Talk (PTT) preferences with injectable storage for unit testing.
+// Operations are serialized and versioned so a stale load() can never overwrite a newer save().
 
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
@@ -30,7 +31,10 @@ export interface RtcAudioEnhancementParams {
   aecMode: number;
   agcEnabled: boolean;
   agcMode: number;
+  // Intentionally empty by default: @shengwang/rtc-voice@4.4.2 declares setParameters(string)
+  // without public ANS/AEC/AGC key constants in its .d.ets. Populate only after SDK verification.
   sdkParameters: string[];
+  sdkParametersVerified: boolean;
 }
 
 export interface AudioPrefsStorage {
@@ -109,28 +113,18 @@ function levelToMode(enabled: boolean, level: AudioEnhanceLevel): number {
 
 export function toRtcAudioEnhancementParams(prefs: VoiceAudioPrefsData): RtcAudioEnhancementParams {
   const safe = cloneVoiceAudioPrefs(prefs);
-  const ansMode = levelToMode(safe.ansEnabled, safe.ansLevel);
-  const aecMode = levelToMode(safe.aecEnabled, safe.aecLevel);
-  const agcMode = levelToMode(safe.agcEnabled, safe.agcLevel);
-  const sdkParameters: string[] = [
-    `{"che.audio.enable.ns":${safe.ansEnabled ? 'true' : 'false'}}`,
-    `{"che.audio.ns.mode":${ansMode}}`,
-    `{"che.audio.enable.aec":${safe.aecEnabled ? 'true' : 'false'}}`,
-    `{"che.audio.aec.mode":${aecMode}}`,
-    `{"che.audio.enable.agc":${safe.agcEnabled ? 'true' : 'false'}}`,
-    `{"che.audio.agc.mode":${agcMode}}`
-  ];
   return {
     pttEnabled: safe.pttEnabled,
     pttKey: safe.pttKey,
     pttMobileHoldMode: safe.pttMobileHoldMode,
     ansEnabled: safe.ansEnabled,
-    ansMode: ansMode,
+    ansMode: levelToMode(safe.ansEnabled, safe.ansLevel),
     aecEnabled: safe.aecEnabled,
-    aecMode: aecMode,
+    aecMode: levelToMode(safe.aecEnabled, safe.aecLevel),
     agcEnabled: safe.agcEnabled,
-    agcMode: agcMode,
-    sdkParameters: sdkParameters
+    agcMode: levelToMode(safe.agcEnabled, safe.agcLevel),
+    sdkParameters: [],
+    sdkParametersVerified: false
   };
 }
 
@@ -160,7 +154,13 @@ export class MemoryAudioPrefsStorage implements AudioPrefsStorage {
 }
 
 export function createPreferencesAudioStorage(context: common.UIAbilityContext): AudioPrefsStorage {
-  const open = (): Promise<preferences.Preferences> => preferences.getPreferences(context, VOICE_AUDIO_PREF_STORE);
+  let cached: Promise<preferences.Preferences> | undefined = undefined;
+  const open = (): Promise<preferences.Preferences> => {
+    if (cached === undefined) {
+      cached = preferences.getPreferences(context, VOICE_AUDIO_PREF_STORE);
+    }
+    return cached;
+  };
   return {
     getString: async (key: string, fallback: string): Promise<string> => {
       const store = await open();
@@ -199,6 +199,8 @@ export class VoiceAudioPrefs {
 
   private storage: AudioPrefsStorage;
   private current: VoiceAudioPrefsData = createDefaultVoiceAudioPrefs();
+  private revision: number = 0;
+  private opChain: Promise<void> = Promise.resolve();
 
   constructor(storage?: AudioPrefsStorage) {
     this.storage = storage ?? new MemoryAudioPrefsStorage();
@@ -216,36 +218,53 @@ export class VoiceAudioPrefs {
     return toRtcAudioEnhancementParams(this.current);
   }
 
-  async load(): Promise<VoiceAudioPrefsData> {
-    const defaults = createDefaultVoiceAudioPrefs();
-    const loaded: VoiceAudioPrefsData = {
-      pttEnabled: await this.storage.getBoolean(KEY_PTT_ENABLED, defaults.pttEnabled),
-      pttKey: await this.storage.getString(KEY_PTT_KEY, defaults.pttKey),
-      pttMobileHoldMode: await this.storage.getBoolean(KEY_PTT_MOBILE_HOLD, defaults.pttMobileHoldMode),
-      ansEnabled: await this.storage.getBoolean(KEY_ANS_ENABLED, defaults.ansEnabled),
-      ansLevel: normalizeEnhanceLevel(await this.storage.getString(KEY_ANS_LEVEL, defaults.ansLevel), defaults.ansLevel),
-      aecEnabled: await this.storage.getBoolean(KEY_AEC_ENABLED, defaults.aecEnabled),
-      aecLevel: normalizeEnhanceLevel(await this.storage.getString(KEY_AEC_LEVEL, defaults.aecLevel), defaults.aecLevel),
-      agcEnabled: await this.storage.getBoolean(KEY_AGC_ENABLED, defaults.agcEnabled),
-      agcLevel: normalizeEnhanceLevel(await this.storage.getString(KEY_AGC_LEVEL, defaults.agcLevel), defaults.agcLevel)
-    };
-    this.current = cloneVoiceAudioPrefs(loaded);
-    return this.snapshot();
+  private serialize<T>(op: () => Promise<T>): Promise<T> {
+    const result = this.opChain.then(op);
+    this.opChain = result.then(() => {}, () => {});
+    return result;
   }
 
-  async save(next: VoiceAudioPrefsData): Promise<VoiceAudioPrefsData> {
+  load(): Promise<VoiceAudioPrefsData> {
+    const loadRevision = this.revision;
+    const storage = this.storage;
+    return this.serialize(async (): Promise<VoiceAudioPrefsData> => {
+      const defaults = createDefaultVoiceAudioPrefs();
+      const loaded: VoiceAudioPrefsData = {
+        pttEnabled: await storage.getBoolean(KEY_PTT_ENABLED, defaults.pttEnabled),
+        pttKey: await storage.getString(KEY_PTT_KEY, defaults.pttKey),
+        pttMobileHoldMode: await storage.getBoolean(KEY_PTT_MOBILE_HOLD, defaults.pttMobileHoldMode),
+        ansEnabled: await storage.getBoolean(KEY_ANS_ENABLED, defaults.ansEnabled),
+        ansLevel: normalizeEnhanceLevel(await storage.getString(KEY_ANS_LEVEL, defaults.ansLevel), defaults.ansLevel),
+        aecEnabled: await storage.getBoolean(KEY_AEC_ENABLED, defaults.aecEnabled),
+        aecLevel: normalizeEnhanceLevel(await storage.getString(KEY_AEC_LEVEL, defaults.aecLevel), defaults.aecLevel),
+        agcEnabled: await storage.getBoolean(KEY_AGC_ENABLED, defaults.agcEnabled),
+        agcLevel: normalizeEnhanceLevel(await storage.getString(KEY_AGC_LEVEL, defaults.agcLevel), defaults.agcLevel)
+      };
+      // Guard against any save() that updated the revision while this load() was queued or running.
+      if (loadRevision === this.revision) {
+        this.current = cloneVoiceAudioPrefs(loaded);
+      }
+      return this.snapshot();
+    });
+  }
+
+  save(next: VoiceAudioPrefsData): Promise<VoiceAudioPrefsData> {
     const safe = cloneVoiceAudioPrefs(next);
+    this.revision++;
     this.current = safe;
-    await this.storage.putBoolean(KEY_PTT_ENABLED, safe.pttEnabled);
-    await this.storage.putString(KEY_PTT_KEY, safe.pttKey);
-    await this.storage.putBoolean(KEY_PTT_MOBILE_HOLD, safe.pttMobileHoldMode);
-    await this.storage.putBoolean(KEY_ANS_ENABLED, safe.ansEnabled);
-    await this.storage.putString(KEY_ANS_LEVEL, safe.ansLevel);
-    await this.storage.putBoolean(KEY_AEC_ENABLED, safe.aecEnabled);
-    await this.storage.putString(KEY_AEC_LEVEL, safe.aecLevel);
-    await this.storage.putBoolean(KEY_AGC_ENABLED, safe.agcEnabled);
-    await this.storage.putString(KEY_AGC_LEVEL, safe.agcLevel);
-    await this.storage.flush();
-    return this.snapshot();
+    const storage = this.storage;
+    return this.serialize(async (): Promise<VoiceAudioPrefsData> => {
+      await storage.putBoolean(KEY_PTT_ENABLED, safe.pttEnabled);
+      await storage.putString(KEY_PTT_KEY, safe.pttKey);
+      await storage.putBoolean(KEY_PTT_MOBILE_HOLD, safe.pttMobileHoldMode);
+      await storage.putBoolean(KEY_ANS_ENABLED, safe.ansEnabled);
+      await storage.putString(KEY_ANS_LEVEL, safe.ansLevel);
+      await storage.putBoolean(KEY_AEC_ENABLED, safe.aecEnabled);
+      await storage.putString(KEY_AEC_LEVEL, safe.aecLevel);
+      await storage.putBoolean(KEY_AGC_ENABLED, safe.agcEnabled);
+      await storage.putString(KEY_AGC_LEVEL, safe.agcLevel);
+      await storage.flush();
+      return this.snapshot();
+    });
   }
 }

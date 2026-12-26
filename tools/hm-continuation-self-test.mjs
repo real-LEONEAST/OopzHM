@@ -5,17 +5,29 @@ import { dirname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createContext, Script } from 'node:vm';
 
-const sdk = process.env.DEVECO_SDK_HOME;
-assert.ok(sdk, '请将 DEVECO_SDK_HOME 指向 DevEco Studio 的 sdk 目录');
-const ts = createRequire(import.meta.url)(join(
-  sdk, 'default', 'openharmony', 'ets', 'build-tools', 'ets-loader',
-  'node_modules', 'typescript', 'lib', 'typescript.js'
-));
+const require = createRequire(import.meta.url);
+function loadTypeScript() {
+  const sdk = process.env.DEVECO_SDK_HOME;
+  if (sdk) {
+    return require(join(
+      sdk, 'default', 'openharmony', 'ets', 'build-tools', 'ets-loader',
+      'node_modules', 'typescript', 'lib', 'typescript.js'
+    ));
+  }
+  return require('typescript');
+}
+
+const ts = loadTypeScript();
 const sources = fileURLToPath(new URL('../entry/src/main/ets/', import.meta.url));
 const nothing = () => {};
 const logger = { hilog: { debug: nothing, info: nothing, warn: nothing, error: nothing } };
-
 const plain = (value) => JSON.parse(JSON.stringify(value));
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((done) => { resolve = done; });
+  return { promise, resolve };
+}
 
 function runtime(mocks = {}, platform = {}) {
   const cache = new Map();
@@ -47,7 +59,8 @@ function runtime(mocks = {}, platform = {}) {
         experimentalDecorators: true
       }
     });
-    assert.equal(compiled.diagnostics.length, 0, `TypeScript diagnostics for ${name}: ${JSON.stringify(compiled.diagnostics)}`);
+    const msgs = compiled.diagnostics.map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n')).join('; ');
+    assert.equal(compiled.diagnostics.length, 0, `TypeScript diagnostics for ${name}: ${msgs}`);
     const module = { exports: {} };
     cache.set(name, module);
     const evaluate = new Script(`(function (require, module, exports) { ${compiled.outputText}\n})`, { filename: file });
@@ -66,6 +79,7 @@ function testContinuationSecurityAndParsing() {
 
   const sample = {
     version: cc.CONTINUATION_SCHEMA_VERSION,
+    handoffId: 'h_test_001',
     timestamp: now,
     areaId: 'area_001',
     channelId: 'ch-voice-42',
@@ -79,11 +93,11 @@ function testContinuationSecurityAndParsing() {
 
   // Strip accidental top-level credentials when building wantParam.
   const dirtyTarget = {
-    jwtToken: 'secret-jwt',
-    privateKey: '-----BEGIN PRIVATE KEY-----',
-    deviceId: 'dev-123',
-    phone: '13800138000',
-    password: 'pw'
+    jwtToken: 'mock-jwt-token',
+    privateKey: 'mock-private-key',
+    deviceId: 'mock-device-id',
+    phone: 'mock-phone-value',
+    password: 'mock-password-value'
   };
   const wantParam = cc.buildContinuationWantParam(sample, dirtyTarget, { nowMs: now });
   assert.equal(Object.hasOwn(wantParam, 'jwtToken'), false);
@@ -96,6 +110,7 @@ function testContinuationSecurityAndParsing() {
 
   const parsed = cc.parseContinuationWantParam(wantParam, now + 5_000);
   assert.equal(parsed.ok, true);
+  assert.equal(parsed.payload.handoffId, 'h_test_001');
   assert.equal(parsed.payload.areaId, 'area_001');
   assert.equal(parsed.payload.channelId, 'ch-voice-42');
   assert.equal(parsed.payload.channelName, '开黑语音房');
@@ -162,10 +177,21 @@ function testContinuationSecurityAndParsing() {
     plain(cc.parseContinuationWantParam({ [cc.CONTINUATION_WANT_KEY]: 'x'.repeat(cc.CONTINUATION_MAX_PAYLOAD_BYTES + 10) }, now)),
     { ok: false, reason: 'payload_too_large' }
   );
-  const emptyCtx = { ...sample, channelName: '开黑语音房', areaId: '', channelId: '', textChannelId: '' };
+  const emptyCtx = { ...sample, channelName: '开黑语音房', inCall: false, areaId: '', channelId: '', textChannelId: '' };
   assert.deepEqual(
     plain(cc.parseContinuationWantParam({ [cc.CONTINUATION_WANT_KEY]: JSON.stringify(emptyCtx) }, now)),
     { ok: false, reason: 'empty_context' }
+  );
+  // inCall === true requires both areaId and channelId (textChannelId alone is insufficient).
+  const inCallTextOnly = { ...sample, channelName: '开黑语音房', inCall: true, areaId: '', channelId: '', textChannelId: 't1' };
+  assert.deepEqual(
+    plain(cc.parseContinuationWantParam({ [cc.CONTINUATION_WANT_KEY]: JSON.stringify(inCallTextOnly) }, now)),
+    { ok: false, reason: 'empty_context' }
+  );
+  const missingHandoff = { ...sample, channelName: '开黑语音房', handoffId: '' };
+  assert.deepEqual(
+    plain(cc.parseContinuationWantParam({ [cc.CONTINUATION_WANT_KEY]: JSON.stringify(missingHandoff) }, now)),
+    { ok: false, reason: 'invalid_field' }
   );
   const badId = { ...sample, channelName: '开黑语音房', areaId: '../bad/id' };
   assert.deepEqual(
@@ -181,7 +207,7 @@ function testContinuationSecurityAndParsing() {
 function testContinuationCoordinatorLifecycle() {
   const { load, storage } = runtime();
   const cc = load('common/CallContinuation');
-  let now = 1_700_000_000_000;
+  const now = 1_700_000_000_000;
   let sourceLeaveCount = 0;
 
   // Source rejects when not logged in / no context.
@@ -190,17 +216,31 @@ function testContinuationCoordinatorLifecycle() {
     deviceType: '2in1',
     onSourceLeave: () => { sourceLeaveCount++; }
   });
-  const emptyWant = {};
-  assert.equal(source.handleSourceContinue(emptyWant), cc.CONTINUATION_RESULT_REJECT);
+  assert.equal(source.handleSourceContinue({}), cc.CONTINUATION_RESULT_REJECT);
   assert.equal(sourceLeaveCount, 0);
 
-  // Logged in with active call context -> AGREE, but DO NOT leave source call on onContinue!
+  // While in call, captureSnapshot prefers oopzCallAreaId/oopzCallChannelId over browsing keys.
   storage.set('oopzAccountUid', 'user_1');
-  cc.syncActiveContinuationContext('a1', 'c1', '大厅语音', 't1', true, true, false);
-  const want = {};
-  assert.equal(source.handleSourceContinue(want), cc.CONTINUATION_RESULT_AGREE);
+  storage.set('oopzCallAreaId', 'call_area');
+  storage.set('oopzCallChannelId', 'call_ch');
+  storage.set('oopzCallChannelName', '通话房');
+  storage.set('oopzInCall', true);
+  cc.syncActiveContinuationContext('browse_area', 'browse_ch', '浏览房', 't1', true, true, false);
+  const callSnap = source.captureSnapshot(now);
+  assert.equal(callSnap.areaId, 'call_area');
+  assert.equal(callSnap.channelId, 'call_ch');
+  assert.equal(callSnap.channelName, '通话房');
+
+  // Target app versionCode check: 600/601 pass, 500 returns MISMATCH.
+  assert.equal(source.handleSourceContinue({ version: 500 }), cc.CONTINUATION_RESULT_MISMATCH);
+  assert.equal(sourceLeaveCount, 0);
+  const want600 = { version: 600 };
+  assert.equal(source.handleSourceContinue(want600), cc.CONTINUATION_RESULT_AGREE);
   assert.equal(source.getHandoffState(), 'pending');
   assert.equal(sourceLeaveCount, 0, '交接未确认前绝不能误断源端通话');
+  const want601 = { version: 601 };
+  assert.equal(source.handleSourceContinue(want601), cc.CONTINUATION_RESULT_AGREE);
+  assert.equal(sourceLeaveCount, 0);
 
   // Cancelled handoff keeps source call alive.
   source.cancelSourceHandoff();
@@ -208,20 +248,18 @@ function testContinuationCoordinatorLifecycle() {
   assert.equal(source.confirmSourceHandoff(), false);
   assert.equal(sourceLeaveCount, 0);
 
-  // Version mismatch returns MISMATCH without leaving source.
-  const mismatchWant = { version: 2 };
-  assert.equal(source.handleSourceContinue(mismatchWant), cc.CONTINUATION_RESULT_MISMATCH);
-  assert.equal(sourceLeaveCount, 0);
-
   // Retry and explicitly confirm handoff -> leaves source exactly once.
-  const retryWant = {};
+  const retryWant = { version: 600 };
   assert.equal(source.handleSourceContinue(retryWant), cc.CONTINUATION_RESULT_AGREE);
   assert.equal(source.confirmSourceHandoff(), true);
   assert.equal(sourceLeaveCount, 1);
   assert.equal(source.confirmSourceHandoff(), false);
   assert.equal(sourceLeaveCount, 1);
 
-  // Target side: store pending while logged out -> retained until login completes.
+  // Reject incoming wantParam carrying forbidden secret key.
+  assert.equal(source.handleSourceContinue({ jwtToken: 'should-not-exist' }), cc.CONTINUATION_RESULT_REJECT);
+
+  // Target side: require valid AppStorage account UID even if setLoggedIn(true) was called.
   const targetEnv = runtime();
   const tcc = targetEnv.load('common/CallContinuation');
   let tNow = now;
@@ -232,25 +270,40 @@ function testContinuationCoordinatorLifecycle() {
   const incoming = tcc.parseContinuationWantParam(retryWant, tNow);
   assert.equal(incoming.ok, true);
   assert.equal(target.storePendingContinuation(incoming.payload), true);
-  assert.equal(restored.length, 0);
-  assert.equal(target.peekPendingContinuation().channelId, 'c1');
+  target.setLoggedIn(true);
+  assert.equal(restored.length, 0, '空 oopzAccountUid 时不得触发恢复');
 
+  // Once real UID exists, restore fires and consumes handoffId.
+  targetEnv.storage.set('oopzAccountUid', 'user_1');
   target.setLoggedIn(true);
   assert.equal(restored.length, 1);
-  assert.equal(restored[0].areaId, 'a1');
-  assert.equal(restored[0].channelId, 'c1');
+  assert.equal(restored[0].areaId, 'call_area');
+  assert.equal(restored[0].channelId, 'call_ch');
   assert.equal(restored[0].muted, true);
   assert.equal(target.peekPendingContinuation(), undefined);
 
+  // Replay of the exact same handoffId within TTL is rejected/deduplicated.
+  assert.equal(target.storePendingContinuation(incoming.payload), false);
+  assert.equal(restored.length, 1);
+
+  // Clearing oopzAccountUid blocks restore even if caller forgot setLoggedIn(false).
+  targetEnv.storage.set('oopzAccountUid', '');
+  const freshPayload = { ...incoming.payload, handoffId: 'h_fresh_002' };
+  assert.equal(target.storePendingContinuation(freshPayload), true);
+  assert.equal(restored.length, 1);
+  assert.equal(target.peekPendingContinuation().handoffId, 'h_fresh_002');
+
+  // setLoggedIn(false) blocks restore even when UID is present.
+  targetEnv.storage.set('oopzAccountUid', 'user_1');
+  target.setLoggedIn(false);
+  assert.equal(target.storePendingContinuation({ ...freshPayload, handoffId: 'h_fresh_003' }), true);
+  assert.equal(restored.length, 1);
+
   // Expired pending payload is discarded automatically on read/login.
-  const expTarget = new tcc.CallContinuationCoordinator({ now: () => tNow, deviceType: 'phone' });
-  const expRestored = [];
-  expTarget.setRestoreHandler((payload) => expRestored.push(payload));
-  assert.equal(expTarget.storePendingContinuation(incoming.payload), true);
   tNow += tcc.CONTINUATION_TTL_MS + 1000;
-  expTarget.setLoggedIn(true);
-  assert.equal(expRestored.length, 0);
-  assert.equal(expTarget.peekPendingContinuation(), undefined);
+  target.setLoggedIn(true);
+  assert.equal(restored.length, 1);
+  assert.equal(target.peekPendingContinuation(), undefined);
 }
 
 async function testVoiceAudioPrefs() {
@@ -293,13 +346,32 @@ async function testVoiceAudioPrefs() {
   const loaded = await reloaded.load();
   assert.deepEqual(plain(loaded), plain(saved));
 
+  // Unverified private Agora setParameters keys are not emitted by default.
   const rtcParams = reloaded.getRtcParams();
   assert.equal(rtcParams.ansMode, 3);
   assert.equal(rtcParams.aecMode, 0);
   assert.equal(rtcParams.agcMode, 0);
-  assert.ok(rtcParams.sdkParameters.includes('{"che.audio.ns.mode":3}'));
-  assert.ok(rtcParams.sdkParameters.includes('{"che.audio.enable.aec":false}'));
-  assert.ok(rtcParams.sdkParameters.includes('{"che.audio.enable.agc":false}'));
+  assert.deepEqual(plain(rtcParams.sdkParameters), []);
+  assert.equal(rtcParams.sdkParametersVerified, false);
+
+  // Stale load() finishing after a newer save() must NOT overwrite the newer save().
+  const gate = deferred();
+  const slowStorage = {
+    getBoolean: async (_key, fallback) => { await gate.promise; return fallback; },
+    getString: async (_key, fallback) => fallback,
+    putBoolean: async () => {},
+    putString: async () => {},
+    flush: async () => {}
+  };
+  const racePrefs = new mod.VoiceAudioPrefs(slowStorage);
+  const loadPromise = racePrefs.load();
+  const savePromise = racePrefs.save({ ...saved, pttEnabled: true, pttKey: 'KeyV' });
+  gate.resolve();
+  const [afterLoad, afterSave] = await Promise.all([loadPromise, savePromise]);
+  assert.equal(afterLoad.pttEnabled, true);
+  assert.equal(afterLoad.pttKey, 'KeyV');
+  assert.equal(afterSave.pttKey, 'KeyV');
+  assert.equal(racePrefs.snapshot().pttKey, 'KeyV');
 }
 
 async function testWindowPrefs() {
@@ -313,8 +385,13 @@ async function testWindowPrefs() {
   const mod = load('desktop/WindowPrefs');
   const screen = { screenWidth: 1920, screenHeight: 1080 };
 
-  const clampedNeg = mod.clampWindowBounds({ width: -100, height: 100, x: -500, y: -300 }, screen);
-  assert.deepEqual(plain(clampedNeg), { width: 720, height: 520, x: 0, y: 0 });
+  // Secondary monitor negative coordinates are preserved when within bounds.
+  const negMonitor = mod.clampWindowBounds({ width: 1280, height: 800, x: -500, y: -300 }, screen);
+  assert.deepEqual(plain(negMonitor), { width: 1280, height: 800, x: -500, y: -300 });
+
+  // Extreme negative/positive coordinates are still clamped to prevent lost windows.
+  const clampedExtreme = mod.clampWindowBounds({ width: -100, height: 100, x: -99999, y: -99999 }, screen);
+  assert.deepEqual(plain(clampedExtreme), { width: 720, height: 520, x: -1920, y: -1080 });
 
   const clampedHuge = mod.clampWindowBounds({ width: 9999, height: 9999, x: 9999, y: 9999 }, screen);
   assert.deepEqual(plain(clampedHuge), { width: 1920, height: 1080, x: 0, y: 0 });
@@ -322,20 +399,37 @@ async function testWindowPrefs() {
   const clampedOffscreen = mod.clampWindowBounds({ width: 1200, height: 700, x: 1800, y: 1000 }, screen);
   assert.deepEqual(plain(clampedOffscreen), { width: 1200, height: 700, x: 720, y: 380 });
 
+  // Invalid limits (NaN / min > max) are sanitized cleanly.
+  const badLimits = mod.clampWindowBounds(
+    { width: 900, height: 600, x: 10, y: 20 },
+    { minWidth: 1000, maxWidth: 400, minHeight: Number.NaN, maxHeight: 500, screenWidth: Number.NaN, screenHeight: -1 }
+  );
+  assert.equal(badLimits.width, 1000);
+  assert.equal(badLimits.height, 520);
+
   const clampedNaN = mod.clampWindowBounds({ width: Number.NaN, height: Number.POSITIVE_INFINITY, x: Number.NaN, y: -1 }, screen);
-  assert.deepEqual(plain(clampedNaN), { width: 1280, height: 800, x: 80, y: 0 });
+  assert.deepEqual(plain(clampedNaN), { width: 1280, height: 800, x: 80, y: -1 });
 
   const storage = new mod.MemoryWindowPrefsStorage();
   const mgr = new mod.WindowPrefsManager(storage);
-  await mgr.save({ width: 1400, height: 860, x: 200, y: 120 }, screen);
-  assert.deepEqual(plain(await mgr.load(screen)), { width: 1400, height: 860, x: 200, y: 120 });
+  await mgr.save({ width: 1400, height: 860, x: -1200, y: 120 }, screen);
+  assert.deepEqual(plain(await mgr.load(screen)), { width: 1400, height: 860, x: -1200, y: 120 });
 }
 
 function testDropImageHelper() {
+  const utdHierarchy = {
+    'general.png': ['general.image', 'general.file'],
+    'general.file-uri': ['general.file-uri']
+  };
   const { load } = runtime({
     '@kit.ArkData': {
       unifiedDataChannel: {},
-      uniformTypeDescriptor: { UniformDataType: { IMAGE: 'image', FILE: 'file' } }
+      uniformTypeDescriptor: {
+        UniformDataType: { IMAGE: 'general.image', FILE: 'general.file', FILE_URI: 'general.file-uri' },
+        getTypeDescriptor: (typeId) => ({
+          belongsTo: (base) => (utdHierarchy[typeId] ?? []).includes(base)
+        })
+      }
     }
   });
   const mod = load('common/DropImageHelper');
@@ -347,6 +441,8 @@ function testDropImageHelper() {
     { uri: 'file:///tmp/xss.svg', name: 'xss.svg', mimeType: 'image/svg+xml', sizeBytes: 128 },
     { uri: 'file:///tmp/app.exe', name: 'app.exe', mimeType: 'application/octet-stream', sizeBytes: 512 },
     { uri: 'file:///tmp/spoof.png', name: 'spoof.png', mimeType: 'image/jpeg', sizeBytes: 512 },
+    { uri: 'file:///tmp/evil.exe', name: 'a.png', mimeType: 'image/png', sizeBytes: 512 }, // URI extension bypass
+    { uri: 'file:///tmp/real.jpg', name: 'a.png', mimeType: 'image/png', sizeBytes: 512 }, // name vs URI mismatch
     { uri: 'file:///tmp/big.webp', name: 'big.webp', mimeType: 'image/webp', sizeBytes: mod.MAX_DROP_IMAGE_BYTES + 1 },
     { uri: 'file:///tmp/empty.png', name: 'empty.png', mimeType: 'image/png', sizeBytes: 0 },
     { uri: 'https://evil.example/a.png', name: 'a.png', mimeType: 'image/png', sizeBytes: 512 },
@@ -368,6 +464,8 @@ function testDropImageHelper() {
       'unsupported_mime',
       'unsupported_mime',
       'mime_extension_mismatch',
+      'unsupported_extension',
+      'mime_extension_mismatch',
       'file_too_large',
       'invalid_size',
       'unsupported_scheme',
@@ -375,33 +473,76 @@ function testDropImageHelper() {
       'too_many_files'
     ]
   );
+
+  // UTD subtype recognition + imageUri fallback to uri.
+  const extracted = mod.extractDroppedImageCandidates({
+    getData: () => ({
+      getRecords: () => [
+        { getType: () => 'general.png', imageUri: '', uri: 'file:///tmp/sub.png', details: { name: 'sub.png' } },
+        { getType: () => 'general.file-uri', uri: 'file:///tmp/pic.webp', details: { name: 'pic.webp' } }
+      ]
+    })
+  });
+  assert.deepEqual(
+    plain(extracted.map((item) => item.uri)),
+    ['file:///tmp/sub.png', 'file:///tmp/pic.webp']
+  );
 }
 
-async function testCallLiveViewCompilesAndDegrades() {
+async function testCallLiveViewCompilesDegradesAndRaces() {
+  let now = 1000;
+  let enabled = false;
   let enabledCalls = 0;
+  let stopCalls = 0;
+  const startGate = deferred();
+  const startEntered = deferred();
+  let delayStart = false;
+
   const { load } = runtime({
     '@kit.BasicServicesKit': {},
     '@kit.LiveViewKit': {
       liveViewManager: {
         LayoutType: { LAYOUT_TYPE_DEFAULT: -1 },
         CapsuleType: { CAPSULE_TYPE_TIMER: 2 },
-        isLiveViewEnabled: async () => { enabledCalls++; return false; },
-        startLiveView: async () => ({ code: 0 }),
+        isLiveViewEnabled: async () => { enabledCalls++; return enabled; },
+        startLiveView: async () => {
+          if (delayStart) {
+            startEntered.resolve();
+            await startGate.promise;
+          }
+          return { code: 0 };
+        },
         updateLiveView: async () => ({ code: 0 }),
-        stopLiveView: async () => ({ code: 0 })
+        stopLiveView: async () => { stopCalls++; return { code: 0 }; }
       }
     },
     '@kit.PerformanceAnalysisKit': logger,
     'common/PlatformCompat': { hasSystemCapability: () => true }
+  }, {
+    Date: class extends Date { static now() { return now; } }
   });
+
   const mod = load('voice/CallLiveView');
   const liveView = mod.CallLiveView.get();
+
+  // Disabled switch backs off temporarily instead of permanently locking out LiveView.
   assert.equal(await liveView.start('开黑房', false), false);
   assert.equal(enabledCalls, 1);
-  // Once disabled, subsequent calls degrade silently without re-querying IPC.
-  assert.equal(await liveView.update('开黑房', true, '张三'), false);
-  assert.equal(await liveView.stop(), false);
+  assert.equal(await liveView.start('开黑房', false), false);
   assert.equal(enabledCalls, 1);
+
+  // After cooldown, user turning the switch on allows LiveView to start.
+  now += 31_000;
+  enabled = true;
+  delayStart = true;
+  const startPromise = liveView.start('开黑房', false);
+  await startEntered.promise;
+  // Concurrent stop() while startLiveView() is in flight must clean up the started LiveView.
+  await liveView.stop();
+  startGate.resolve();
+  assert.equal(await startPromise, false);
+  assert.equal(liveView.isActive(), false);
+  assert.equal(stopCalls, 1);
 }
 
 await testContinuationSecurityAndParsing();
@@ -409,5 +550,5 @@ testContinuationCoordinatorLifecycle();
 await testVoiceAudioPrefs();
 await testWindowPrefs();
 testDropImageHelper();
-await testCallLiveViewCompilesAndDegrades();
+await testCallLiveViewCompilesDegradesAndRaces();
 console.log('hm-continuation-self-test: ALL PASSED');
