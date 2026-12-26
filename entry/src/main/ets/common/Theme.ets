@@ -28,6 +28,7 @@ export interface ThemePalette {
   warnSoft: string;
   shadowColor: string;
   dockGlass: string;
+  chromeGlass: string;
   dockEdge: string;
   dockAccent: string;
   dockSelection: string;
@@ -60,6 +61,7 @@ export const DARK_THEME: ThemePalette = {
   warnSoft: '#3F3428',
   shadowColor: '#42000000',
   dockGlass: '#B821272C',
+  chromeGlass: '#E621272C',
   dockEdge: '#52FFFFFF',
   dockAccent: '#BEF6E3',
   dockSelection: '#9922574B',
@@ -92,6 +94,7 @@ export const LIGHT_THEME: ThemePalette = {
   warnSoft: '#F5EADB',
   shadowColor: '#1A0F172A',
   dockGlass: '#C2FFFFFF',
+  chromeGlass: '#E6FFFFFF',
   dockEdge: '#EDFFFFFF',
   dockAccent: '#095043',
   dockSelection: '#B3C0E9DC',
@@ -147,6 +150,16 @@ export const GLASS_CAPS: GlassCapabilities = {
   systemMaterial: supportsHarmonyVersion('26.0.0', ARK_UI_FULL)
 };
 
+export function desktopCanvas(isDark: boolean, enabled: boolean): LinearGradientOptions {
+  const theme = getTheme(isDark);
+  const layered = enabled && GLASS_CAPS.blur;
+  return {
+    direction: GradientDirection.RightBottom,
+    colors: [[layered ? theme.rail : theme.canvasTint, 0], [theme.canvasTint, 0.45],
+      [layered ? theme.tint : theme.canvasTint, 1]]
+  };
+}
+
 export type GlassRole = 'floatingBar' | 'miniBar' | 'selection' | 'header' | 'dock' | 'popup';
 
 export interface GlassSurface {
@@ -169,12 +182,47 @@ export function glassSurface(role: GlassRole, isDark: boolean, enabled: boolean,
   if (selection) {
     return { fill: theme.dockSelection, border: { width: 0.5, color: theme.dockSelectionEdge } };
   }
+  // Small captions and menu actions need a denser tint even over bright artwork.
+  if (role === 'header' || role === 'dock' || role === 'popup') {
+    return {
+      fill: theme.chromeGlass,
+      border: { width: 1, color: theme.dockEdge },
+      effect: { radius: role === 'popup' ? 22 : 16, saturation: 1.15 },
+      shadow: { radius: role === 'popup' ? 16 : 8, color: theme.shadowColor, offsetY: 3, fill: false }
+    };
+  }
   return {
     fill: theme.dockGlass,
     border: { width: 0.75, color: theme.dockEdge },
     effect: { radius: 22, saturation: 1.15 },
     shadow: { radius: 20, color: theme.shadowColor, offsetY: 5, fill: false }
   };
+}
+
+// Intrinsic-height hosts (wrapping controls, menus and the system caption) own
+// their background. Changing the material must not remount their focused children.
+export class GlassSurfaceModifier implements AttributeModifier<CommonAttribute> {
+  private readonly surface?: GlassSurface;
+  private readonly edges?: EdgeWidths;
+
+  constructor(surface?: GlassSurface, edges?: EdgeWidths) {
+    this.surface = surface;
+    this.edges = edges;
+  }
+
+  applyNormalAttribute(instance: CommonAttribute): void {
+    const surface = this.surface;
+    if (surface === undefined) return;
+    if (GLASS_CAPS.blur) {
+      // API 13–17 require explicit defaults instead of backgroundEffect(undefined).
+      instance.backgroundEffect(surface.effect ?? { radius: 0, saturation: 1 });
+    }
+    instance.backgroundColor(surface.fill);
+    // Preserve the host's corner radius and the native caption's content bounds.
+    instance.borderWidth(this.edges ?? surface.border.width ?? 0);
+    instance.borderColor(surface.border.color ?? Color.Transparent);
+    instance.shadow(surface.shadow ?? { radius: 0, color: Color.Transparent });
+  }
 }
 
 type NativeMaterialStyle = 'thick' | 'default';
@@ -216,13 +264,17 @@ export class GlassControlModifier implements AttributeModifier<ToggleAttribute |
 }
 
 export function nativeMenuOptions(isDark: boolean, enabled: boolean, onDisappear?: () => void,
-  style: NativeMaterialStyle = 'default'): MenuOptions {
-  const material = nativePopupMaterial(enabled, style);
-  const solid = !enabled || (style === 'thick' && material === undefined);
+  style: NativeMaterialStyle | 'popup' = 'default'): MenuOptions {
+  const material = nativePopupMaterial(enabled, style === 'popup' ? 'thick' : style);
+  // Domain and channel menus can use ArkUI blur before API 26. The device
+  // picker keeps its solid fallback when native immersive material is absent.
+  const fallback = !enabled || (style !== 'default' && material === undefined)
+    ? glassSurface('popup', isDark, enabled && style === 'popup') : undefined;
   return {
     systemMaterial: material,
-    backgroundColor: solid ? getTheme(isDark).surfaceSolid : undefined,
-    backgroundBlurStyle: solid ? BlurStyle.NONE : undefined,
+    backgroundColor: fallback?.fill,
+    backgroundBlurStyle: fallback === undefined ? undefined :
+      (fallback.effect === undefined ? BlurStyle.NONE : BlurStyle.COMPONENT_THICK),
     onDisappear: onDisappear
   };
 }

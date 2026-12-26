@@ -1555,8 +1555,8 @@ function testWindowLayout() {
     ['compact', false, 0, 0], ['medium', true, 208, 0], ['medium', true, 208, 0], ['expanded', true, 224, 56]
   ]);
   const desktop = [599, 600, 839, 840, 1280].map((width) => layout('2in1', width, 600));
-  assert.deepEqual(desktop.map((window) => [window.splitChannels, window.domainRailWidth]),
-    [[false, 0], [true, 0], [true, 0], [true, 64], [true, 64]]);
+  assert.deepEqual(desktop.map((window) => [window.splitChannels, window.domainRailWidth, window.channelPaneWidth]),
+    [[false, 0, 0], [true, 0, 208], [true, 0, 208], [true, 64, 224], [true, 64, 224]]);
   assert.equal(layout('2in1', 600, 359).compactHeight, true);
   assert.equal(layout('2in1', 600, 360).compactHeight, false);
   assert.equal(layout('2in1', 600, 264).hideChatNavigation, false);
@@ -1758,8 +1758,12 @@ function testWorkspaceShortcuts() {
 }
 
 function testThemeContrast() {
-  const { load } = runtime({ '@kit.ArkUI': {}, '@kit.BasicServicesKit': { deviceInfo: {} } });
-  const { getTheme, glassSurface, RoomCoverColors, MediaViewerColors } = load('common/Theme');
+  const { load } = runtime({ '@kit.ArkUI': {}, '@kit.BasicServicesKit': { deviceInfo: {} } }, {
+    canIUse: cap => cap === 'SystemCapability.ArkUI.ArkUI.Full',
+    Color: { Transparent: 'transparent' }, GradientDirection: { RightBottom: 7 }
+  });
+  const { getTheme, glassSurface, GlassSurfaceModifier, desktopCanvas, RoomCoverColors, MediaViewerColors } =
+    load('common/Theme');
   const luminance = (color) => color.slice(1).match(/../g).reduce((sum, byte, index) => {
     const srgb = Number.parseInt(byte, 16) / 255;
     const linear = srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
@@ -1779,6 +1783,43 @@ function testThemeContrast() {
   };
   for (const dark of [false, true]) {
     const theme = getTheme(dark);
+    for (const role of ['header', 'dock', 'popup']) {
+      // Keep the same host across changes to catch stale effects, edges or shadows.
+      const attrs = {};
+      const host = Object.fromEntries(['backgroundEffect', 'backgroundColor', 'borderWidth', 'borderColor', 'shadow']
+        .map(key => [key, value => { attrs[key] = value; }]));
+      for (const [enabled, blur] of [[false, true], [true, true], [false, true], [true, false]]) {
+        const surface = glassSurface(role, dark, enabled, { blur, systemMaterial: true });
+        new GlassSurfaceModifier(surface).applyNormalAttribute(host);
+        const active = enabled && blur;
+        assert.equal(attrs.backgroundColor, active ? theme.chromeGlass : theme.surfaceSolid);
+        assert.equal(attrs.borderColor, active ? theme.dockEdge : theme.border);
+        assert.equal(attrs.borderWidth, 1, 'no content shift when toggling');
+        if (active) {
+          assert.ok(attrs.backgroundEffect.radius > 0 && attrs.shadow.radius > 0);
+        } else {
+          assert.equal(surface.effect, undefined);
+          assert.equal(surface.shadow, undefined);
+          assert.equal(attrs.backgroundEffect.radius, 0);
+          assert.equal(attrs.backgroundEffect.saturation, 1);
+          assert.equal(attrs.shadow.radius, 0);
+          assert.equal(attrs.shadow.color, 'transparent');
+        }
+        for (const backdrop of ['#000000', '#FFFFFF', theme.rail, theme.tint, theme.bg]) {
+          const fill = active ? blend(attrs.backgroundColor, backdrop) : attrs.backgroundColor;
+          for (const fg of [theme.text, theme.textSecondary, theme.textMuted, theme.accent, theme.dangerForeground]) {
+            assert.ok(ratio(fg, fill) >= 4.5, `${role}: ${fg} on ${fill}`);
+          }
+          const capsule = glassSurface('selection', dark, enabled, { blur, systemMaterial: true });
+          assert.ok(ratio(theme.text, active ? blend(capsule.fill, fill) : capsule.fill) >= 4.5);
+        }
+      }
+    }
+    for (const enabled of [false, true, false]) {
+      const stops = desktopCanvas(dark, enabled).colors;
+      assert.equal(new Set(stops.map(([color]) => color)).size, enabled ? 3 : 1);
+      for (const [color] of stops) assert.ok(ratio(theme.textMuted, color) >= 4.5, 'sidebar caption contrast');
+    }
     for (const [enabled, blur] of [[true, true], [false, true], [true, false], [false, false]]) {
       const surface = role => glassSurface(role, dark, enabled, { blur, systemMaterial: true });
       const bar = surface('floatingBar'), mini = surface('miniBar'), selection = surface('selection');
