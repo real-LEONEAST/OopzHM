@@ -28,6 +28,7 @@ import {
 } from '../components/ChatImagePicker';
 import { ChatImagePreview } from '../components/ChatImagePreview';
 import { LoginForm } from '../components/LoginForm';
+import { PageNotice } from '../components/PageNotice';
 import { StartupCover } from '../components/StartupCover';
 import { VoiceGainSlider } from '../components/VoiceGainSlider';
 import { DESKTOP_BACK_TO_CHANNELS_ID, DesktopVoiceHeader } from '../components/DesktopVoiceHeader';
@@ -1454,8 +1455,20 @@ struct NativeVoice {
     try {
       await pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text));
     } catch {
-      this.getUIContext().getPromptAction().showToast({ message: '复制失败，请重试' });
+      this.showChatError('复制失败，请重试');
     }
+  }
+
+  private showChatError(message: string): void {
+    if (this.isPc) {
+      try {
+        this.getUIContext().getPromptAction().showToast({ message: message });
+        return;
+      } catch {
+        // Fall back to the desktop inline error if the prompt window isn't available.
+      }
+    }
+    this.notice = message;
   }
 
   private openChatImage(msg: ChatMessageItem, image: OopzChatAttachment): void {
@@ -1526,7 +1539,7 @@ struct NativeVoice {
     } catch (error) {
       if (interaction === this.chatInteraction) {
         this.closeChatAction();
-        this.getUIContext().getPromptAction().showToast({ message: (error as Error).message });
+        this.showChatError((error as Error).message);
       }
     }
   }
@@ -1986,7 +1999,8 @@ struct NativeVoice {
       onBackHandler: (handler: () => void) => { this.adminBack = handler; },
       onStructureChanged: (areaId: string) => { this.syncAdminChannels(areaId); },
       onClose: () => { this.closeAreaAdmin(); }
-    })
+    }).padding({ bottom: this.safeArea.contentBottom,
+      left: this.isPc ? 0 : this.safeArea.contentLeft, right: this.isPc ? 0 : this.safeArea.contentRight })
   }
 
   @Builder
@@ -2225,9 +2239,10 @@ struct NativeVoice {
     .width('100%')
     .height(50)
     .padding({
-      left: $$.pane === 'channels' && (!this.layout.splitChannels || this.layout.domainRailWidth > 0)
-        ? MOBILE_DOMAIN_RAIL_WIDTH + MOBILE_CHANNEL_PADDING + MOBILE_DOMAIN_TITLE_INDENT : 12,
-      right: 10,
+      left: this.safeArea.contentLeft + ($$.pane === 'channels' &&
+        (!this.layout.splitChannels || this.layout.domainRailWidth > 0)
+        ? MOBILE_DOMAIN_RAIL_WIDTH + MOBILE_CHANNEL_PADDING + MOBILE_DOMAIN_TITLE_INDENT : 12),
+      right: 10 + this.safeArea.contentRight,
       top: 6,
       bottom: 6
     })
@@ -2632,6 +2647,7 @@ struct NativeVoice {
         this.chatSearchPanel()
       }
       ChatTimeline({
+        notice: $notice,
         messages: this.chatMessages, scroller: this.chatScroller, count: this.chatMessageCount,
         loading: this.loadingChat, atEnd: this.chatAtEnd,
         initialIndex: this.followChatEnd ? Math.max(0, this.chatMessageCount - 1) : this.chatFirstVisible,
@@ -2660,7 +2676,7 @@ struct NativeVoice {
         onPreview: (item: ChatMessageItem, image: OopzChatAttachment) => { this.openChatImage(item, image); }
       }).width('100%').layoutWeight(1)
 
-      if (this.notice.length > 0) {
+      if (this.isPc && this.notice.length > 0) {
         Text(this.notice).fontSize(12).fontColor(getTheme(this.isDark).warn)
           .maxLines(this.layout.compactChat ? 1 : 3)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -2765,11 +2781,15 @@ struct NativeVoice {
     .width('100%')
     .height('100%')
     .padding({
-      left: this.layout.compactChat ? 8 : 16,
-      right: this.layout.compactChat ? 8 : 16,
+      left: (this.layout.compactChat ? 8 : 16) + (this.isPc || this.layout.splitChannels ? 0 : this.safeArea.contentLeft),
+      right: (this.layout.compactChat ? 8 : 16) + (this.isPc || this.layout.splitChannels ? 0 : this.safeArea.contentRight),
       top: this.layout.compactChat ? 2 : 14,
-      bottom: this.layout.compactChat ? 2 : 8
+      bottom: (this.layout.compactChat ? 2 : 8) + this.safeArea.contentBottom
     })
+    .linearGradient({ direction: GradientDirection.Bottom, colors: [
+      [getTheme(this.isDark).bg, 0.88],
+      [this.safeArea.immersive ? getTheme(this.isDark).surface : getTheme(this.isDark).bg, 1]
+    ] })
     .allowDrop([
       uniformTypeDescriptor.UniformDataType.IMAGE,
       uniformTypeDescriptor.UniformDataType.FILE,
@@ -2997,7 +3017,7 @@ struct NativeVoice {
         .border({ width: this.isPc ? 0 : 1, color: getTheme(this.isDark).borderSubtle })
         .alignItems(HorizontalAlign.Start)
 
-        if (this.callNotice.length > 0 || this.notice.length > 0) {
+        if (this.isPc && (this.callNotice.length > 0 || this.notice.length > 0)) {
           Text(this.callNotice || this.notice).fontSize(13).fontColor(getTheme(this.isDark).warn)
         }
       }
@@ -3110,8 +3130,13 @@ struct NativeVoice {
         (this.showsMobileBottomBar($$.pane) || !this.layout.hideChatNavigation))) {
         this.headerBar({ pane: $$.pane })
       }
+      if ($$.pane === 'room' && this.showsMobileBottomBar($$.pane) && this.callNotice.length > 0) {
+        Text(this.callNotice).fontSize(13).fontColor(getTheme(this.isDark).warn)
+          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .padding({ left: 16 + this.safeArea.contentLeft, right: 16 + this.safeArea.contentRight, bottom: 6 })
+      }
 
-      Column() {
+      Stack({ alignContent: Alignment.Bottom }) {
         if ($$.pane === 'account') {
           AccountPanel({
             embedded: true,
@@ -3153,9 +3178,16 @@ struct NativeVoice {
         } else {
           this.roomDetailPane()
         }
+        if ($$.pane === this.mobilePane && $$.pane !== 'account' && this.showsMobileBottomBar($$.pane) &&
+          ($$.pane === 'room' || this.channelCards.length > 0) && this.notice.length > 0) {
+          PageNotice({ message: $notice })
+        }
       }
       .width('100%')
       .layoutWeight(1)
+      // A single-pane chat paints to the window edges and pads its own controls.
+      .padding(this.layout.splitChannels || this.showsMobileBottomBar($$.pane)
+        ? { left: this.safeArea.contentLeft, right: this.safeArea.contentRight } : 0)
 
       if (this.showsMobileBottomBar($$.pane)) {
         BottomBar({
@@ -3216,8 +3248,9 @@ struct NativeVoice {
           }
         }
       }.width('100%').height('100%')
-        .padding({ left: this.showLogin ? 0 : this.safeArea.contentLeft,
-          right: this.showLogin ? 0 : this.safeArea.contentRight })
+        .padding({ top: this.showLogin ? 0 : this.safeArea.contentTop,
+          left: this.isPc && !this.showLogin ? this.safeArea.contentLeft : 0,
+          right: this.isPc && !this.showLogin ? this.safeArea.contentRight : 0 })
         .enabled(!this.hasChatAction())
         .accessibilityLevel(this.hasChatAction() ? 'no-hide-descendants' : 'auto')
       if (this.previewImage !== undefined) {

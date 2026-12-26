@@ -20,11 +20,12 @@ struct Account {
         }
         .width('100%')
         .layoutWeight(1)
+        .padding({ left: this.safeArea.contentLeft, right: this.safeArea.contentRight })
         BottomBar({ active: 'account', showMiniBar: true })
       }
       .width('100%')
       .height('100%')
-      .padding({ left: this.safeArea.contentLeft, right: this.safeArea.contentRight })
+      .padding({ top: this.safeArea.contentTop })
     }
     .width('100%')
     .height('100%')

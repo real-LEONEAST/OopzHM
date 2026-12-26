@@ -638,13 +638,14 @@ async function testChatTimeline() {
 }
 
 function testWindowLayout() {
-  const { load } = runtime({
-    '@kit.ArkUI': { window: { AvoidAreaType: {} } },
+  const types = { TYPE_SYSTEM: 0, TYPE_NAVIGATION_INDICATOR: 1, TYPE_CUTOUT: 2, TYPE_KEYBOARD: 3 };
+  const { load, storage } = runtime({
+    '@kit.ArkUI': { window: { AvoidAreaType: types } },
     '@kit.BasicServicesKit': { deviceInfo: { deviceType: 'tablet' } },
     '@kit.PerformanceAnalysisKit': logger
   });
   const { resolveWindowLayout: layout } = load('common/LayoutBreakpoints');
-  const { WindowSafeAreaState } = load('common/WindowSafeArea');
+  const { WindowSafeAreaState, windowSafeArea } = load('common/WindowSafeArea');
   const edges = { top: 0, right: 0, bottom: 0, left: 0 };
   const viewport = new WindowSafeAreaState(880, 600, { ...edges, top: 18 },
     { ...edges, right: 24, bottom: 24 }, { ...edges, left: 30 }, { ...edges, bottom: 334 });
@@ -652,6 +653,57 @@ function testWindowLayout() {
   assert.equal(layout('tablet', viewport.contentWidth, viewport.contentHeight).domainRailWidth, 0,
     'insets can fold the domain rail without closing the channel pane');
   assert.equal(layout('tablet', viewport.contentWidth, viewport.contentHeight).compactChat, true);
+
+  const listeners = new Map();
+  const bars = [];
+  const area = (top = 0, bottom = 0, left = 0) => ({
+    topRect: { top: 0, height: top }, bottomRect: { top: 1080 - bottom, height: bottom },
+    leftRect: { left: 0, width: left }, rightRect: { left: 0, width: 0 }
+  });
+  const areas = [area(120, 42), area(0, 84), area(108), area()];
+  const mainWindow = {
+    on: (event, listener) => listeners.set(event, listener),
+    off: (event, listener) => { assert.equal(listener, listeners.get(event)); listeners.delete(event); },
+    getUIContext: () => ({ px2vp: px => px / 3 }),
+    getWindowProperties: () => ({ windowRect: { width: 1080, height: 2400 } }),
+    getWindowAvoidArea: type => areas[type]
+  };
+  const geometry = () => {
+    const state = storage.get('oopzWindowSafeArea');
+    return [state.contentWidth, state.contentHeight, state.contentLeft, state.contentTop, state.contentBottom];
+  };
+  const refreshBars = () => bars.push(windowSafeArea.systemBarProperties('#FAF9F6', '#FF202628'));
+  windowSafeArea.attach(mainWindow, refreshBars);
+  assert.deepEqual(geometry(), [360, 732, 0, 0, 0], 'ArkUI default or failed fullscreen must not double-pad');
+  assert.equal(windowSafeArea.systemBarProperties('#FAF9F6', '#FF202628').statusBarColor, '#FAF9F6');
+  windowSafeArea.setImmersive({});
+  assert.deepEqual(geometry(), [360, 732, 0, 0, 0], 'a stale window cannot switch the active layout');
+  windowSafeArea.setImmersive(mainWindow);
+  assert.deepEqual(geometry(), [360, 732, 0, 40, 28], 'convert px once and take the largest inset per edge');
+  refreshBars();
+  windowSafeArea.setMediaPreview(true);
+  windowSafeArea.setMediaPreview(false);
+  assert.deepEqual(bars.map(bar => [bar.statusBarColor, bar.navigationBarColor, bar.statusBarContentColor,
+    bar.navigationBarContentColor]), ['#FF202628', '#FFFFFFFF', '#FF202628'].map(content =>
+    ['#00000000', '#00000000', content, content]));
+  const change = (type, value) => listeners.get('avoidAreaChange')({ type, area: value });
+  change(types.TYPE_KEYBOARD, area(0, 900));
+  assert.deepEqual(geometry(), [360, 460, 0, 40, 0], 'RESIZE and gesture regions overlap');
+  change(types.TYPE_KEYBOARD, area());
+  assert.deepEqual(geometry(), [360, 732, 0, 40, 28], 'keyboard close restores the dock');
+  listeners.get('windowSizeChange')({ width: 2400, height: 1080 });
+  change(types.TYPE_CUTOUT, {
+    ...area(), topRect: { top: 30, height: 105 }, bottomRect: { top: 984, height: 60 },
+    leftRect: { left: 30, width: 60 }
+  });
+  assert.deepEqual(geometry(), [770, 283, 30, 45, 32], 'rotation updates all cutout edges');
+  change(types.TYPE_CUTOUT, { ...area(), rightRect: { left: 2280, width: 84 } });
+  assert.deepEqual(geometry(), [760, 292, 0, 40, 28], 'include the gap beyond a right-hand camera island');
+  windowSafeArea.refresh();
+  assert.deepEqual(geometry(), [360, 732, 0, 40, 28], 'foreground re-reads geometry');
+  windowSafeArea.detach();
+  assert.equal(listeners.size, 0);
+  assert.deepEqual(geometry(), [0, 0, 0, 0, 0]);
 
   for (const width of [360, 680, 900]) {
     assert.equal(layout('phone', width, 700).splitChannels, false, 'phone keeps the Navigation stack');
@@ -690,7 +742,14 @@ function testWindowLayout() {
   assert.match(page, /private mobileShell[\s\S]*?if \(this\.showsMobileCallCapsule\(\$\$\.pane\) \|\|[\s\S]*?this\.headerBar/);
   assert.match(page, /if \(this\.showsMobileBottomBar\(\$\$\.pane\)\) \{\s*BottomBar\(\{[\s\S]*?showMiniBar: false/);
   assert.match(page, /private showsMobileBottomBar\(pane: MobilePane\): boolean \{\s*return pane !== 'room' \|\| this\.selectedChannelObj\?\.type !== 'TEXT';/);
-  console.log('LayoutBreakpoints: usable viewport, desktop sidebar and narrow caption, mobile call capsule and chat footer passed');
+  const mobile = page.slice(page.indexOf('private mobileShell('), page.indexOf('private mobileDestination('));
+  assert.match(mobile, /Stack\(\{ alignContent: Alignment.Bottom \}\)[\s\S]*PageNotice\([\s\S]*\.layoutWeight\(1\)[\s\S]*BottomBar\(/);
+  assert.doesNotMatch(mobile.slice(mobile.indexOf('BottomBar({')), /[Nn]otice|[Tt]oast|[Bb]anner/,
+    'no status row below mobile navigation');
+  const notice = readFileSync(join(sources, 'components/PageNotice.ets'), 'utf8');
+  assert.match(notice, /hitTestBehavior\(HitTestMode.None\)/);
+  assert.match(notice, /aboutToDisappear\(\): void \{\s*clearTimeout\(this.timer\)/);
+  console.log('Layout: insets, keyboard, system bars, desktop sidebar, mobile notices and chat footer passed');
 }
 
 function testWorkspaceShortcuts() {

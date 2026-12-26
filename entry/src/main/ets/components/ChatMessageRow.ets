@@ -410,7 +410,8 @@ export struct ChatMessageActions {
       if (this.confirming) {
         Column() { this.confirmation() }
           .width('100%')
-          .padding({ left: this.safeArea.contentLeft, right: this.safeArea.contentRight })
+          .padding({ left: this.safeArea.contentLeft, right: this.safeArea.contentRight,
+            top: this.safeArea.contentTop, bottom: this.safeArea.contentBottom })
       } else if (this.isDesktop) {
         Column() { this.menu() }
           .width(this.menuWidth())
@@ -421,7 +422,8 @@ export struct ChatMessageActions {
           })
       } else {
         Column() { this.menu() }.width('100%')
-          .padding({ left: 10 + this.safeArea.contentLeft, right: 10 + this.safeArea.contentRight, bottom: 10 })
+          .padding({ left: 10 + this.safeArea.contentLeft, right: 10 + this.safeArea.contentRight,
+            bottom: 10 + this.safeArea.contentBottom })
       }
     }.width('100%').height('100%').id(MENU_OVERLAY).focusable(true)
       .onAreaChange((_previous: Area, area: Area) => {

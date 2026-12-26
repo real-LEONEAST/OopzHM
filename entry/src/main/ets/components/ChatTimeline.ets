@@ -2,9 +2,11 @@ import { getTheme } from '../common/Theme';
 import type { OopzChatAttachment } from '../oopz/OopzSession';
 import { ChatMessageDataSource, ChatMessageItem } from './ChatMessageDataSource';
 import { ChatMessageRow } from './ChatMessageRow';
+import { PageNotice } from './PageNotice';
 
 @Component
 export struct ChatTimeline {
+  @Link notice: string;
   @Prop count: number = 0;
   @Prop loading: boolean = false;
   @Prop atEnd: boolean = true;
@@ -24,7 +26,8 @@ export struct ChatTimeline {
   onPreview: (item: ChatMessageItem, image: OopzChatAttachment) => void = () => {};
   private userScrolling: boolean = false;
 
-  build() {
+  @Builder
+  private timeline() {
     if (this.count === 0) {
       Column() {
         Text(this.loading ? '正在拉取频道消息…' : '暂时还没有聊天消息')
@@ -78,5 +81,14 @@ export struct ChatTimeline {
         }
       }.width('100%').height('100%')
     }
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Top }) {
+      this.timeline()
+      if (!this.isDesktop && this.notice.length > 0) {
+        PageNotice({ message: $notice })
+      }
+    }.width('100%').height('100%').clip(true)
   }
 }

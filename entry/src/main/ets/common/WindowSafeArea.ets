@@ -35,12 +35,13 @@ export class WindowSafeAreaState {
   readonly keyboard: WindowInsets;
   readonly titleButtons: window.TitleButtonRect;
   readonly captionMerged: boolean;
+  readonly immersive: boolean;
 
   constructor(
     width: number = 0, height: number = 0, system: WindowInsets = EMPTY_INSETS,
     navigationIndicator: WindowInsets = EMPTY_INSETS, cutout: WindowInsets = EMPTY_INSETS,
     keyboard: WindowInsets = EMPTY_INSETS, titleButtons: window.TitleButtonRect = EMPTY_TITLE_BUTTONS,
-    captionMerged: boolean = false
+    captionMerged: boolean = false, immersive: boolean = false
   ) {
     this.width = width;
     this.height = height;
@@ -50,31 +51,42 @@ export class WindowSafeAreaState {
     this.keyboard = keyboard;
     this.titleButtons = titleButtons;
     this.captionMerged = captionMerged;
+    this.immersive = immersive;
   }
 
-  // ArkUI handles system and navigation insets. Add the uncovered part of the cutout.
+  // layout* is already reserved by ArkUI. Only the remaining content* belongs in padding.
   get contentLeft(): number {
-    return Math.max(0, this.cutout.left - this.layoutLeft);
+    return Math.max(this.system.left, this.navigationIndicator.left, this.cutout.left) - this.layoutLeft;
   }
 
   get contentRight(): number {
-    return Math.max(0, this.cutout.right - this.layoutRight);
+    return Math.max(this.system.right, this.navigationIndicator.right, this.cutout.right) - this.layoutRight;
+  }
+
+  get contentTop(): number {
+    return Math.max(this.system.top, this.navigationIndicator.top, this.cutout.top) - this.layoutTop;
+  }
+
+  get contentBottom(): number {
+    // RESIZE already ends the page at the keyboard. Never stack the gesture inset on top of it.
+    const edge = Math.max(this.system.bottom, this.navigationIndicator.bottom, this.cutout.bottom);
+    return Math.max(0, edge - Math.max(this.layoutBottom, this.keyboard.bottom));
   }
 
   get layoutLeft(): number {
-    return Math.max(this.system.left, this.navigationIndicator.left);
+    return this.immersive ? 0 : Math.max(this.system.left, this.navigationIndicator.left);
   }
 
   get layoutRight(): number {
-    return Math.max(this.system.right, this.navigationIndicator.right);
+    return this.immersive ? 0 : Math.max(this.system.right, this.navigationIndicator.right);
   }
 
   get layoutTop(): number {
-    return Math.max(this.system.top, this.navigationIndicator.top);
+    return this.immersive ? 0 : Math.max(this.system.top, this.navigationIndicator.top);
   }
 
   get layoutBottom(): number {
-    return Math.max(this.system.bottom, this.navigationIndicator.bottom);
+    return this.immersive ? 0 : Math.max(this.system.bottom, this.navigationIndicator.bottom);
   }
 
   get contentWidth(): number {
@@ -82,7 +94,8 @@ export class WindowSafeAreaState {
   }
 
   get contentHeight(): number {
-    return Math.max(0, this.height - this.layoutTop - Math.max(this.layoutBottom, this.keyboard.bottom));
+    return Math.max(0, this.height - this.layoutTop - this.contentTop -
+      Math.max(this.layoutBottom, this.keyboard.bottom) - this.contentBottom);
   }
 
   get captionRight(): number {
@@ -96,6 +109,9 @@ export class WindowSafeAreaState {
 
 class WindowSafeArea {
   private mainWindow?: window.Window;
+  private immersive: boolean = false;
+  private mediaPreview: boolean = false;
+  private refreshBars?: () => void;
   private size?: window.Size;
   private readonly areas: Map<window.AvoidAreaType, window.AvoidArea> = new Map();
   private titleButtons: window.TitleButtonRect = EMPTY_TITLE_BUTTONS;
@@ -119,10 +135,32 @@ class WindowSafeArea {
     this.publish();
   };
 
-  attach(mainWindow: window.Window): void {
+  setImmersive(mainWindow: window.Window): void {
+    if (this.mainWindow !== mainWindow) return;
+    this.immersive = true;
+    this.refresh();
+  }
+
+  setMediaPreview(visible: boolean): void {
+    if (!this.immersive || visible === this.mediaPreview) return;
+    this.mediaPreview = visible;
+    this.refreshBars?.();
+  }
+
+  systemBarProperties(bg: string, text: string): window.SystemBarProperties {
+    const background = this.immersive ? '#00000000' : bg;
+    const content = this.mediaPreview ? '#FFFFFFFF' : text;
+    return {
+      statusBarColor: background, statusBarContentColor: content,
+      navigationBarColor: background, navigationBarContentColor: content
+    };
+  }
+
+  attach(mainWindow: window.Window, refreshBars?: () => void): void {
     if (this.mainWindow === mainWindow) return;
     this.detach();
     this.mainWindow = mainWindow;
+    this.refreshBars = refreshBars;
     this.supportsCaption = deviceInfo.deviceType === '2in1' && hasSystemCapability(WINDOW_SESSION_CAPABILITY);
     this.subscribe(() => mainWindow.on('avoidAreaChange', this.onAvoidAreaChange),
       () => mainWindow.off('avoidAreaChange', this.onAvoidAreaChange));
@@ -185,6 +223,9 @@ class WindowSafeArea {
     this.unsubscribers.length = 0;
     this.restoreCaption(this.mainWindow);
     this.mainWindow = undefined;
+    this.immersive = false;
+    this.mediaPreview = false;
+    this.refreshBars = undefined;
     this.size = undefined;
     this.areas.clear();
     this.titleButtons = EMPTY_TITLE_BUTTONS;
@@ -226,6 +267,20 @@ class WindowSafeArea {
   private insets(type: window.AvoidAreaType, ui: UIContext): WindowInsets {
     const area = this.areas.get(type);
     if (area === undefined) return EMPTY_INSETS;
+    if (type === window.AvoidAreaType.TYPE_CUTOUT) {
+      // A camera island can start inside the display. Avoid up to its inner edge,
+      // including the gap between the island and the corresponding window edge.
+      const top = area.topRect;
+      const left = area.leftRect;
+      const right = area.rightRect;
+      const bottom = area.bottomRect;
+      return {
+        top: ui.px2vp(top.height > 0 ? Math.max(0, top.top + top.height) : 0),
+        left: ui.px2vp(left.width > 0 ? Math.max(0, left.left + left.width) : 0),
+        right: ui.px2vp(right.width > 0 ? Math.max(right.width, (this.size?.width ?? 0) - right.left) : 0),
+        bottom: ui.px2vp(bottom.height > 0 ? Math.max(bottom.height, (this.size?.height ?? 0) - bottom.top) : 0)
+      };
+    }
     return {
       top: ui.px2vp(area.topRect.height),
       right: ui.px2vp(area.rightRect.width),
@@ -245,7 +300,7 @@ class WindowSafeArea {
         this.insets(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR, ui),
         this.insets(window.AvoidAreaType.TYPE_CUTOUT, ui),
         this.insets(window.AvoidAreaType.TYPE_KEYBOARD, ui),
-        this.titleButtons, this.originalCaptionHeight !== undefined
+        this.titleButtons, this.originalCaptionHeight !== undefined, this.immersive
       ));
     } catch {
       // The UI context can be unavailable before loadContent and during teardown.
