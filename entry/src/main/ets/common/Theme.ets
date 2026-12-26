@@ -26,6 +26,11 @@ export interface ThemePalette {
   warn: string;
   warnSoft: string;
   shadowColor: string;
+  dockGlass: string;
+  dockEdge: string;
+  dockAccent: string;
+  dockSelection: string;
+  dockSelectionEdge: string;
   isDark: boolean;
 }
 
@@ -53,6 +58,11 @@ export const DARK_THEME: ThemePalette = {
   warn: '#F0C17C',
   warnSoft: '#3F3428',
   shadowColor: '#42000000',
+  dockGlass: '#B821272C',
+  dockEdge: '#52FFFFFF',
+  dockAccent: '#BEF6E3',
+  dockSelection: '#9922574B',
+  dockSelectionEdge: '#42BAFFEA',
   isDark: true
 };
 
@@ -80,6 +90,11 @@ export const LIGHT_THEME: ThemePalette = {
   warn: '#8A591F',
   warnSoft: '#F5EADB',
   shadowColor: '#1A0F172A',
+  dockGlass: '#C2FFFFFF',
+  dockEdge: '#EDFFFFFF',
+  dockAccent: '#095043',
+  dockSelection: '#B3C0E9DC',
+  dockSelectionEdge: '#702B886B',
   isDark: false
 };
 

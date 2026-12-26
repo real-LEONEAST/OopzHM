@@ -413,8 +413,9 @@ async function testContinuationLaunch() {
   const page = pageMethods(ts, 'pages/NativeVoice', [
     'applyLaunch', 'loadAreas', 'selectArea', 'pickDefaultChannel', 'selectChannel',
     'restoreFromContinuation', 'failContinuation', 'isInCall', 'isViewingActiveRoom',
-    'showsMobileCallCapsule', 'showsMobileBottomBar', 'mobileDockVisible'
-  ], { joinedArea: load('oopz/OopzDiscovery').joinedArea, CallState: callState, TAG: '', ...logger });
+    'showsMobileCallCapsule', 'showsMobileBottomBar', 'mobileDockVisible', 'mobileDockHeight'
+  ], { BottomBarLayout: load('common/LayoutBreakpoints').BottomBarLayout,
+    joinedArea: load('oopz/OopzDiscovery').joinedArea, CallState: callState, TAG: '', ...logger });
   Object.assign(page, {
     activePage: true, signedIn: true, state: callState.IDLE, continuation: coordinator, navigationRevision: 0,
     areaRead: 0, selectedAreaId: '', selectedChannelId: '',
@@ -477,15 +478,27 @@ async function testContinuationLaunch() {
   assert.equal(joins.length, 2);
   Object.assign(page, { state: callState.CONNECTED, callAreaId: area.areaId, callChannelId: channel.channelId,
     muted: false, speakerMuted: false, mobilePane: 'room', selectedChannelObj: channel, isPc: false,
-    safeArea: { keyboard: { bottom: 0 } } });
+    safeArea: { keyboard: { bottom: 0 }, contentBottom: 24 } });
   assert.equal(page.mobileDockVisible('room'), true, 'a resumed audio room keeps its navigation');
+  assert.equal(page.mobileDockHeight('room'), 80, 'resumed audio members clear one capsule');
   assert.equal(page.showsMobileCallCapsule('room'), false, 'no return shortcut inside the active room');
   assert.equal(page.showsMobileCallCapsule('account'), true, 'the account header returns to the resumed call');
   page.safeArea.keyboard.bottom = 300;
   assert.equal(page.mobileDockVisible('discover'), false, 'keyboard hides the dock during discovery');
+  assert.equal(page.mobileDockHeight('discover'), 0, 'no stale overlay space while searching');
   assert.equal(page.showsMobileCallCapsule('discover'), true, 'the call remains reachable from the header');
   page.safeArea.keyboard.bottom = 0;
   assert.equal(page.mobileDockVisible('account'), true);
+  assert.equal(page.mobileDockHeight('account'), 80, 'the header returns to the call without a second mini bar');
+  const account = pageMethods(ts, 'pages/Account', ['dockHeight'],
+    { BottomBarLayout: load('common/LayoutBreakpoints').BottomBarLayout });
+  Object.assign(account, { inCall: true, safeArea: page.safeArea });
+  assert.equal(account.dockHeight(), 128, 'standalone account reserves the mini bar and gap once');
+  page.safeArea.keyboard.bottom = 300;
+  assert.equal(account.dockHeight(), 0);
+  page.safeArea.keyboard.bottom = 0;
+  account.inCall = false;
+  assert.equal(account.dockHeight(), 80);
   const changes = [];
   Object.assign(page.voice, {
     toggleMicrophone: () => changes.push('mic'),

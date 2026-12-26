@@ -9,8 +9,8 @@ const MIN_CHAT_NAVIGATION_HEIGHT = 168;
 
 export const MOBILE_DOMAIN_RAIL_WIDTH = 56;
 
-// The dock occupies its own row. Only the fade extends into the scroll viewport,
-// so scroll content reserves the fade, never another copy of the dock or inset.
+// The dock overlays the viewport. Add its height once to the scroll content's
+// normal end spacing, never to the viewport itself.
 export class BottomBarLayout {
   static readonly tabHeight: number = 42;
   static readonly tabPadding: number = 4;
@@ -18,7 +18,6 @@ export class BottomBarLayout {
   static readonly miniCallHeight: number = 40;
   static readonly miniCallGap: number = 8;
   static readonly topGap: number = 6;
-  static readonly fadeHeight: number = 20;
 
   static bottomPadding(contentBottom: number): number {
     return Math.max(12, contentBottom);

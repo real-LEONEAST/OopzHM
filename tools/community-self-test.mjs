@@ -366,7 +366,7 @@ async function testDiscoveryNavigation() {
     assert.match(body, /ForEach\(this\.areas,[\s\S]*?\}, \(area: OopzArea\) => [^\n]+\n\s*this\.discoveryEntry\(\)\s*\}/,
       rail + ' ends the area list with the discovery button');
     if (rail === 'mobileDomainRail') {
-      assertPageOrder(body, 'this.discoveryEntry()', 'bottom: this.mobileDockVisible($$.pane) ? BottomBarLayout.fadeHeight',
+      assertPageOrder(body, 'this.discoveryEntry()', 'bottom: this.mobilePaneInset($$.pane, true) + 10',
         '.layoutWeight(1)');
     } else {
       assert.doesNotMatch(body, /contentBottom|BottomBarLayout/, 'desktop shell already owns the safe area');
@@ -374,18 +374,22 @@ async function testDiscoveryNavigation() {
   }
   const mobile = pageMethodSource(source, 'mobileShell');
   assert.equal(mobile.split('this.mobileChannels({ pane: $$.pane })').length - 1, 2, 'single and split panes');
-  assertPageOrder(pageMethodSource(source, 'mobileChannels'), 'this.mobileDomainRail({ pane: $$.pane })',
-    'this.mobileChannelBrowser({ pane: $$.pane })', 'this.discoveryEntry(true)', 'domainRailWidth === 0 &&',
-    'this.mobileDockVisible($$.pane) ? BottomBarLayout.fadeHeight : 0', 'if (this.mobileDockVisible($$.pane)) { BottomBarFade() }');
-  assertPageOrder(pageMethodSource(source, 'mobileChannelBrowser'), 'this.mobileChannelRow(',
-    'bottom: this.layout.splitChannels && this.layout.domainRailWidth === 0 ? 8 :',
-    'this.mobileDockVisible($$.pane) ? BottomBarLayout.fadeHeight');
+  const channels = pageMethodSource(source, 'mobileChannels');
+  assertPageOrder(channels, 'this.mobileDomainRail({ pane: $$.pane })', 'Stack({ alignContent: Alignment.Bottom })',
+    'this.mobileChannelBrowser({ pane: $$.pane })', 'this.layout.domainRailWidth === 0', 'this.discoveryEntry(true)',
+    '.margin({ bottom: this.mobilePaneInset($$.pane, true) + COMPACT_DISCOVERY_GAP })', '.hitTestBehavior(HitTestMode.None)');
+  assert.doesNotMatch(channels, /\.padding\(|BottomBarFade/, 'the fixed plus floats above a full-height browser');
+  assertPageOrder(pageMethodSource(source, 'mobileChannelBrowser'), 'Scroll(this.channelScroller)', 'this.mobileChannelRow(',
+    'bottom: this.mobilePaneInset($$.pane, true) + (this.layout.splitChannels && this.layout.domainRailWidth === 0 ?',
+    'COMPACT_DISCOVERY_SIZE + 2 * COMPACT_DISCOVERY_GAP : 12)', ".height('100%')");
   const discovery = readFileSync(join(sources, 'components/DiscoveryPanel.ets'), 'utf8');
-  assert.match(pageMethodSource(source, 'discoveryPanel'), /bottomBarVisible: this\.mobileDockVisible\('discover'\)/);
+  assert.match(pageMethodSource(source, 'discoveryPanel'), /bottomInset: this\.mobilePaneInset\('discover'\)/);
   assertPageOrder(pageMethodSource(discovery, 'browse'), 'Scroll() { Column', 'this.find()', 'this.resultsList()',
-    'bottom: this.bottomBarVisible ? BottomBarLayout.fadeHeight', '.layoutWeight(1)');
-  assert.match(pageMethodSource(discovery, 'build'), /BottomBarFade\(\)[^]*this\.previewCard\(/, 'preview above fade');
-  assert.match(pageMethodSource(discovery, 'previewCard'), /Scroll\(\)[^]*加入该域[^]*maxHeight: '92%'/);
+    'bottom: this.bottomInset + AppSpacing.card', '.layoutWeight(1)');
+  assertPageOrder(pageMethodSource(discovery, 'build'), 'this.browse()', 'if (this.preview)', 'DIALOG_SCRIM',
+    'this.dismissPreview()', 'this.previewCard(');
+  assertPageOrder(pageMethodSource(discovery, 'previewCard'), 'Scroll()', '加入该域', "maxHeight: '92%'",
+    '.padding({ bottom: this.bottomInset })');
   assert.match(pageMethodSource(source, 'mobileDestination'), /if \(name === 'admin'\) \{\s*this\.adminPanel\(\)\s*\} else/);
   assert.match(pageMethodSource(source, 'adminPanel'), /bottom: this\.isPc \? 0 : this\.safeArea\.contentBottom/);
   const admin = readFileSync(join(sources, 'components/AreaAdminPanel.ets'), 'utf8');

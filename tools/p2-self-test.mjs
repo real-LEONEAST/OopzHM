@@ -1384,20 +1384,20 @@ function testWindowLayout() {
   });
   const { BottomBarLayout: dock, MOBILE_DOMAIN_RAIL_WIDTH, resolveWindowLayout: layout } = load('common/LayoutBreakpoints');
   const { WindowSafeAreaState, windowSafeArea } = load('common/WindowSafeArea');
-  const shell = pageMethods(ts, 'pages/NativeVoice', ['showsMobileBottomBar', 'mobileDockVisible']);
+  const shell = pageMethods(ts, 'pages/NativeVoice',
+    ['showsMobileBottomBar', 'mobileDockVisible', 'mobileDockHeight', 'mobilePaneInset'], { BottomBarLayout: dock });
   shell.isPc = false;
-  const clearance = (pane, miniCall = false) => {
+  shell.layout = layout('phone', 360, 732);
+  const clearance = (pane, sidebar = false) => {
     shell.safeArea = storage.get('oopzWindowSafeArea');
-    const inset = shell.safeArea.contentBottom;
-    return shell.mobileDockVisible(pane) ? dock.height(inset, miniCall) + dock.fadeHeight : inset;
+    return shell.mobilePaneInset(pane, sidebar);
   };
   assert.equal(dock.capsuleHeight, 42 + 2 * 4);
   assert.equal(dock.topGap, 6);
-  assert.equal(dock.fadeHeight, 20);
   for (const inset of [0, 8, 12, 20, 31.5]) {
     for (const miniCall of [false, true]) {
-      assert.equal(dock.height(inset, miniCall) + dock.fadeHeight,
-        50 + 6 + 20 + Math.max(12, inset) + (miniCall ? 40 + 8 : 0), 'reserve each region once');
+      assert.equal(dock.height(inset, miniCall),
+        50 + 6 + Math.max(12, inset) + (miniCall ? 40 + 8 : 0), 'reserve each overlay region once');
     }
   }
   const edges = { top: 0, right: 0, bottom: 0, left: 0 };
@@ -1429,20 +1429,34 @@ function testWindowLayout() {
   const refreshBars = () => bars.push(windowSafeArea.systemBarProperties('#FAF9F6', '#FF202628'));
   windowSafeArea.attach(mainWindow, refreshBars);
   assert.deepEqual(geometry(), [360, 732, 0, 0, 0], 'ArkUI default or failed fullscreen must not double-pad');
-  assert.equal(clearance('channels'), 88, 'fallback uses the minimum gap above the system-managed edge');
+  assert.equal(clearance('channels'), 68, 'fallback uses the minimum gap above the system-managed edge');
   assert.equal(windowSafeArea.systemBarProperties('#FAF9F6', '#FF202628').statusBarColor, '#FAF9F6');
   windowSafeArea.setImmersive({});
   assert.deepEqual(geometry(), [360, 732, 0, 0, 0], 'a stale window cannot switch the active layout');
   windowSafeArea.setImmersive(mainWindow);
   assert.deepEqual(geometry(), [360, 732, 0, 40, 28], 'convert px once and take the largest inset per edge');
   shell.selectedChannelObj = { type: 'TEXT' };
-  for (const pane of ['channels', 'discover', 'account']) assert.equal(clearance(pane), 104);
-  assert.equal(clearance('room'), 28, 'text chat only needs the gesture inset');
+  for (const pane of ['channels', 'discover', 'account']) assert.equal(clearance(pane), 84);
+  assert.equal(clearance('room'), 0, 'text chat pads its composer separately');
   shell.selectedChannelObj = { type: 'VOICE' };
-  assert.equal(clearance('room'), 104);
-  assert.equal(clearance('account', true), 152, 'standalone account includes the mini-call row');
+  assert.equal(clearance('room'), 84);
+  for (const width of [639, 640, 839, 840, 1280]) {
+    shell.layout = layout('tablet', width, 600);
+    for (const grip of ['left', 'center', 'right']) {
+      shell.handGrip = grip;
+      const insets = width < 640 ? [84, 84] : grip === 'left' ? [84, 28] : [28, 84];
+      for (const pane of ['channels', 'discover', 'room']) {
+        assert.deepEqual([clearance(pane, true), clearance(pane)], insets, [width, grip, pane].join('/'));
+      }
+      assert.equal(clearance('account'), 84, 'account replaces both panes');
+      shell.selectedChannelObj = { type: 'TEXT' };
+      assert.deepEqual([clearance('room', true), clearance('room')], [0, 0], 'no dock over a chat');
+      shell.selectedChannelObj = { type: 'VOICE' };
+    }
+  }
+  shell.layout = layout('phone', 360, 732);
   shell.isPc = true;
-  assert.equal(clearance('account'), 28, 'desktop shell owns the inset without a dock');
+  assert.equal(clearance('account'), 0, 'desktop shell owns the inset without a dock');
   shell.isPc = false;
   refreshBars();
   windowSafeArea.setMediaPreview(true);
@@ -1456,14 +1470,14 @@ function testWindowLayout() {
   for (const pane of ['account', 'discover', 'channels', 'room']) assert.equal(clearance(pane), 0);
   change(types.TYPE_KEYBOARD, area());
   assert.deepEqual(geometry(), [360, 732, 0, 40, 28], 'keyboard close restores the dock');
-  assert.equal(clearance('discover'), 104);
+  assert.equal(clearance('discover'), 84);
   listeners.get('windowSizeChange')({ width: 2400, height: 1080 });
   change(types.TYPE_CUTOUT, {
     ...area(), topRect: { top: 30, height: 105 }, bottomRect: { top: 984, height: 60 },
     leftRect: { left: 30, width: 60 }
   });
   assert.deepEqual(geometry(), [770, 283, 30, 45, 32], 'rotation updates all cutout edges');
-  assert.equal(clearance('account'), 108, 'cutout replaces, rather than adds to, the gesture inset');
+  assert.equal(clearance('account'), 88, 'cutout replaces, rather than adds to, the gesture inset');
   change(types.TYPE_CUTOUT, { ...area(), rightRect: { left: 2280, width: 84 } });
   assert.deepEqual(geometry(), [760, 292, 0, 40, 28], 'include the gap beyond a right-hand camera island');
   windowSafeArea.refresh();
@@ -1528,7 +1542,7 @@ function testWindowLayout() {
   assert.doesNotMatch(page, /sys\.symbol\.discover|joinAreaEntry|findAreaOpen/);
   assert.match(page, /private discoveryEntry[\s\S]*?sys\.symbol\.plus[\s\S]*?this\.toggleDiscovery\(\)/);
   assert.match(pageMethodSource(page, 'mobileChannels'),
-    /this\.mobileChannelBrowser\([^\n]+\s*if \(this\.layout\.splitChannels && this\.layout\.domainRailWidth === 0\) \{ this\.discoveryEntry\(true\)/);
+    /this\.mobileChannelBrowser\([^\n]+\s*if \(this\.layout\.splitChannels && this\.layout\.domainRailWidth === 0\) \{\s*Row\(\) \{ this\.discoveryEntry\(true\)/);
   assert.match(desktopShell, /this\.discoveryEntry\(true\)\s*this\.desktopUserButton/);
   assert.match(page, /private desktopChannelPane[\s\S]*?if \(!this\.layout\.splitChannels\) \{[^]*?this\.discoveryEntry\(true\)/);
   const discovery = readFileSync(join(sources, 'components/DiscoveryPanel.ets'), 'utf8');
@@ -1587,13 +1601,43 @@ function testWindowLayout() {
       'avatars and discovery scroll together from the top');
   }
   assert.match(page, /if \(result === PasteButtonOnClickResult\.SUCCESS\) \{\s*this\.pasteChatImageFromClipboard\(\);/);
-  assert.match(mobile, /Stack\(\{ alignContent: Alignment.Bottom \}\)[\s\S]*PageNotice\([\s\S]*\.layoutWeight\(1\)[\s\S]*BottomBar\(/);
+  assert.match(mobile, /Stack\(\{ alignContent: Alignment.Bottom \}\)[\s\S]*PageNotice\([\s\S]*BottomBar\([\s\S]*\.layoutWeight\(1\)/);
   assert.doesNotMatch(mobile.slice(mobile.indexOf('BottomBar({')), /[Nn]otice|[Tt]oast|[Bb]anner/,
     'no status row below mobile navigation');
   const notice = readFileSync(join(sources, 'components/PageNotice.ets'), 'utf8');
   assert.match(notice, /hitTestBehavior\(HitTestMode.None\)/);
   assert.match(notice, /aboutToDisappear\(\): void \{\s*clearTimeout\(this.timer\)/);
   console.log('Layout: insets, keyboard, system bars, desktop sidebar, mobile notices and chat footer passed');
+}
+
+function testDockInteraction() {
+  const TouchType = { Down: 0, Up: 1, Cancel: 2 };
+  const HorizontalAlign = { Start: 0, Center: 1, End: 2 };
+  const locks = [], tabs = [];
+  const bar = pageMethods(ts, 'components/BottomBar', ['go', 'alignOfGrip', 'handleDockTouch', 'releaseDockGrip',
+    'aboutToDisappear', 'openActiveRoom'], { TouchType, HorizontalAlign,
+    AppStore: { get: () => ({ setGripInteractionActive: (...args) => locks.push(args) }) } });
+  Object.assign(bar, { active: 'voice', onNavigate: tab => tabs.push(tab), onReturnRoom: () => tabs.push('room') });
+  for (const [grip, align] of [['left', 0], ['center', 1], ['right', 2]]) {
+    bar.handGrip = grip;
+    assert.equal(bar.alignOfGrip(), align);
+    bar.handleDockTouch({ type: TouchType.Down });
+    bar.handleDockTouch({ type: TouchType.Down });
+    if (grip === 'center') bar.aboutToDisappear();
+    else bar.handleDockTouch({ type: grip === 'left' ? TouchType.Up : TouchType.Cancel });
+    assert.deepEqual(locks.splice(0), [['bottom-dock-voice', true], ['bottom-dock-voice', false]]);
+  }
+  bar.go('voice');
+  bar.go('account');
+  bar.active = 'account';
+  bar.go('voice');
+  bar.openActiveRoom();
+  assert.deepEqual(tabs, ['account', 'voice', 'room']);
+  for (const [canIUse, supported] of [[undefined, false], [() => false, false], [() => { throw Error(); }, false],
+    [cap => cap === 'SystemCapability.ArkUI.ArkUI.Full', true]]) {
+    const { load } = runtime({ '@kit.BasicServicesKit': { deviceInfo: { sdkApiVersion: 13 } } }, { canIUse });
+    assert.equal(load('common/PlatformCompat').hasSystemCapability('SystemCapability.ArkUI.ArkUI.Full'), supported);
+  }
 }
 
 function testWorkspaceShortcuts() {
@@ -1673,8 +1717,25 @@ function testThemeContrast() {
     const levels = [luminance(fg), luminance(bg)];
     return (Math.max(...levels) + 0.05) / (Math.min(...levels) + 0.05);
   };
+  const blend = (argb, bg) => {
+    assert.match(argb, /^#[0-9A-F]{8}$/);
+    const [alpha, ...rgb] = argb.slice(1).match(/../g).map(hex => parseInt(hex, 16));
+    assert.ok(alpha > 0 && alpha < 255);
+    const base = bg.slice(1).match(/../g).map(hex => parseInt(hex, 16));
+    return '#' + rgb.map((color, i) => Math.round(base[i] + (color - base[i]) * alpha / 255)
+      .toString(16).padStart(2, '0')).join('');
+  };
   for (const dark of [false, true]) {
     const theme = getTheme(dark);
+    for (const backdrop of ['#000000', '#FFFFFF', '#FF0055', '#00FF00', '#0055FF', theme.surface]) {
+      const glass = blend(theme.dockGlass, backdrop);
+      const selected = blend(theme.dockSelection, glass);
+      // While the highlight slides either label can be over either surface.
+      for (const surface of [glass, selected]) {
+        assert.ok(ratio(theme.text, surface) >= 4.5, 'dock label over ' + backdrop);
+        assert.ok(ratio(theme.dockAccent, surface) >= 4.5, 'active dock label over ' + backdrop);
+      }
+    }
     for (const [text, surface] of [[theme.text, theme.surface], [theme.text, theme.tint],
       [theme.textMuted, theme.surfaceAlt], [theme.dangerForeground, theme.surfaceSolid],
       [theme.accentText, theme.accent], [theme.dangerText, theme.dangerFill]]) {
@@ -1765,6 +1826,7 @@ await testCommunityRequests();
 await testMembership();
 await testChatTimeline();
 testWindowLayout();
+testDockInteraction();
 testBottomBarViews();
 testWorkspaceShortcuts();
 testThemeContrast();

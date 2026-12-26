@@ -1,5 +1,4 @@
 import { pasteboard } from '@kit.BasicServicesKit';
-import { BottomBarLayout } from '../common/LayoutBreakpoints';
 import { AppSpacing, DIALOG_SCRIM, getTheme } from '../common/Theme';
 import {
   AREA_KEYWORD_LIMIT, DiscoveryArea, DiscoveryGame, joinedArea
@@ -7,13 +6,12 @@ import {
 import { OopzArea, OopzCred } from '../oopz/OopzSession';
 import { parseInvite } from '../oopz/OopzInvite';
 import { AppStore } from '../store/AppStore';
-import { BottomBarFade } from './BottomBar';
 
 @Component
 export struct DiscoveryPanel {
   @Prop subscriptions: OopzArea[] = [];
   @Prop showTitle: boolean = true;
-  @Prop bottomBarVisible: boolean = false;
+  @Prop bottomInset: number = 0;
   @StorageProp('oopzIsDark') private isDark: boolean = true;
   onEnter: (area: DiscoveryArea) => Promise<void> = async () => {};
   onBackHandler: (handler: () => boolean) => void = () => {};
@@ -260,8 +258,6 @@ export struct DiscoveryPanel {
   @Builder
   private previewCard(area: DiscoveryArea) {
     Stack() {
-      Row().width('100%').height('100%').backgroundColor(DIALOG_SCRIM)
-        .onClick(() => { this.dismissPreview(); })
       Scroll() {
         Column({ space: 12 }) {
           Row({ space: 10 }) {
@@ -295,7 +291,8 @@ export struct DiscoveryPanel {
         }.width('100%').alignItems(HorizontalAlign.Start).padding(18)
       }.width('90%').constraintSize({ maxWidth: 440, maxHeight: '92%' }).borderRadius(18)
         .backgroundColor(getTheme(this.isDark).surfaceSolid)
-    }.width('100%').height('100%')
+    }.width('100%').height('100%').padding({ bottom: this.bottomInset })
+      .hitTestBehavior(HitTestMode.None)
   }
 
   @Builder
@@ -331,7 +328,7 @@ export struct DiscoveryPanel {
           Text(this.actionError).fontSize(13).fontColor(getTheme(this.isDark).dangerForeground)
         }
         if (!this.directLookupOnly()) { this.resultsList() }
-      }.width('100%').padding({ bottom: this.bottomBarVisible ? BottomBarLayout.fadeHeight : AppSpacing.card })
+      }.width('100%').padding({ bottom: this.bottomInset + AppSpacing.card })
     }.width('100%').layoutWeight(1).align(Alignment.Top)
   }
 
@@ -367,8 +364,11 @@ export struct DiscoveryPanel {
       }.width('100%').height('100%').padding({ left: 14, right: 14, top: 10 })
         .constraintSize({ maxWidth: 740 }).enabled(!this.preview && !this.entering)
         .accessibilityLevel(this.preview ? 'no-hide-descendants' : 'auto')
-      if (this.bottomBarVisible) { BottomBarFade() }
-      if (this.preview) this.previewCard(this.preview)
+      if (this.preview) {
+        Row().width('100%').height('100%').backgroundColor(DIALOG_SCRIM)
+          .onClick(() => { this.dismissPreview(); })
+        this.previewCard(this.preview)
+      }
     }.width('100%').height('100%').backgroundColor(getTheme(this.isDark).bg)
   }
 }
