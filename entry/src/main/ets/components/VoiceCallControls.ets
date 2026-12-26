@@ -3,9 +3,7 @@ import { AVCastPicker, AVInputCastPicker, AVCastPickerState, AVCastPickerStyle }
 import { LengthMetrics } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { supportsApi } from '../common/PlatformCompat';
-import {
-  AppSpacing, getTheme, glassSurface, GlassSurfaceModifier, nativeMenuOptions, nativePopupMaterial, nativeToastOptions
-} from '../common/Theme';
+import { AppSpacing, emptyMaterial, getTheme, nativeMenuOptions, nativeToastOptions } from '../common/Theme';
 import { AppStore } from '../store/AppStore';
 import { voiceDeviceName, VoiceRouteStatus } from '../voice/VoiceAudioRoute';
 import { CallState, VoiceSessionController } from '../voice/VoiceSessionController';
@@ -25,7 +23,6 @@ export struct VoiceCallControls {
   @Link mediaInputMenuOpen: boolean;
   @State private hoverHint: string = '';
   @StorageProp('oopzIsDark') private isDark: boolean = true;
-  @StorageProp('oopzGlassEnabled') private glassEnabled: boolean = true;
   @StorageProp('oopzIsPc') private isPc: boolean = false;
   private readonly voice = VoiceSessionController.get();
   private readonly store = AppStore.get();
@@ -51,9 +48,9 @@ export struct VoiceCallControls {
     return {
       message: message,
       placement: Placement.Top,
-      systemMaterial: nativePopupMaterial(this.glassEnabled, 'default'),
-      popupColor: this.glassEnabled ? undefined : getTheme(this.isDark).surfaceSolid,
-      backgroundBlurStyle: this.glassEnabled ? undefined : BlurStyle.NONE
+      systemMaterial: emptyMaterial(),
+      popupColor: getTheme(this.isDark).surfaceSolid,
+      backgroundBlurStyle: BlurStyle.NONE
     };
   }
 
@@ -92,7 +89,7 @@ export struct VoiceCallControls {
 
   private showRouteNotice(message: string): void {
     try {
-      this.getUIContext().getPromptAction().showToast(nativeToastOptions(message, this.isDark, this.glassEnabled));
+      this.getUIContext().getPromptAction().showToast(nativeToastOptions(message, this.isDark));
     } catch {
       hilog.debug(0x0, 'OopzAudioRoute', 'Route prompt unavailable');
     }
@@ -214,7 +211,7 @@ export struct VoiceCallControls {
       .accessibilityText(this.routes.mediaInput ? '选择麦克风设备' : '麦克风由系统选择')
       .onClick(() => { this.showHint(false, ''); this.mediaInputMenuOpen = !this.mediaInputMenuOpen; })
       .bindMenu(this.mediaInputMenuOpen, this.mediaInputMenu,
-        nativeMenuOptions(this.isDark, this.glassEnabled, () => { this.mediaInputMenuOpen = false; }, 'thick'))
+        nativeMenuOptions(this.isDark, () => { this.mediaInputMenuOpen = false; }))
     }
   }
 
@@ -317,11 +314,6 @@ export struct VoiceCallControls {
       .onClick(() => { this.showHint(false, ''); this.voice.leave(); })
     }
     .width('100%')
-    // In split mode the entire sidebar dock owns one backdrop, including the gain slider.
-    .constraintSize({ maxWidth: this.dock ? 188 : this.compact ? (this.isPc ? 268 : 244) : 298 })
-    .padding(this.dock ? 0 : 5)
-    .borderRadius(AppSpacing.radiusLg)
-    .attributeModifier(new GlassSurfaceModifier(this.dock ? undefined :
-      glassSurface('dock', this.isDark, this.glassEnabled && !this.isPc)))
+    .constraintSize({ maxWidth: this.dock ? 188 : this.compact ? (this.isPc ? 256 : 232) : 286 })
   }
 }

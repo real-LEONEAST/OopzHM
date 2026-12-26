@@ -480,102 +480,65 @@ async function testDiscoveryNavigation() {
 function testPopupMaterials() {
   const page = readFileSync(join(sources, 'pages/NativeVoice.ets'), 'utf8');
   assertPageOrder(pageMethodSource(page, 'areaTitle'), '.bindMenu(this.domainMenuOpen, this.domainMenu,',
-    'nativeMenuOptions(this.isDark, this.glassEnabled,', "this.domainMenuOpen = false; }, 'popup')");
+    'nativeMenuOptions(this.isDark, () => { this.domainMenuOpen = false; }))');
   assertPageOrder(pageMethodSource(page, 'desktopChannelRow'), '.bindContextMenu(', 'this.channelContextMenu(ch)',
-    'nativeMenuOptions(this.isDark, this.glassEnabled,', "if (this.channelMenuId === ch.channelId) this.channelMenuId = '';",
-    "}, 'popup')");
-  const BlurStyle = { NONE: 0, COMPONENT_THICK: 11 }, Placement = { Top: 1 };
+    'nativeMenuOptions(this.isDark, () => {', "if (this.channelMenuId === ch.channelId) this.channelMenuId = '';", '}))');
+  const BlurStyle = { NONE: 0 }, Placement = { Top: 1 };
   const empty = { kind: 'empty' };
-  let created = 0;
-  const uiMaterial = {
-    Material: { empty }, ImmersiveStyle: { THICK: 3 },
-    isImmersiveMaterialSupported: () => true,
-    ImmersiveMaterial: class {
-      constructor({ style }) { this.style = style; created++; }
-    }
-  };
-  const themeFor = (apiAvailable, canIUse, material) => runtime({
-    '@kit.ArkUI': { uiMaterial: material }, '@kit.BasicServicesKit': { deviceInfo: { apiAvailable } },
-    canIUse, BlurStyle, Color: { Transparent: 'transparent' }
-  }).load('common/Theme');
   const api26 = version => version === '26.0.0';
   const full = cap => cap === 'SystemCapability.ArkUI.ArkUI.Full';
-  const theme = themeFor(api26, full, uiMaterial);
-  const globals = { ...theme, BlurStyle, Placement };
-  const picker = pageMethods(ts, 'components/ChatEmojiPicker', ['popupOptions'], globals);
-  const voice = pageMethods(ts, 'components/VoiceCallControls', ['hintOptions'], globals);
-  const cached = theme.nativePopupMaterial(true);
-  assert.equal(cached.style, 3);
-  for (const dark of [false, true]) {
-    const colors = theme.getTheme(dark);
-    for (const enabled of [false, true, false]) {
-      Object.assign(picker, { isDark: dark, glassEnabled: enabled, isOpen: true });
-      Object.assign(voice, { isDark: dark, glassEnabled: enabled });
+  const throws = () => { throw Error('probe unavailable'); };
+  const uiMaterial = { Material: { empty }, isImmersiveMaterialSupported: () => true };
+  let reads = 0;
+  const unavailable = { get Material() { reads++; return throws(); } };
+  for (const [apiAvailable, canIUse, material, blur, expected] of [
+    [api26, full, uiMaterial, true, empty],
+    [api26, full, { ...uiMaterial, isImmersiveMaterialSupported: () => false }, true, empty],
+    [api26, full, unavailable, true, undefined],
+    [undefined, full, unavailable, true, undefined], [() => false, full, unavailable, true, undefined],
+    [throws, full, unavailable, true, undefined], [api26, () => false, unavailable, false, undefined],
+    [api26, throws, unavailable, false, undefined]
+  ]) {
+    reads = 0;
+    const theme = runtime({
+      '@kit.ArkUI': { uiMaterial: material }, '@kit.BasicServicesKit': { deviceInfo: { apiAvailable } },
+      canIUse, BlurStyle
+    }).load('common/Theme');
+    assert.equal(theme.GLASS_CAPS.blur, blur);
+    const supportsMaterial = apiAvailable === api26 && canIUse === full;
+    assert.equal(theme.GLASS_CAPS.systemMaterial, supportsMaterial);
+    const globals = { ...theme, BlurStyle, Placement };
+    const picker = pageMethods(ts, 'components/ChatEmojiPicker', ['popupOptions'], globals);
+    const voice = pageMethods(ts, 'components/VoiceCallControls', ['hintOptions'], globals);
+    const applied = [];
+    new theme.SolidControlModifier().applyNormalAttribute({ systemMaterial: value => applied.push(value) });
+    assert.deepEqual(applied, supportsMaterial ? [expected] : [],
+      'opt out of global material only on supported hosts');
+    for (const dark of [false, true]) {
+      const colors = theme.getTheme(dark);
+      Object.assign(picker, { isDark: dark, isOpen: true });
+      voice.isDark = dark;
       const emoji = picker.popupOptions();
-      let closed = false;
-      const input = theme.nativeMenuOptions(dark, enabled, () => { closed = true; }, 'thick');
       const hint = voice.hintOptions('输入设备');
-      const menu = theme.nativeMenuOptions(dark, enabled);
-      const domain = theme.nativeMenuOptions(dark, enabled, undefined, 'popup');
-      const dialog = theme.nativeDialogOptions(dark, enabled, { title: '退出域' });
-      const toast = theme.nativeToastOptions('提示', dark, enabled);
-      for (const overlay of [emoji, input, hint, menu, domain, dialog, toast]) {
-        const explicit = overlay === emoji || overlay === input || overlay === domain;
-        assert.equal(overlay.systemMaterial, enabled ? (explicit ? cached : undefined) : empty);
-        assert.equal(overlay.backgroundBlurStyle, enabled ? undefined : BlurStyle.NONE);
+      let closed = false;
+      const menu = theme.nativeMenuOptions(dark, () => { closed = true; });
+      const dialog = theme.nativeDialogOptions(dark, { title: '退出域' });
+      const toast = theme.nativeToastOptions('提示', dark);
+      for (const overlay of [emoji, hint, menu, dialog, toast]) {
+        assert.equal(overlay.systemMaterial, expected);
+        assert.equal(overlay.backgroundBlurStyle, BlurStyle.NONE);
         const color = overlay === emoji || overlay === hint ? overlay.popupColor : overlay.backgroundColor;
-        assert.equal(color, enabled ? undefined : colors.surfaceSolid);
+        assert.equal(color, colors.surfaceSolid);
       }
-      assert.equal(toast.textColor, enabled ? undefined : colors.text);
-      const applied = [];
-      new theme.GlassControlModifier(enabled).applyNormalAttribute({ systemMaterial: value => applied.push(value) });
-      assert.deepEqual(applied, [enabled ? cached : empty], 'restore the control preset on re-enable');
-      input.onDisappear();
+      assert.equal(toast.textColor, colors.text);
+      menu.onDisappear();
       assert.equal(closed, true);
       emoji.onStateChange({ isVisible: false });
       assert.equal(picker.isOpen, false);
     }
+    if (!supportsMaterial) assert.equal(reads, 0, 'legacy devices must never access Material.empty');
   }
-  assert.equal(created, 1, 're-enable reuses only the original thick popup material');
-  const throws = () => { throw Error('probe unavailable'); };
-  for (const [api, capability, blur] of [[undefined, full, true], [() => false, full, true],
-    [throws, full, true], [api26, () => false, false], [api26, throws, false]]) {
-    let touched = false;
-    const legacy = themeFor(api, capability, { get Material() { touched = true; return { empty }; } });
-    assert.equal(legacy.GLASS_CAPS.blur, blur);
-    assert.equal(legacy.nativePopupMaterial(false), undefined);
-    assert.equal(legacy.nativePopupMaterial(true), undefined);
-    new legacy.GlassControlModifier(false).applyNormalAttribute({ systemMaterial: () => { touched = true; } });
-    assert.equal(touched, false, 'never invoke API 26 on a legacy or capability-limited host');
-    assert.equal(legacy.nativeMenuOptions(true, false).backgroundBlurStyle, BlurStyle.NONE);
-    for (const enabled of [true, false]) {
-      const menu = legacy.nativeMenuOptions(false, enabled, undefined, 'thick');
-      assert.equal(menu.systemMaterial, undefined);
-      assert.equal(menu.backgroundBlurStyle, BlurStyle.NONE);
-      assert.equal(menu.backgroundColor, legacy.getTheme(false).surfaceSolid);
-      const domain = legacy.nativeMenuOptions(false, enabled, undefined, 'popup');
-      assert.equal(domain.systemMaterial, undefined);
-      assert.equal(domain.backgroundColor, legacy.glassSurface('popup', false, enabled).fill);
-      assert.equal(domain.backgroundBlurStyle, enabled && blur ? BlurStyle.COMPONENT_THICK : BlurStyle.NONE);
-    }
-    new legacy.GlassSurfaceModifier(legacy.glassSurface('popup', false, true)).applyNormalAttribute({
-      backgroundEffect: () => { touched = true; }, backgroundColor() {}, borderWidth() {}, borderColor() {}, shadow() {}
-    });
-    assert.equal(touched, blur, 'custom overlays use only the available background effect');
-    const fallback = pageMethods(ts, 'components/ChatEmojiPicker', ['popupOptions'], { ...legacy, BlurStyle, Placement });
-    Object.assign(fallback, { isDark: false, glassEnabled: true });
-    assert.equal(fallback.popupOptions().popupColor, legacy.getTheme(false).surfaceSolid);
-  }
-  const unsupported = themeFor(api26, full, { ...uiMaterial, isImmersiveMaterialSupported: () => false });
-  assert.equal(unsupported.nativePopupMaterial(true), undefined);
-  assert.equal(unsupported.nativePopupMaterial(false), empty, 'opt-out still overrides the global setting');
-  for (const enabled of [false, true, false]) {
-    const menu = unsupported.nativeMenuOptions(true, enabled, undefined, 'thick');
-    assert.equal(menu.systemMaterial, enabled ? undefined : empty);
-    assert.equal(menu.backgroundColor, unsupported.getTheme(true).surfaceSolid);
-    assert.equal(menu.backgroundBlurStyle, BlurStyle.NONE);
-  }
-  console.log('Materials: emoji, input, hints, dialogs, menus, toasts, controls and legacy fallback passed');
+  console.log('Materials: solid menus, emoji, hints, dialogs, toasts, controls and legacy fallback passed');
 }
 
 testPopupMaterials();

@@ -1,4 +1,4 @@
-import { getTheme, glassSurface, GlassSurfaceModifier } from '../common/Theme';
+import { getTheme } from '../common/Theme';
 import { OopzPrivilege } from '../oopz/OopzAreaAdmin';
 import { cleanMentionUid, filterMentionCandidates, MentionCandidate, MentionMember } from '../oopz/OopzMentions';
 import type { OopzCred } from '../oopz/OopzSession';
@@ -12,7 +12,6 @@ export struct ChatMentionPicker {
   @Prop channelId: string = '';
   @Prop @Watch('queryChanged') query: string = '';
   @StorageProp('oopzIsDark') private isDark: boolean = true;
-  @StorageProp('oopzGlassEnabled') private glassEnabled: boolean = true;
   onPick: (candidate: MentionCandidate, confirmed: boolean) => void = () => {};
   onClose: () => void = () => {};
   private readonly store: AppStore = AppStore.get();
@@ -224,7 +223,8 @@ export struct ChatMentionPicker {
         this.list()
       }
     }.width('100%').height(222).constraintSize({ maxHeight: '100%', maxWidth: 420 })
-      .padding(8).borderRadius(16)
-      .attributeModifier(new GlassSurfaceModifier(glassSurface('popup', this.isDark, this.glassEnabled && !this.confirm)))
+      .padding(8).borderRadius(16).backgroundColor(getTheme(this.isDark).surfaceSolid)
+      .border({ width: 1, color: getTheme(this.isDark).borderSubtle })
+      .shadow({ radius: 10, color: getTheme(this.isDark).shadowColor, offsetY: 3 })
   }
 }

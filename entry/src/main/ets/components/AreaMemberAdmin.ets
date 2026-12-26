@@ -36,7 +36,6 @@ export struct AreaMemberAdmin {
   @Prop @Watch('resetArea') areaId: string = '';
   @Prop areaDetail?: OopzAreaDetail = undefined;
   @Prop isDark: boolean = true;
-  @StorageProp('oopzGlassEnabled') private glassEnabled: boolean = true;
   onDetailNavigation: (opened: boolean, back: () => void) => void = () => {};
   @State private members: OopzAreaMember[] = [];
   @State private pageOffset: number = 0;
@@ -194,7 +193,7 @@ export struct AreaMemberAdmin {
     const self = this.store.session.getCred()?.personUid ?? '';
     const channel = action === MemberAction.KickVoice ? this.voiceChannel : undefined;
     const context = channel ? '频道：' + channel.name : '域：' + (this.areaDetail?.name || this.areaId);
-    this.getUIContext().showAlertDialog(nativeDialogOptions(this.isDark, this.glassEnabled, {
+    this.getUIContext().showAlertDialog(nativeDialogOptions(this.isDark, {
       title: action,
       message: context + '\n成员：' + this.name(member.uid) + '\nUID：' + member.uid,
       primaryButton: { value: '取消', action: () => {} },

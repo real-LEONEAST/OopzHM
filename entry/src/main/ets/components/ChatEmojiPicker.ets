@@ -1,4 +1,4 @@
-import { getTheme, nativePopupMaterial } from '../common/Theme';
+import { emptyMaterial, getTheme } from '../common/Theme';
 import { OOPZ_EMOJI_FONT_FAMILY } from '../oopz/OopzEmojiFont';
 
 interface ChatEmoji {
@@ -27,7 +27,6 @@ const CHAT_EMOJIS: ChatEmoji[] = [
 @Component
 export struct ChatEmojiPicker {
   @Prop isDark: boolean = true;
-  @StorageProp('oopzGlassEnabled') private glassEnabled: boolean = true;
   @Prop fontReady: boolean = false;
   @Prop fontLoading: boolean = false;
   @Prop compactPalette: boolean = false;
@@ -92,16 +91,14 @@ export struct ChatEmojiPicker {
   }
 
   private popupOptions(): CustomPopupOptions {
-    const material = nativePopupMaterial(this.glassEnabled);
-    const solid = !this.glassEnabled || material === undefined;
     return {
       builder: () => { this.emojiPalette(); },
       placement: Placement.Top,
       enableArrow: false,
       focusable: false,
-      systemMaterial: material,
-      popupColor: solid ? getTheme(this.isDark).surfaceSolid : undefined,
-      backgroundBlurStyle: solid ? BlurStyle.NONE : undefined,
+      systemMaterial: emptyMaterial(),
+      popupColor: getTheme(this.isDark).surfaceSolid,
+      backgroundBlurStyle: BlurStyle.NONE,
       onStateChange: (event) => {
         if (!event.isVisible) this.isOpen = false;
       }

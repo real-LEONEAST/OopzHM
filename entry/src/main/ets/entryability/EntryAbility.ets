@@ -122,18 +122,6 @@ export default class EntryAbility extends UIAbility {
     }
   }
 
-  // Probe once per desktop stage, off the first-paint path. Never load the HDS
-  // module on older hosts or let its availability change the navigation tree.
-  private async reportDesktopMaterial(): Promise<void> {
-    if (!supportsApi(23, 'SystemCapability.UIDesign.HDSComponent.Core')) return;
-    try {
-      const probe = await import('../desktop/DesktopMaterial');
-      hilog.info(0x0, LOG_TAG, 'Desktop HDS IMMERSIVE=%{public}d', probe.supportsImmersive() ? 1 : 0);
-    } catch {
-      hilog.debug(0x0, LOG_TAG, 'Desktop HDS material probe unavailable');
-    }
-  }
-
   private initContinuationDefaults(): void {
     CallContinuationCoordinator.get().setDeviceType(deviceInfo.deviceType);
     if (!AppStorage.has(KEY_ACTIVE_AREA_ID)) AppStorage.setOrCreate<string>(KEY_ACTIVE_AREA_ID, '');
@@ -332,7 +320,6 @@ export default class EntryAbility extends UIAbility {
     if (this.windowStage !== windowStage) return;
 
     this.contentLoaded = true;
-    if (deviceInfo.deviceType === '2in1') this.reportDesktopMaterial();
     if (nativePage) {
       try {
         // ArkUI resizes the page so the chat timeline yields space to the composer.

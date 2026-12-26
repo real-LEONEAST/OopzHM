@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { runInNewContext } from 'node:vm';
 
@@ -35,57 +35,54 @@ export function pageMethods(ts, file, names, globals) {
   return runInNewContext(compiled.outputText, { ...globals });
 }
 
-function testGlassChrome() {
+function testSolidChrome() {
   const native = sourceOf('pages/NativeVoice');
-  const account = sourceOf('components/AccountPanel');
-  const caption = sourceOf('components/DesktopVoiceHeader');
-  const voice = sourceOf('components/VoiceCallControls');
-  const mention = sourceOf('components/ChatMentionPicker');
-  const discovery = sourceOf('components/DiscoveryPanel');
-  const [rows, actions] = sourceOf('components/ChatMessageRow').split('export struct ChatMessageActions');
-  for (const [view, builder, role] of [
-    [native, 'headerBar', 'header'], [native, 'chatChannelHeader', 'header'],
-    [native, 'returnToCallButton', 'selection'], [native, 'sidebarVoiceDock', 'dock'],
-    [account, 'accountScroll', 'header'], [caption, 'build', 'header'], [voice, 'build', 'dock'],
-    [discovery, 'build', 'header'], [discovery, 'previewCard', 'popup'],
-    [actions, 'menu', 'popup'], [mention, 'build', 'popup']
-  ]) {
-    assert.match(view, /@StorageProp\('oopzGlassEnabled'\) private glassEnabled: boolean = true;/, builder);
-    const body = pageMethodSource(view, builder);
-    assertPageOrder(body, builder === 'headerBar' ? 'glassBackdrop(' : '.attributeModifier(new GlassSurfaceModifier(',
-      `glassSurface('${role}', this.isDark, this.glassEnabled`);
-    assert.doesNotMatch(body, /\.(?:blur|foregroundBlurStyle)\(/, 'never blur the foreground of ' + builder);
+  const caption = pageMethodSource(sourceOf('components/DesktopVoiceHeader'), 'build');
+  const dock = pageMethodSource(native, 'sidebarVoiceDock');
+  const rail = pageMethodSource(native, 'desktopDomainRail');
+  const shell = pageMethodSource(native, 'desktopShell');
+  const header = pageMethodSource(native, 'headerBar');
+  const chat = pageMethodSource(native, 'chatChannelHeader');
+  const controls = pageMethodSource(sourceOf('components/VoiceCallControls'), 'build');
+  assertPageOrder(caption, 'this.safeArea.captionBottom', 'this.safeArea.captionRight',
+    'this.desktopHeaderTopPadding()', '.backgroundColor(getTheme(this.isDark).surfaceSolid)');
+  assertPageOrder(dock, 'this.returnToCallButton(', 'this.callActions(true, true)');
+  assert.match(rail, /\.backgroundColor\(getTheme\(this\.isDark\)\.rail\)/);
+  const channels = pageMethodSource(native, 'desktopChannelPane');
+  assert.match(channels, /\.backgroundColor\(getTheme\(this\.isDark\)\.canvasTint\)/);
+  assertPageOrder(shell, 'DesktopVoiceHeader(', 'this.desktopDomainRail()', 'this.desktopChannelPane()',
+    'this.sidebarVoiceDock()', '.backgroundColor(getTheme(this.isDark).canvasTint)', '.width(this.layout.channelPaneWidth)',
+    'this.roomDetailPane()', '.backgroundColor(getTheme(this.isDark).bg)');
+  for (const [body, edge] of [[caption, 'bottom'], [dock, 'top'], [rail, 'right'], [shell, 'right']]) {
+    assertPageOrder(body, '.border({ width: { ' + edge + ': 1 }, color: getTheme(this.isDark).borderSubtle })');
+    assert.equal(body.match(/\.border\(/g)?.length, 1, 'one separator per desktop boundary');
+    assert.doesNotMatch(body, /Divider\(|\.borderWidth\(|\.outline|\.shadow\(|\.linearGradient\(/);
   }
   assertPageOrder(pageMethodSource(native, 'pageContent'), 'this.mobileNavigation()', 'this.safeArea.contentTop');
-  assertPageOrder(pageMethodSource(native, 'headerBar'), 'glassBackdrop(', 'this.headerContent(', '.height(50)');
-  assertPageOrder(pageMethodSource(native, 'headerContent'), 'this.returnToCallButton(', 'this.safeArea.contentLeft',
-    'this.safeArea.contentRight');
-  assertPageOrder(pageMethodSource(native, 'returnToCallButton'), 'dock ? undefined', 'this.jumpToActiveRoom()');
-  assertPageOrder(pageMethodSource(voice, 'build'), 'this.voice.toggleMicrophone()', 'this.phoneOutputButton()',
-    'this.playbackMuteButton()', 'this.voice.leave()', 'this.dock ? undefined', 'this.glassEnabled && !this.isPc');
-  assertPageOrder(pageMethodSource(native, 'sidebarVoiceDock'), 'this.returnToCallButton(', 'this.callActions(true, true)');
-  assertPageOrder(pageMethodSource(caption, 'build'), 'this.safeArea.captionBottom', 'this.safeArea.captionRight',
-    'this.desktopHeaderTopPadding()', 'GlassSurfaceModifier');
-  for (const name of ['desktopDomainRail', 'desktopChannelPane']) {
-    assert.doesNotMatch(pageMethodSource(native, name), /\.(rail|canvasTint)\b|glassSurface|backgroundEffect|linearGradient/);
+  assertPageOrder(header, 'this.returnToCallButton(', '.height(50)', 'this.safeArea.contentLeft',
+    'this.safeArea.contentRight', '.backgroundColor(getTheme(this.isDark).bg)');
+  for (const body of [channels, header]) {
+    assert.doesNotMatch(body, /Divider\(|\.border\(|\.borderWidth\(|\.outline|\.shadow\(|\.linearGradient\(/);
   }
-  const shell = pageMethodSource(native, 'desktopShell');
-  assert.equal(shell.match(/\.linearGradient\(/g)?.length, 1);
-  assert.doesNotMatch(shell, /\.canvasTint|\.rail\b|backgroundEffect/);
-  assertPageOrder(shell, 'this.desktopDomainRail()', 'this.desktopChannelPane()', 'this.sidebarVoiceDock()',
-    'this.roomDetailPane()', 'Color.Transparent : getTheme(this.isDark).bg', 'desktopCanvas(this.isDark, this.glassEnabled)');
+  assertPageOrder(chat, '.backgroundColor(getTheme(this.isDark).surface)',
+    '.border({ width: 1, color: getTheme(this.isDark).borderSubtle })');
+  assert.equal(chat.match(/\.border\(/g)?.length, 1);
+  assert.doesNotMatch(chat, /Divider\(|\.borderWidth\(|\.outline|\.shadow\(/);
+  assertPageOrder(pageMethodSource(native, 'returnToCallButton'),
+    '.backgroundColor(dock ? Color.Transparent : getTheme(this.isDark).surfaceAlt)', 'this.jumpToActiveRoom()');
+  assertPageOrder(controls, 'this.voice.toggleMicrophone()', 'this.phoneOutputButton()', 'this.playbackMuteButton()',
+    'this.voice.leave()', 'maxWidth: this.dock ? 188 : this.compact ? (this.isPc ? 256 : 232) : 286');
   assertPageOrder(pageMethodSource(native, 'voiceRoomPane'), 'VoiceMemberRow(',
     '.backgroundColor(this.isPc ? getTheme(this.isDark).bg : getTheme(this.isDark).surface)');
-  assert.match(pageMethodSource(mention, 'build'), /this\.glassEnabled && !this\.confirm/);
-  for (const plain of [rows, pageMethodSource(actions, 'confirmation'), pageMethodSource(mention, 'list'),
-    ...['VoiceMemberRow', 'LoginForm', 'QrLoginPanel', 'SmsLoginPanel', 'AreaAdminPanel', 'AreaMemberAdmin']
-      .map(name => sourceOf('components/' + name))]) {
-    assert.doesNotMatch(plain, /glassSurface\(|glassBackdrop\(|\.backgroundEffect\(/);
+  for (const [component, builder] of [['ChatMessageRow', 'menu'], ['ChatMentionPicker', 'build'],
+    ['DiscoveryPanel', 'previewCard']]) {
+    assert.match(pageMethodSource(sourceOf('components/' + component), builder),
+      /\.backgroundColor\(getTheme\(this\.isDark\)\.surfaceSolid\)/, component);
   }
 }
 
 export function testBottomBarViews() {
-  testGlassChrome();
+  testSolidChrome();
   const bar = sourceOf('components/BottomBar');
   for (const file of ['components/BottomBar', 'components/AccountPanel', 'components/DiscoveryPanel',
     'pages/NativeVoice', 'pages/Account', 'common/LayoutBreakpoints']) {
@@ -98,18 +95,28 @@ export function testBottomBarViews() {
     '.alignItems(this.alignOfGrip())', '.hitTestBehavior(HitTestMode.None)');
   assert.doesNotMatch(overlay, /background|Gradient|\.onClick|\.onTouch|contentLeft|contentRight/,
     'the full-width overlay paints nothing and leaves the sides, gaps and gesture area to the page');
-  for (const file of ['components/BottomBar', 'components/AccountPanel', 'components/ChatEmojiPicker',
-    'components/VoiceCallControls', 'components/VoiceGainSlider', 'components/AreaAdminPanel',
-    'components/AreaMemberAdmin', 'pages/NativeVoice', 'pages/Index']) {
-    const view = sourceOf(file);
-    assert.match(view, /@StorageProp\('oopzGlassEnabled'\) private glassEnabled: boolean = true;/, file);
-    const controls = view.match(/\b(?:Toggle|Slider)\(\{/g) ?? [];
-    assert.equal((view.match(/\.attributeModifier\(new GlassControlModifier\(this\.glassEnabled\)\)/g) ?? []).length,
-      controls.length, file + ' opts every switch and slider out of global material');
-    for (const [call, options] of [[/\.bind(?:Context)?Menu\(/g, /nativeMenuOptions\(this\.isDark, this\.glassEnabled/g],
-      [/\.showAlertDialog\(/g, /nativeDialogOptions\(this\.isDark, this\.glassEnabled/g],
-      [/\.showToast\(/g, /nativeToastOptions\([^,]+, this\.isDark, this\.glassEnabled/g]]) {
-      assert.equal((view.match(call) ?? []).length, (view.match(options) ?? []).length, file + ' ' + call);
+  assert.doesNotMatch(sourceOf('common/Theme'), /ImmersiveMaterial|chromeGlass|desktopCanvas/);
+  for (const folder of ['pages', 'components']) {
+    const directory = new URL('../entry/src/main/ets/' + folder + '/', import.meta.url);
+    for (const file of readdirSync(directory).filter(name => name.endsWith('.ets'))) {
+      const view = readFileSync(new URL(file, directory), 'utf8');
+      if (file === 'BottomBar.ets' || file === 'AccountPanel.ets') {
+        assert.match(view, /@StorageProp\('oopzGlassEnabled'\) private glassEnabled: boolean = true;/, file);
+      } else {
+        assert.doesNotMatch(view, /oopzGlassEnabled/, file);
+      }
+      if (file !== 'BottomBar.ets' && file !== 'GlassBackdrop.ets') {
+        assert.doesNotMatch(view, /glassSurface|glassBackdrop|GlassSurfaceModifier|\.dockEdge|\.backgroundEffect\(/, file);
+      }
+      assert.doesNotMatch(view, /\.(?:blur|backdropBlur|backgroundBlurStyle|foregroundBlurStyle)\(|ImmersiveMaterial/, file);
+      const controls = view.match(/\b(?:Toggle|Slider)\(\{/g) ?? [];
+      assert.equal((view.match(/\.attributeModifier\(new SolidControlModifier\(\)\)/g) ?? []).length,
+        controls.length, file + ' opts every switch and slider out of global material');
+      for (const [call, options] of [[/\.bind(?:Context)?Menu\(/g, /nativeMenuOptions\(this\.isDark/g],
+        [/\.showAlertDialog\(/g, /nativeDialogOptions\(this\.isDark,/g],
+        [/\.showToast\(/g, /nativeToastOptions\([^,]+, this\.isDark\)/g]]) {
+        assert.equal((view.match(call) ?? []).length, (view.match(options) ?? []).length, file + ' ' + call);
+      }
     }
   }
   assert.doesNotMatch(bar, /@kit\.UIDesignKit|\.systemMaterial\(|\.linearGradient\(|surfaceSolid/);
@@ -144,8 +151,8 @@ export function testBottomBarViews() {
   const controls = sourceOf('components/VoiceCallControls');
   assert.equal((controls.match(/\.bindPopup\(this\.hoverHint === '[^']+', this\.hintOptions\(/g) ?? []).length, 6);
   assertPageOrder(pageMethodSource(controls, 'inputDevicePicker'), 'AVInputCastPicker(',
-    '.bindMenu(this.mediaInputMenuOpen, this.mediaInputMenu,', 'nativeMenuOptions(this.isDark, this.glassEnabled,',
-    "this.mediaInputMenuOpen = false; }, 'thick')");
+    '.bindMenu(this.mediaInputMenuOpen, this.mediaInputMenu,', 'nativeMenuOptions(this.isDark,',
+    'this.mediaInputMenuOpen = false; }))');
   const scroll = pageMethodSource(account, 'accountScroll');
   assertPageOrder(scroll, 'Scroll()', 'this.connectionStatus()', 'this.legalOptions()', 'this.securityOptions()',
     'bottom: this.dockHeight + AppSpacing.page', ".height('100%')");
