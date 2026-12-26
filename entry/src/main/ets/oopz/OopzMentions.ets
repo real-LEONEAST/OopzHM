@@ -53,6 +53,17 @@ function normalize(value: string): string {
   return value.trim().toLocaleLowerCase();
 }
 
+function memberCandidate(member: MentionMember, uid: string): MentionCandidate {
+  return {
+    uid: uid,
+    name: member.name,
+    remark: member.remark,
+    nickname: member.nickname,
+    pinyinInitials: member.pinyinInitials,
+    isAll: false
+  };
+}
+
 function initials(value: string): string {
   const words = value.trim().split(/[\s_-]+/u).filter((word: string): boolean => word.length > 0);
   if (words.length <= 1) return words.length === 0 ? '' : words[0].slice(0, 1).toLocaleLowerCase();
@@ -133,7 +144,7 @@ export function filterMentionCandidates(members: MentionMember[], query: string,
     const matched = needle.length === 0 || fields.some((field: string): boolean => normalize(field).includes(needle));
     if (!matched) continue;
     seen.add(member.uid);
-    candidates.push({ ...member, isAll: false });
+    candidates.push(memberCandidate(member, member.uid));
   }
   return candidates;
 }
@@ -149,7 +160,7 @@ export function insertMention(draft: MentionDraft, candidate: MentionCandidate, 
   const existing = sanitizeMentionDraft(draft, safe);
   const uid = cleanUid(candidate.uid);
   if (trigger === undefined || (!candidate.isAll && uid.length === 0)) return existing;
-  const safeCandidate: MentionCandidate = candidate.isAll ? candidate : { ...candidate, uid: uid };
+  const safeCandidate: MentionCandidate = candidate.isAll ? candidate : memberCandidate(candidate, uid);
   const token = mentionToken(safeCandidate);
   const before = draft.text.slice(0, trigger.start);
   const after = draft.text.slice(trigger.end);

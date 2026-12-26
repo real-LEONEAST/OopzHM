@@ -12,8 +12,10 @@ export interface ParsedInvite {
   host: string;
 }
 
+export type InviteParseFailureCode = 'empty' | 'too_long' | 'invalid_code' | 'invalid_url' | 'unsupported_host' | 'missing_code';
+
 export interface InviteParseFailure {
-  code: 'empty' | 'too_long' | 'invalid_code' | 'invalid_url' | 'unsupported_host' | 'missing_code';
+  code: InviteParseFailureCode;
   message: string;
 }
 
@@ -44,7 +46,7 @@ export class UnconfiguredInviteJoinAdapter implements InviteJoinAdapter {
   }
 }
 
-function failure(code: InviteParseFailure['code'], message: string): InviteParseResult {
+function failure(code: InviteParseFailureCode, message: string): InviteParseResult {
   return { failure: { code: code, message: message } };
 }
 

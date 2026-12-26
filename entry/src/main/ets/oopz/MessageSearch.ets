@@ -1,5 +1,6 @@
 import type { OopzChatAttachment, OopzChatMessage } from './OopzSession';
 import { isMentionTokenBoundary } from './OopzMentions';
+import { isChatImage } from '../components/ChatMessageDataSource';
 
 export interface MessageSearchQuery {
   keyword?: string;
@@ -47,19 +48,8 @@ function normalized(value: string | undefined): string {
   return (value ?? '').trim().toLocaleLowerCase();
 }
 
-function isImage(attachment: OopzChatAttachment): boolean {
-  // Keep this aligned with line 1's isChatImage rule until that helper is shared here.
-  const url = attachment.url.trim();
-  if (url.length === 0) return false;
-  const kind = attachment.attachmentType.trim().toLocaleUpperCase();
-  if (kind === 'IMAGE' || kind === 'RAWIMAGE' || kind.startsWith('IMAGE/')) return true;
-  if (kind.length > 0) return false;
-  const path = url.split(/[?#]/u)[0].toLocaleLowerCase();
-  return /\.(?:apng|avif|bmp|gif|heic|heif|ico|jpe?g|jxl|png|svg|tiff?|webp)$/u.test(path);
-}
-
 function hasImage(message: OopzChatMessage): boolean {
-  return message.attachments.some((attachment: OopzChatAttachment): boolean => isImage(attachment));
+  return message.attachments.some((attachment: OopzChatAttachment): boolean => isChatImage(attachment));
 }
 
 function hasReference(message: OopzChatMessage): boolean {

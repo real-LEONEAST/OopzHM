@@ -54,20 +54,36 @@ class PreferencesUnreadStorage implements UnreadStorage {
   }
 
   async read(key: string): Promise<string | undefined> {
-    const value = await this.store.get(key, '');
-    return typeof value === 'string' ? value : undefined;
+    try {
+      const value = await this.store.get(key, '');
+      return typeof value === 'string' ? value : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   async write(key: string, value: string): Promise<void> {
-    await this.store.put(key, value);
+    try {
+      await this.store.put(key, value);
+    } catch {
+      return;
+    }
   }
 
   async remove(key: string): Promise<void> {
-    await this.store.delete(key);
+    try {
+      await this.store.delete(key);
+    } catch {
+      return;
+    }
   }
 
   async commit(): Promise<void> {
-    await this.store.flush();
+    try {
+      await this.store.flush();
+    } catch {
+      return;
+    }
   }
 }
 
@@ -98,6 +114,18 @@ function emptyState(channelId: string, now: number): UnreadChannelState {
   };
 }
 
+function snapshotState(state: UnreadChannelState): UnreadChannelState {
+  return {
+    channelId: state.channelId,
+    unreadCount: state.unreadCount,
+    lastReadTimestampMs: state.lastReadTimestampMs,
+    lastReadMessageId: state.lastReadMessageId,
+    latestMessageTimestampMs: state.latestMessageTimestampMs,
+    latestMessageId: state.latestMessageId,
+    updatedAtMs: state.updatedAtMs
+  };
+}
+
 export class UnreadPersistence {
   private readonly storage: UnreadStorage;
   private readonly operations: Map<string, Promise<void>> = new Map<string, Promise<void>>();
@@ -107,8 +135,12 @@ export class UnreadPersistence {
   }
 
   static async fromContext(context: common.UIAbilityContext): Promise<UnreadPersistence> {
-    const store = await preferences.getPreferences(context, STORE_NAME);
-    return new UnreadPersistence(new PreferencesUnreadStorage(store));
+    try {
+      const store = await preferences.getPreferences(context, STORE_NAME);
+      return new UnreadPersistence(new PreferencesUnreadStorage(store));
+    } catch (error) {
+      return Promise.reject(error as Error);
+    }
   }
 
   private key(personUid: string): string {
@@ -204,7 +236,7 @@ export class UnreadPersistence {
 
   async list(personUid: string): Promise<UnreadChannelState[]> {
     return this.serialize(personUid, async (): Promise<UnreadChannelState[]> =>
-      (await this.loadValid(personUid)).map((state: UnreadChannelState): UnreadChannelState => ({ ...state })));
+      (await this.loadValid(personUid)).map((state: UnreadChannelState): UnreadChannelState => snapshotState(state)));
   }
 
   async get(personUid: string, channelId: string): Promise<UnreadChannelState | undefined> {
@@ -212,7 +244,7 @@ export class UnreadPersistence {
       const id = this.validChannelId(channelId);
       if (id.length === 0) return undefined;
       const state = (await this.loadValid(personUid)).find((entry: UnreadChannelState): boolean => entry.channelId === id);
-      return state === undefined ? undefined : { ...state };
+      return state === undefined ? undefined : snapshotState(state);
     });
   }
 

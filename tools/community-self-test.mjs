@@ -5,15 +5,30 @@ import { dirname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createContext, Script } from 'node:vm';
 
-const sdk = process.env.DEVECO_SDK_HOME;
-assert.ok(sdk, '请将 DEVECO_SDK_HOME 指向 DevEco Studio 的 sdk 目录');
-const ts = createRequire(import.meta.url)(join(sdk, 'default', 'openharmony', 'ets', 'build-tools', 'ets-loader',
-  'node_modules', 'typescript', 'lib', 'typescript.js'));
+const requireFromHere = createRequire(import.meta.url);
+function loadTypeScript() {
+  const sdk = process.env.DEVECO_SDK_HOME;
+  if (sdk && existsSync(join(sdk, 'default', 'openharmony', 'ets', 'build-tools', 'ets-loader',
+    'node_modules', 'typescript', 'lib', 'typescript.js'))) {
+    return requireFromHere(join(sdk, 'default', 'openharmony', 'ets', 'build-tools', 'ets-loader',
+      'node_modules', 'typescript', 'lib', 'typescript.js'));
+  }
+  try {
+    return requireFromHere('typescript');
+  } catch {
+    assert.fail('请将 DEVECO_SDK_HOME 指向 DevEco Studio 的 sdk 目录，或在 tools 目录安装 typescript（npm install --prefix tools --no-save typescript）');
+  }
+}
+const ts = loadTypeScript();
 const sources = fileURLToPath(new URL('../entry/src/main/ets/', import.meta.url));
 
 function runtime(mocks) {
   const cache = new Map();
-  const context = createContext({ console, setTimeout, clearTimeout, setInterval, clearInterval, Date, ...mocks });
+  const context = createContext({
+    console, setTimeout, clearTimeout, setInterval, clearInterval, Date,
+    Observed: (model) => model,
+    ...mocks
+  });
 
   function load(name) {
     if (Object.hasOwn(mocks, name)) return mocks[name];
@@ -41,7 +56,14 @@ const preferencesMock = {
     put: async () => {}, delete: async () => {}, flush: async () => {}
   }) }
 };
-const { load } = runtime({ '@kit.ArkData': preferencesMock, '@kit.AbilityKit': {} });
+const { load } = runtime({
+  '@kit.ArkData': preferencesMock,
+  '@kit.AbilityKit': {},
+  'oopz/OopzSession': {
+    chatClientMessageKey: (message) => message.clientMessageId || '',
+    toChatReference: () => undefined
+  }
+});
 const U = load('store/UnreadPersistence');
 const M = load('oopz/OopzMentions');
 const S = load('oopz/MessageSearch');

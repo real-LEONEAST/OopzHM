@@ -71,3 +71,4 @@ jobs:
           npm install --prefix tools --no-save --no-package-lock --ignore-scripts typescript@5.4.5
           node tools/p2-self-test.mjs
           node tools/hm-continuation-self-test.mjs
+          node tools/community-self-test.mjs

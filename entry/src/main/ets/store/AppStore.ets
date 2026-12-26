@@ -11,6 +11,7 @@ import { resolveIsDark } from '../common/Theme';
 import type { VoiceMode } from '../common/VoiceMode';
 import { chatClientMessageKey, OopzSession } from '../oopz/OopzSession';
 import { OopzCredStore } from '../oopz/OopzCredStore';
+import { UnreadPersistence } from './UnreadPersistence';
 import {
   AreaOrRoleChangeEvent, ChannelStructureEvent, ModerationEvent, OopzWsClient, VoicePresenceChange
 } from '../oopz/OopzWs';
@@ -83,6 +84,8 @@ export class AppStore {
   readonly personByPid: Map<number, OopzPersonInfo> = new Map<number, OopzPersonInfo>();
 
   private credStore?: OopzCredStore;
+  private unreadPersistence?: UnreadPersistence;
+  private unreadReady?: Promise<void>;
   private sessionRevision: number = 0;
   private readonly presenceListeners: Set<PresenceListener> = new Set<PresenceListener>();
   private readonly chatListeners: Set<ChatListener> = new Set<ChatListener>();
@@ -225,6 +228,11 @@ export class AppStore {
   bind(context: common.UIAbilityContext): void {
     if (this.credStore === undefined) {
       this.credStore = new OopzCredStore(context);
+    }
+    if (this.unreadReady === undefined) {
+      this.unreadReady = UnreadPersistence.fromContext(context).then((persistence: UnreadPersistence): void => {
+        this.unreadPersistence = persistence;
+      }).catch(() => {});
     }
   }
 
@@ -431,6 +439,7 @@ export class AppStore {
     if (cred !== undefined) {
       this.session.setCred(cred);
       this.syncCredStorage(cred);
+      await this.restoreUnread(cred.personUid);
     }
     return cred;
   }
@@ -446,6 +455,7 @@ export class AppStore {
         hilog.warn(0x0, TAG, 'Unable to persist seeded cred');
       }
     }
+    await this.restoreUnread(cred.personUid);
     return cred;
   }
 
@@ -468,6 +478,7 @@ export class AppStore {
       await this.credStore.saveCred(cred);
     }
     this.syncCredStorage(cred);
+    await this.restoreUnread(cred.personUid);
     return cred;
   }
 
@@ -490,6 +501,7 @@ export class AppStore {
       await this.credStore.saveCred(cred);
     }
     this.syncCredStorage(cred);
+    await this.restoreUnread(cred.personUid);
     return cred;
   }
 
@@ -505,7 +517,45 @@ export class AppStore {
       await this.credStore.saveCred(cred);
     }
     this.syncCredStorage(cred);
+    await this.restoreUnread(cred.personUid);
     return cred;
+  }
+
+  private async restoreUnread(personUid: string): Promise<void> {
+    if (this.unreadReady !== undefined) await this.unreadReady;
+    const currentUid = this.session.getCred()?.personUid ?? '';
+    if (currentUid !== personUid) return;
+    this.unreadChatByChannel.clear();
+    if (this.unreadPersistence === undefined || personUid.length === 0) return;
+    try {
+      const states = await this.unreadPersistence.list(personUid);
+      if ((this.session.getCred()?.personUid ?? '') !== personUid) return;
+      for (const state of states) {
+        if (state.unreadCount > 0) {
+          const unread = new Set<string>();
+          if (state.latestMessageId.length > 0) unread.add(state.latestMessageId);
+          this.unreadChatByChannel.set(state.channelId, unread);
+        }
+      }
+    } catch {
+      hilog.warn(0x0, TAG, 'Unable to restore persisted unread state');
+    }
+  }
+
+  private persistUnread(personUid: string, message: OopzChatMessage): void {
+    const messageId = message.messageId || chatClientMessageKey(message);
+    if (this.unreadPersistence === undefined || personUid.length === 0 || messageId.length === 0) return;
+    this.unreadPersistence.recordUnread(personUid, message.channelId, messageId, message.timestampMs).catch(() => {});
+  }
+
+  private persistRead(personUid: string, channelId: string): void {
+    if (this.unreadPersistence === undefined || personUid.length === 0 || channelId.length === 0) return;
+    const messages = this.messagesByChannel.get(channelId) ?? [];
+    const latest = messages[messages.length - 1];
+    if (latest === undefined) return;
+    const messageId = latest.messageId || chatClientMessageKey(latest);
+    if (messageId.length === 0) return;
+    this.unreadPersistence.markRead(personUid, channelId, latest.timestampMs, messageId).catch(() => {});
   }
 
   logout(): Promise<void> {
@@ -518,6 +568,11 @@ export class AppStore {
   private async finishLogout(): Promise<void> {
     this.sessionRevision++;
     await Promise.all(Array.from(this.beforeLogoutListeners, (listener: BeforeLogoutListener) => listener()));
+    if (this.unreadReady !== undefined) await this.unreadReady;
+    const oldPersonUid = this.session.getCred()?.personUid ?? '';
+    if (this.unreadPersistence !== undefined && oldPersonUid.length > 0) {
+      await this.unreadPersistence.clearPerson(oldPersonUid).catch(() => {});
+    }
     this.ws.stop();
     this.session.clearCred();
     this.selfProfile = undefined;
@@ -704,7 +759,9 @@ export class AppStore {
   }
 
   markChatRead(channelId: string): boolean {
-    return this.unreadChatByChannel.delete(channelId);
+    const changed = this.unreadChatByChannel.delete(channelId);
+    this.persistRead(this.session.getCred()?.personUid ?? '', channelId);
+    return changed;
   }
 
   isChatMessageRecalled(channelId: string, messageId: string): boolean {
@@ -784,6 +841,7 @@ export class AppStore {
       const unread = this.unreadChatByChannel.get(channelId) ?? new Set<string>();
       unread.add(unreadKey);
       this.unreadChatByChannel.set(channelId, unread);
+      this.persistUnread(cred.personUid, message);
     }
     this.notifyChatAppend(channelId, message, result);
   }
