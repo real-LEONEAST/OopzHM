@@ -1,5 +1,5 @@
 import { KeyCode } from '@kit.InputKit';
-import { AppSpacing, DIALOG_SCRIM, getTheme } from '../common/Theme';
+import { AppSpacing, DIALOG_SCRIM, getTheme, glassSurface, GlassSurfaceModifier } from '../common/Theme';
 import { WindowSafeAreaState } from '../common/WindowSafeArea';
 import { isContextMenuKey } from '../common/WorkspaceShortcuts';
 import { OOPZ_EMOJI_FONT_FAMILY } from '../oopz/OopzEmojiFont';
@@ -285,6 +285,7 @@ const MENU_OVERLAY = 'chat-action-overlay';
 @Component
 export struct ChatMessageActions {
   @ObjectLink item: ChatMessageItem;
+  @StorageProp('oopzGlassEnabled') private glassEnabled: boolean = true;
   @Prop isDark: boolean = true;
   @Prop isDesktop: boolean = false;
   @Prop windowX: number = 0;
@@ -381,8 +382,7 @@ export struct ChatMessageActions {
       }
       this.menuButton('取消', MENU_CANCEL, () => { this.onDismiss(); })
     }.width('100%').padding(MENU_PADDING).borderRadius(AppSpacing.radiusSm)
-      .backgroundColor(getTheme(this.isDark).surfaceSolid)
-      .border({ width: 1, color: getTheme(this.isDark).border })
+      .attributeModifier(new GlassSurfaceModifier(glassSurface('popup', this.isDark, this.glassEnabled)))
   }
 
   @Builder

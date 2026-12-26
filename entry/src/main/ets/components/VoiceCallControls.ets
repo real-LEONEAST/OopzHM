@@ -3,7 +3,9 @@ import { AVCastPicker, AVInputCastPicker, AVCastPickerState, AVCastPickerStyle }
 import { LengthMetrics } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { supportsApi } from '../common/PlatformCompat';
-import { AppSpacing, getTheme, nativeMenuOptions, nativePopupMaterial, nativeToastOptions } from '../common/Theme';
+import {
+  AppSpacing, getTheme, glassSurface, GlassSurfaceModifier, nativeMenuOptions, nativePopupMaterial, nativeToastOptions
+} from '../common/Theme';
 import { AppStore } from '../store/AppStore';
 import { voiceDeviceName, VoiceRouteStatus } from '../voice/VoiceAudioRoute';
 import { CallState, VoiceSessionController } from '../voice/VoiceSessionController';
@@ -315,6 +317,11 @@ export struct VoiceCallControls {
       .onClick(() => { this.showHint(false, ''); this.voice.leave(); })
     }
     .width('100%')
-    .constraintSize({ maxWidth: this.dock ? 188 : this.compact ? (this.isPc ? 256 : 232) : 286 })
+    // In split mode the entire sidebar dock owns one backdrop, including the gain slider.
+    .constraintSize({ maxWidth: this.dock ? 188 : this.compact ? (this.isPc ? 268 : 244) : 298 })
+    .padding(this.dock ? 0 : 5)
+    .borderRadius(AppSpacing.radiusLg)
+    .attributeModifier(new GlassSurfaceModifier(this.dock ? undefined :
+      glassSurface('dock', this.isDark, this.glassEnabled && !this.isPc)))
   }
 }

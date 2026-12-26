@@ -35,7 +35,57 @@ export function pageMethods(ts, file, names, globals) {
   return runInNewContext(compiled.outputText, { ...globals });
 }
 
+function testGlassChrome() {
+  const native = sourceOf('pages/NativeVoice');
+  const account = sourceOf('components/AccountPanel');
+  const caption = sourceOf('components/DesktopVoiceHeader');
+  const voice = sourceOf('components/VoiceCallControls');
+  const mention = sourceOf('components/ChatMentionPicker');
+  const discovery = sourceOf('components/DiscoveryPanel');
+  const [rows, actions] = sourceOf('components/ChatMessageRow').split('export struct ChatMessageActions');
+  for (const [view, builder, role] of [
+    [native, 'headerBar', 'header'], [native, 'chatChannelHeader', 'header'],
+    [native, 'returnToCallButton', 'selection'], [native, 'sidebarVoiceDock', 'dock'],
+    [account, 'accountScroll', 'header'], [caption, 'build', 'header'], [voice, 'build', 'dock'],
+    [discovery, 'build', 'header'], [discovery, 'previewCard', 'popup'],
+    [actions, 'menu', 'popup'], [mention, 'build', 'popup']
+  ]) {
+    assert.match(view, /@StorageProp\('oopzGlassEnabled'\) private glassEnabled: boolean = true;/, builder);
+    const body = pageMethodSource(view, builder);
+    assertPageOrder(body, builder === 'headerBar' ? 'glassBackdrop(' : '.attributeModifier(new GlassSurfaceModifier(',
+      `glassSurface('${role}', this.isDark, this.glassEnabled`);
+    assert.doesNotMatch(body, /\.(?:blur|foregroundBlurStyle)\(/, 'never blur the foreground of ' + builder);
+  }
+  assertPageOrder(pageMethodSource(native, 'pageContent'), 'this.mobileNavigation()', 'this.safeArea.contentTop');
+  assertPageOrder(pageMethodSource(native, 'headerBar'), 'glassBackdrop(', 'this.headerContent(', '.height(50)');
+  assertPageOrder(pageMethodSource(native, 'headerContent'), 'this.returnToCallButton(', 'this.safeArea.contentLeft',
+    'this.safeArea.contentRight');
+  assertPageOrder(pageMethodSource(native, 'returnToCallButton'), 'dock ? undefined', 'this.jumpToActiveRoom()');
+  assertPageOrder(pageMethodSource(voice, 'build'), 'this.voice.toggleMicrophone()', 'this.phoneOutputButton()',
+    'this.playbackMuteButton()', 'this.voice.leave()', 'this.dock ? undefined', 'this.glassEnabled && !this.isPc');
+  assertPageOrder(pageMethodSource(native, 'sidebarVoiceDock'), 'this.returnToCallButton(', 'this.callActions(true, true)');
+  assertPageOrder(pageMethodSource(caption, 'build'), 'this.safeArea.captionBottom', 'this.safeArea.captionRight',
+    'this.desktopHeaderTopPadding()', 'GlassSurfaceModifier');
+  for (const name of ['desktopDomainRail', 'desktopChannelPane']) {
+    assert.doesNotMatch(pageMethodSource(native, name), /\.(rail|canvasTint)\b|glassSurface|backgroundEffect|linearGradient/);
+  }
+  const shell = pageMethodSource(native, 'desktopShell');
+  assert.equal(shell.match(/\.linearGradient\(/g)?.length, 1);
+  assert.doesNotMatch(shell, /\.canvasTint|\.rail\b|backgroundEffect/);
+  assertPageOrder(shell, 'this.desktopDomainRail()', 'this.desktopChannelPane()', 'this.sidebarVoiceDock()',
+    'this.roomDetailPane()', 'Color.Transparent : getTheme(this.isDark).bg', 'desktopCanvas(this.isDark, this.glassEnabled)');
+  assertPageOrder(pageMethodSource(native, 'voiceRoomPane'), 'VoiceMemberRow(',
+    '.backgroundColor(this.isPc ? getTheme(this.isDark).bg : getTheme(this.isDark).surface)');
+  assert.match(pageMethodSource(mention, 'build'), /this\.glassEnabled && !this\.confirm/);
+  for (const plain of [rows, pageMethodSource(actions, 'confirmation'), pageMethodSource(mention, 'list'),
+    ...['VoiceMemberRow', 'LoginForm', 'QrLoginPanel', 'SmsLoginPanel', 'AreaAdminPanel', 'AreaMemberAdmin']
+      .map(name => sourceOf('components/' + name))]) {
+    assert.doesNotMatch(plain, /glassSurface\(|glassBackdrop\(|\.backgroundEffect\(/);
+  }
+}
+
 export function testBottomBarViews() {
+  testGlassChrome();
   const bar = sourceOf('components/BottomBar');
   for (const file of ['components/BottomBar', 'components/AccountPanel', 'components/DiscoveryPanel',
     'pages/NativeVoice', 'pages/Account', 'common/LayoutBreakpoints']) {

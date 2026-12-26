@@ -478,7 +478,13 @@ async function testDiscoveryNavigation() {
 }
 
 function testPopupMaterials() {
-  const BlurStyle = { NONE: 0 }, Placement = { Top: 1 };
+  const page = readFileSync(join(sources, 'pages/NativeVoice.ets'), 'utf8');
+  assertPageOrder(pageMethodSource(page, 'areaTitle'), '.bindMenu(this.domainMenuOpen, this.domainMenu,',
+    'nativeMenuOptions(this.isDark, this.glassEnabled,', "this.domainMenuOpen = false; }, 'popup')");
+  assertPageOrder(pageMethodSource(page, 'desktopChannelRow'), '.bindContextMenu(', 'this.channelContextMenu(ch)',
+    'nativeMenuOptions(this.isDark, this.glassEnabled,', "if (this.channelMenuId === ch.channelId) this.channelMenuId = '';",
+    "}, 'popup')");
+  const BlurStyle = { NONE: 0, COMPONENT_THICK: 11 }, Placement = { Top: 1 };
   const empty = { kind: 'empty' };
   let created = 0;
   const uiMaterial = {
@@ -490,7 +496,7 @@ function testPopupMaterials() {
   };
   const themeFor = (apiAvailable, canIUse, material) => runtime({
     '@kit.ArkUI': { uiMaterial: material }, '@kit.BasicServicesKit': { deviceInfo: { apiAvailable } },
-    canIUse, BlurStyle
+    canIUse, BlurStyle, Color: { Transparent: 'transparent' }
   }).load('common/Theme');
   const api26 = version => version === '26.0.0';
   const full = cap => cap === 'SystemCapability.ArkUI.ArkUI.Full';
@@ -510,10 +516,11 @@ function testPopupMaterials() {
       const input = theme.nativeMenuOptions(dark, enabled, () => { closed = true; }, 'thick');
       const hint = voice.hintOptions('输入设备');
       const menu = theme.nativeMenuOptions(dark, enabled);
+      const domain = theme.nativeMenuOptions(dark, enabled, undefined, 'popup');
       const dialog = theme.nativeDialogOptions(dark, enabled, { title: '退出域' });
       const toast = theme.nativeToastOptions('提示', dark, enabled);
-      for (const overlay of [emoji, input, hint, menu, dialog, toast]) {
-        const explicit = overlay === emoji || overlay === input;
+      for (const overlay of [emoji, input, hint, menu, domain, dialog, toast]) {
+        const explicit = overlay === emoji || overlay === input || overlay === domain;
         assert.equal(overlay.systemMaterial, enabled ? (explicit ? cached : undefined) : empty);
         assert.equal(overlay.backgroundBlurStyle, enabled ? undefined : BlurStyle.NONE);
         const color = overlay === emoji || overlay === hint ? overlay.popupColor : overlay.backgroundColor;
@@ -541,6 +548,20 @@ function testPopupMaterials() {
     new legacy.GlassControlModifier(false).applyNormalAttribute({ systemMaterial: () => { touched = true; } });
     assert.equal(touched, false, 'never invoke API 26 on a legacy or capability-limited host');
     assert.equal(legacy.nativeMenuOptions(true, false).backgroundBlurStyle, BlurStyle.NONE);
+    for (const enabled of [true, false]) {
+      const menu = legacy.nativeMenuOptions(false, enabled, undefined, 'thick');
+      assert.equal(menu.systemMaterial, undefined);
+      assert.equal(menu.backgroundBlurStyle, BlurStyle.NONE);
+      assert.equal(menu.backgroundColor, legacy.getTheme(false).surfaceSolid);
+      const domain = legacy.nativeMenuOptions(false, enabled, undefined, 'popup');
+      assert.equal(domain.systemMaterial, undefined);
+      assert.equal(domain.backgroundColor, legacy.glassSurface('popup', false, enabled).fill);
+      assert.equal(domain.backgroundBlurStyle, enabled && blur ? BlurStyle.COMPONENT_THICK : BlurStyle.NONE);
+    }
+    new legacy.GlassSurfaceModifier(legacy.glassSurface('popup', false, true)).applyNormalAttribute({
+      backgroundEffect: () => { touched = true; }, backgroundColor() {}, borderWidth() {}, borderColor() {}, shadow() {}
+    });
+    assert.equal(touched, blur, 'custom overlays use only the available background effect');
     const fallback = pageMethods(ts, 'components/ChatEmojiPicker', ['popupOptions'], { ...legacy, BlurStyle, Placement });
     Object.assign(fallback, { isDark: false, glassEnabled: true });
     assert.equal(fallback.popupOptions().popupColor, legacy.getTheme(false).surfaceSolid);
@@ -548,6 +569,12 @@ function testPopupMaterials() {
   const unsupported = themeFor(api26, full, { ...uiMaterial, isImmersiveMaterialSupported: () => false });
   assert.equal(unsupported.nativePopupMaterial(true), undefined);
   assert.equal(unsupported.nativePopupMaterial(false), empty, 'opt-out still overrides the global setting');
+  for (const enabled of [false, true, false]) {
+    const menu = unsupported.nativeMenuOptions(true, enabled, undefined, 'thick');
+    assert.equal(menu.systemMaterial, enabled ? undefined : empty);
+    assert.equal(menu.backgroundColor, unsupported.getTheme(true).surfaceSolid);
+    assert.equal(menu.backgroundBlurStyle, BlurStyle.NONE);
+  }
   console.log('Materials: emoji, input, hints, dialogs, menus, toasts, controls and legacy fallback passed');
 }
 

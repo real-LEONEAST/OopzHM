@@ -3,7 +3,7 @@ import { display, KeyboardAvoidMode, window } from '@kit.ArkUI';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { IS_MATE90_EMULATOR } from '../common/BuildFlags';
-import { supportsApi } from '../common/PlatformCompat';
+import { hasSystemCapability, supportsApi } from '../common/PlatformCompat';
 import {
   CallContinuationCoordinator,
   CONTINUATION_RESULT_AGREE,
@@ -98,7 +98,20 @@ export default class EntryAbility extends UIAbility {
         hilog.warn(0x0, LOG_TAG, 'Unable to update window background, code=%{public}d', (error as BusinessError).code);
       }
     }
-    if (deviceInfo.deviceType === '2in1') return;
+    if (deviceInfo.deviceType === '2in1') {
+      if (this.contentLoaded && deviceInfo.sdkApiVersion >= 14 &&
+        hasSystemCapability('SystemCapability.Window.SessionManager')) {
+        try {
+          mainWindow.setDecorButtonStyle({
+            colorMode: isDark ? ConfigurationConstant.ColorMode.COLOR_MODE_DARK :
+              ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT
+          });
+        } catch (error) {
+          hilog.warn(0x0, LOG_TAG, 'Unable to update caption buttons, code=%{public}d', (error as BusinessError).code);
+        }
+      }
+      return;
+    }
     const bars = windowSafeArea.systemBarProperties(theme.bg, '#FF' + theme.text.slice(1));
     try {
       mainWindow.setWindowSystemBarProperties(bars).catch((error: BusinessError) => {
@@ -106,6 +119,18 @@ export default class EntryAbility extends UIAbility {
       });
     } catch (error) {
       hilog.warn(0x0, LOG_TAG, 'Unable to update system bars, code=%{public}d', (error as BusinessError).code);
+    }
+  }
+
+  // Probe once per desktop stage, off the first-paint path. Never load the HDS
+  // module on older hosts or let its availability change the navigation tree.
+  private async reportDesktopMaterial(): Promise<void> {
+    if (!supportsApi(23, 'SystemCapability.UIDesign.HDSComponent.Core')) return;
+    try {
+      const probe = await import('../desktop/DesktopMaterial');
+      hilog.info(0x0, LOG_TAG, 'Desktop HDS IMMERSIVE=%{public}d', probe.supportsImmersive() ? 1 : 0);
+    } catch {
+      hilog.debug(0x0, LOG_TAG, 'Desktop HDS material probe unavailable');
     }
   }
 
@@ -307,6 +332,7 @@ export default class EntryAbility extends UIAbility {
     if (this.windowStage !== windowStage) return;
 
     this.contentLoaded = true;
+    if (deviceInfo.deviceType === '2in1') this.reportDesktopMaterial();
     if (nativePage) {
       try {
         // ArkUI resizes the page so the chat timeline yields space to the composer.

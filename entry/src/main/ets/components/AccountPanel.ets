@@ -1,7 +1,7 @@
 import { bundleManager, common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AppStore, DEFAULT_MIC_GAIN, MAX_MIC_GAIN } from '../store/AppStore';
-import { AppSpacing, getTheme, GLASS_CAPS, GlassControlModifier } from '../common/Theme';
+import { AppSpacing, getTheme, GLASS_CAPS, GlassControlModifier, glassSurface, GlassSurfaceModifier } from '../common/Theme';
 import { openLegalPage } from '../common/LegalLinks';
 import { CONTACT_EMAIL, PRIVACY_POLICY_URL, USER_AGREEMENT_URL } from '../common/PrivacyPolicy';
 import { DEFAULT_VOICE_MODE, VoiceMode, voiceModeLabel } from '../common/VoiceMode';
@@ -467,6 +467,10 @@ export struct AccountPanel {
           }
         }
         .width('100%')
+        .padding(this.isPc ? 0 : 6)
+        .borderRadius(AppSpacing.radius)
+        .attributeModifier(new GlassSurfaceModifier(this.isPc ? undefined :
+          glassSurface('header', this.isDark, this.glassEnabled)))
 
         if (this.settingsFirst) {
           this.appearanceOptions()
