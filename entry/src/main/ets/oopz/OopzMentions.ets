@@ -29,6 +29,26 @@ export interface MentionDraft {
   text: string;
   mentionList: string[];
   isMentionAll: boolean;
+  spans?: MentionSpan[];
+}
+
+export interface MentionSpan {
+  start: number;
+  label: string;
+  uid: string;
+}
+
+export interface WireMention {
+  person: string;
+  isBot: boolean;
+  botType: string;
+  offset: number;
+}
+
+export interface EncodedMentions {
+  content: string;
+  mentionList: WireMention[];
+  isMentionAll: boolean;
 }
 
 export interface MentionInsertion extends MentionDraft {
@@ -47,7 +67,7 @@ export interface MentionTextRun {
 export function cleanMentionUid(uid: string): string {
   if (typeof uid !== 'string' || uid.length > MAX_MENTION_UID_LENGTH) return '';
   const value = uid.trim();
-  if (!value || value === ALL_MENTION_LABEL || /[^\p{L}\p{N}_.:-]/u.test(value)) return '';
+  if (!value || value === 'All' || value === ALL_MENTION_LABEL || /[^\p{L}\p{N}_.:-]/u.test(value)) return '';
   return value;
 }
 
@@ -169,8 +189,9 @@ export function filterMentionCandidates(members: MentionMember[], query: string,
   return candidates;
 }
 
-function mentionToken(candidate: MentionCandidate): string {
-  return candidate.isAll ? '@' + ALL_MENTION_LABEL : '@' + candidate.uid;
+function displayLabel(name?: string): string {
+  const label = optionalName(name)?.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '').trim();
+  return '@' + (label && label !== ALL_MENTION_LABEL && !label.includes('(met)') ? label : '成员');
 }
 
 // The toolbar can be opened between Latin characters, where typing @ would be part of an email.
@@ -193,51 +214,139 @@ export function pickMention(draft: MentionDraft, candidate: MentionCandidate, cu
   return next;
 }
 
-/** Replaces the active @ query with a canonical @uid or @全体成员 token. */
+/** A label may contain spaces or match another member's name. Bind only the selected range. */
 export function insertMention(draft: MentionDraft, candidate: MentionCandidate, cursor: number = draft.text.length): MentionInsertion {
-  const safe = safeCursor(cursor, draft.text.length);
-  const trigger = detectMentionTrigger(draft.text, safe);
-  const existing = sanitizeMentionDraft(draft, safe);
-  const uid = cleanMentionUid(candidate.uid);
-  if (trigger === undefined || (!candidate.isAll && uid.length === 0)) return existing;
-  const safeCandidate: MentionCandidate = candidate.isAll ? candidate : memberCandidate(candidate, uid);
-  const token = mentionToken(safeCandidate);
-  const before = draft.text.slice(0, trigger.start);
+  const trigger = detectMentionTrigger(draft.text, cursor);
+  const existing = sanitizeMentionDraft(draft, cursor);
+  const uid = candidate.isAll ? 'All' : cleanMentionUid(candidate.uid);
+  if (!trigger || !uid) return existing;
+  const label = candidate.isAll ? '@' + ALL_MENTION_LABEL : displayLabel(candidate.name);
   const after = draft.text.slice(trigger.end);
-  const separator = after.length > 0 && /^\s/u.test(after) ? '' : ' ';
-  const text = before + token + separator + after;
-  const list = existing.mentionList.slice();
-  if (!safeCandidate.isAll && !list.includes(safeCandidate.uid)) list.push(safeCandidate.uid);
-  return sanitizeMentionDraft({
-    text: text,
-    mentionList: list,
-    isMentionAll: existing.isMentionAll || safeCandidate.isAll
-  }, before.length + token.length + separator.length);
+  const separator = /^\s/u.test(after) ? '' : ' ';
+  const text = draft.text.slice(0, trigger.start) + label + separator + after;
+  const end = trigger.start + label.length + separator.length;
+  const spans = shiftedSpans(existing.spans ?? [], trigger.start, trigger.end, text.length - draft.text.length);
+  spans.push({ start: trigger.start, uid: uid, label: label });
+  spans.sort((a: MentionSpan, b: MentionSpan): number => a.start - b.start);
+  return fromSpans(text, spans, end);
 }
 
-function tokenPresent(text: string, token: string): boolean {
-  let offset = text.indexOf(token);
-  while (offset >= 0) {
-    if (isMentionTokenBoundary(text, offset, offset + token.length)) return true;
-    offset = text.indexOf(token, offset + token.length);
+function shiftedSpans(spans: MentionSpan[], start: number, end: number, delta: number): MentionSpan[] {
+  const result: MentionSpan[] = [];
+  for (const span of spans) {
+    if (span.start + span.label.length <= start) result.push(span);
+    else if (span.start >= end) result.push({ start: span.start + delta, uid: span.uid, label: span.label });
   }
-  return false;
+  return result;
 }
 
-/** Prunes mention IDs whose canonical token was deleted from the draft text. */
+function fromSpans(text: string, spans: MentionSpan[], cursor: number): MentionInsertion {
+  const ids = new Set<string>();
+  const valid: MentionSpan[] = [];
+  let end = 0;
+  let all = false;
+  for (const span of spans) {
+    const next = span.start + span.label.length;
+    if (span.start < end || !text.startsWith(span.label, span.start) ||
+      !isMentionTokenBoundary(text, span.start, next)) continue;
+    if (span.uid === 'All' && span.label === '@' + ALL_MENTION_LABEL) all = true;
+    else if (cleanMentionUid(span.uid)) ids.add(span.uid);
+    else continue;
+    end = next;
+    valid.push({ start: span.start, label: span.label, uid: span.uid });
+  }
+  return { text: text, spans: valid, mentionList: Array.from(ids), isMentionAll: all, cursor: safeCursor(cursor, text.length) };
+}
+
 export function sanitizeMentionDraft(draft: MentionDraft, cursor: number = draft.text.length): MentionInsertion {
-  const text = draft.text;
-  const list: string[] = [];
-  const seen = new Set<string>();
-  for (const raw of draft.mentionList) {
-    const uid = cleanMentionUid(raw);
-    if (uid.length > 0 && !seen.has(uid) && tokenPresent(text, '@' + uid)) {
-      list.push(uid);
-      seen.add(uid);
-    }
+  if (draft.spans) {
+    const selected = draft.spans.filter((span: MentionSpan): boolean =>
+      span.uid === 'All' ? draft.isMentionAll : draft.mentionList.includes(span.uid));
+    return fromSpans(draft.text, selected, cursor);
   }
-  const hasAll = draft.isMentionAll && tokenPresent(text, '@' + ALL_MENTION_LABEL);
-  return { text: text, mentionList: list, isMentionAll: hasAll, cursor: safeCursor(cursor, text.length) };
+  // Older in-memory drafts used @uid labels.
+  const spans: MentionSpan[] = [];
+  let offset = 0;
+  for (const run of splitMentionRuns(draft.text, draft.mentionList, draft.isMentionAll)) {
+    if (run.isMention) spans.push({ start: offset, label: run.text, uid: run.isMentionAll ? 'All' : run.mentionUid });
+    offset += run.text.length;
+  }
+  return fromSpans(draft.text, spans, cursor);
+}
+
+export function editMentionDraft(draft: MentionDraft, text: string, cursor: number): MentionInsertion {
+  const current = sanitizeMentionDraft(draft);
+  if (text === draft.text) return fromSpans(text, current.spans ?? [], cursor);
+  const delta = text.length - draft.text.length;
+  let start = 0;
+  // Use the caret to disambiguate adjacent identical labels when one is deleted.
+  const limit = Math.min(cursor, cursor - delta, text.length, draft.text.length);
+  while (start < limit && text[start] === draft.text[start]) start++;
+  let end = draft.text.length;
+  while (end > start && end + delta > start && draft.text[end - 1] === text[end + delta - 1]) end--;
+  return fromSpans(text, shiftedSpans(current.spans ?? [], start, end, delta), cursor);
+}
+
+export function trimMentionDraft(draft: MentionDraft): MentionInsertion {
+  const text = draft.text.trim();
+  const offset = draft.text.length - draft.text.trimStart().length;
+  const spans = shiftedSpans(sanitizeMentionDraft(draft).spans ?? [], 0, offset, -offset);
+  return fromSpans(text, spans, text.length);
+}
+
+export function encodeMentions(text: string, draft?: MentionDraft): EncodedMentions {
+  if (text.includes('(met)')) throw new Error('请使用 @ 选择成员，消息中不能直接输入提及标记');
+  if (!draft || draft.text !== text) return { content: text, mentionList: [], isMentionAll: false };
+  const current = sanitizeMentionDraft(draft);
+  let content = '';
+  let offset = 0;
+  for (const span of current.spans ?? []) {
+    content += text.slice(offset, span.start) + '(met)' + span.uid + '(met)';
+    offset = span.start + span.label.length;
+  }
+  const list = current.mentionList.map((uid: string): WireMention => {
+    return { person: uid, isBot: false, botType: '', offset: -1 };
+  });
+  return { content: content + text.slice(offset), mentionList: list, isMentionAll: current.isMentionAll };
+}
+
+export function parseMentionMembers(raw: Object): string[] {
+  const env = raw as Record<string, Object>;
+  const data = env?.['data'] as Record<string, Object>;
+  const members = data?.['members'];
+  if (env?.['status'] === false || !Array.isArray(members)) throw new Error('无法读取提及成员');
+  const ids = new Set<string>();
+  for (const row of (members as Record<string, Object>[]).slice(0, 100)) {
+    const uid = cleanMentionUid(row?.['uid'] as string);
+    if (uid) ids.add(uid);
+  }
+  return Array.from(ids);
+}
+
+export type MentionName = (uid: string) => string | undefined;
+
+export function wireMentionRuns(text: string, name?: MentionName): MentionTextRun[] {
+  const runs: MentionTextRun[] = [];
+  let offset = 0;
+  while (offset < text.length) {
+    const start = text.indexOf('(met)', offset);
+    const plain = text.slice(offset, start < 0 ? text.length : start);
+    if (plain) runs.push({ text: plain, isMention: false, mentionUid: '', isMentionAll: false, oopzEmoji: false });
+    if (start < 0) break;
+    const end = text.indexOf('(met)', start + 5);
+    const raw = end < 0 ? '' : text.slice(start + 5, end);
+    const uid = cleanMentionUid(raw);
+    const all = raw === 'All';
+    const label = all ? '@' + ALL_MENTION_LABEL : displayLabel(uid ? name?.(uid) : undefined);
+    runs.push({ text: label, isMention: true, mentionUid: uid, isMentionAll: all, oopzEmoji: false });
+    offset = end < 0 ? start + 5 : end + 5;
+  }
+  return runs;
+}
+
+export function readableMentions(text: string, name?: MentionName): string {
+  if (!text.includes('(met)')) return text;
+  return wireMentionRuns(text, name).map((run: MentionTextRun): string => run.text).join('');
 }
 
 /** Splits text into runs that can be rendered with a mention highlight style. */

@@ -614,33 +614,179 @@ async function testCommunityRequests() {
   await assert.rejects(session.searchAreas('a'.repeat(65)));
   assert.equal((await session.areasMentionUnread([])).size, 0);
   assert.equal(calls.length, 3);
-  const text = '@u1 @全体成员';
+  const text = '@小明 @全体成员';
+  const reference = { messageId: 'original', senderUid: 'u2', content: '引用', attachments: [] };
+  const mentions = { text, mentionList: ['u1', 'deleted'], isMentionAll: true, spans: [
+    { start: 0, label: '@小明', uid: 'u1' }, { start: 4, label: '@全体成员', uid: 'All' },
+    { start: 15, label: '@已删除', uid: 'deleted' }
+  ] };
   const sent = await session.sendChannelMessage('a1', 'c', text, {
-    clientMessageId: 'local', mentions: { text, mentionList: ['u1', 'deleted'], isMentionAll: true }
+    clientMessageId: 'local', reference, mentions
   });
   const payload = calls.at(-1).body.message;
-  assert.equal(payload.isMentionAll, false);
-  assert.deepEqual(payload.mentionList, []);
-  assert.equal(payload.text, text);
-  assert.deepEqual([...sent.mentionList], ['u1'], 'only local display metadata survives');
+  assert.equal(calls.at(-1).path, '/im/session/v2/sendGimMessage?a=a1&c=c');
+  assert.equal(calls.at(-1).method, 'POST');
+  assert.equal(payload.isMentionAll, true);
+  assert.deepEqual(payload.mentionList, [{ person: 'u1', isBot: false, botType: '', offset: -1 }]);
+  assert.equal(payload.content, '(met)u1(met) (met)All(met)');
+  assert.equal(payload.text, payload.content);
+  assert.equal(payload.referenceMessageId, 'original');
+  assert.equal(sent.reference, reference);
+  assert.deepEqual([...sent.mentionList], ['u1']);
+  const image = { width: 100, height: 80, fileKey: 'image.png' };
+  await session.sendChannelMessage('a1', 'c', text, { mentions, image, reference });
+  const withImage = calls.at(-1).body.message;
+  assert.deepEqual(withImage.attachments, [image]);
+  assert.equal(withImage.content, payload.content + '\n![IMAGEw100h80](image.png)');
+  assert.equal(withImage.referenceMessageId, 'original');
+  await session.sendChannelMessage('a1', 'c', '@小明', { mentions });
+  assert.deepEqual(calls.at(-1).body.message.mentionList, []);
+  assert.equal(calls.at(-1).body.message.isMentionAll, false);
   const parsed = protocol.parseChatMessageRaw({
-    content: text, mentionList: [null, 2, {}, 'u1', 'x'.repeat(129)], isMentionAll: 'false'
+    text: '(met)u1(met)', mentionList: [null, 2, {}, 'u1', 'x'.repeat(129), { person: 'u2' }], isMentionAll: 'false'
   });
-  assert.deepEqual([...parsed.mentionList], ['u1']);
+  assert.deepEqual([...parsed.mentionList], ['u1', 'u2']);
   assert.equal(parsed.isMentionAll, false);
+  assert.equal(protocol.parseChatMessageRaw({ content: payload.content }).isMentionAll, true);
+  session.requestJson = async (path, method) => {
+    assert.equal(method, 'GET');
+    assert.match(path, /^\/im\/session\/v2\/messageBefore\?/);
+    return { data: {
+      messages: [{ ...payload, messageId: 'reply', person: 'other' }],
+      referenceMessages: [{ id: 'original', person: 'u2', text: '(met)u1(met)', mentionList: payload.mentionList }]
+    } };
+  };
+  const [reply] = await session.getChannelMessages('a1', 'c');
+  assert.deepEqual([...reply.mentionList], ['u1']);
+  assert.equal(reply.isMentionAll, true);
+  assert.deepEqual([...reply.reference.mentionList], ['u1']);
+  calls.length = 0;
+  const url = 'https://oopz.cn/i/Ab12Cd';
+  let response;
+  session.requestJson = async (path, method, body, host) => {
+    assert.equal(host, gateway);
+    calls.push([method, path, body && JSON.parse(body)]);
+    return { status: true, data: response };
+  };
+  response = { url };
+  assert.equal(await session.generateInvite('a1'), url);
+  response = { id: 'a1', code: '', name: '域' };
+  assert.equal((await session.findArea(url)).areaId, 'a1');
+  assert.equal((await session.findArea('123456')).name, '域');
+  await assert.rejects(session.findArea('https://oopz.cn.evil.cn/i/Ab12Cd'));
+  response = true;
+  await assert.rejects(session.findArea('https://oopz.cn/i/zz0000'), /未找到/);
+  for (const joined of [false, true]) {
+    response = { joined };
+    assert.equal(await session.enterArea('a1'), joined);
+  }
+  response = true;
+  await session.quitArea('a1');
+  response = { members: [{ uid: 'u1' }], total: 1, totalPage: 1 };
+  assert.deepEqual([...await session.mentionMembers('a1', 'c', 'a&b')], ['u1']);
+  const enter = ['POST', '/client/v1/area/v1/enter?area=a1&recover=false', { area: 'a1', recover: false }];
+  assert.deepEqual(calls, [
+    ['POST', '/uni/invite/v1/generate?area=a1&channel=&talkRoomId=', { area: 'a1', channel: '', talkRoomId: '' }],
+    ['GET', '/client/v1/area/v1/find?code=Ab12Cd&isInviteCode=true', undefined],
+    ['GET', '/client/v1/area/v1/find?code=123456&isInviteCode=false', undefined],
+    ['GET', '/client/v1/area/v1/find?code=zz0000&isInviteCode=true', undefined],
+    enter, enter,
+    ['DELETE', '/client/v1/area/v1/quit?area=a1', undefined],
+    ['GET', '/area/v3/search/mentionMembers?area=a1&channel=c&keyword=a%26b&page=1', undefined]
+  ]);
+  response = { url: 'https://evil.com/i/Ab12Cd' };
+  await assert.rejects(session.generateInvite('a1'));
+  response = { joined: 'false' };
+  await assert.rejects(session.enterArea('a1'));
+  response = false;
+  await assert.rejects(session.quitArea('a1'));
   const stale = deferred();
   session.requestJson = () => stale.promise;
   const oldHome = session.discoveryHome('5');
   const oldSearch = session.searchAreas('test');
   const oldUnread = session.areasMentionUnread(['a1']);
+  const oldLookup = session.findArea('12345');
+  const oldMembers = session.mentionMembers('a1', 'c', 'a');
   session.setCred({ personUid: 'account2' });
   stale.resolve({ data: { areas: [], lobby: { list: [] }, a1: 2 } });
   await assert.rejects(oldHome, /会话已切换/);
   await assert.rejects(oldSearch, /会话已切换/);
+  await assert.rejects(oldLookup, /会话已切换/);
+  await assert.rejects(oldMembers, /会话已切换/);
   assert.equal((await oldUnread).size, 0);
   session.requestJson = async () => { throw new Error('offline'); };
   assert.equal((await session.areasMentionUnread(['a1'])).size, 0);
-  console.log('Discovery and mentions: request allowlist, account changes, silent badge fallback and closed send gate passed');
+  console.log('Community: verified request shapes, account changes, read-only badges and mention encoding passed');
+}
+
+async function testMembership() {
+  const mocks = storeMocks();
+  delete mocks['oopz/OopzAreaAdmin'];
+  mocks['oopz/OopzSession'].chatClientMessageKey = () => '';
+  const { load } = runtime(mocks);
+  const store = load('store/AppStore').AppStore.get();
+  const { UnreadPersistence, MemoryUnreadStorage } = load('store/UnreadPersistence');
+  store.unreadPersistence = new UnreadPersistence(new MemoryUnreadStorage());
+  const previous = { areaId: 'previous', name: '原域' };
+  const next = { areaId: 'next', name: '目标域' };
+  store.areas = [previous];
+  let subscribed;
+  store.ws.start = (_cred, ids) => { subscribed = [...ids]; };
+  const calls = [];
+  let joined = false;
+  store.session.enterArea = async (id) => { calls.push('enter/' + id); return joined; };
+  store.session.areas = async () => { calls.push('areas'); return joined ? [previous, next] : [previous]; };
+  store.session.signedRequestJson = async (path) => {
+    calls.push(path);
+    if (path.includes('/channels?')) return { data: [{ id: 'g', channels: [{ id: 'c', type: 'TEXT' }] }] };
+    if (path.includes('/info?')) return { data: { id: 'next', subscribed: true, isOwner: false,
+      areaRoleInfos: { privilegeKeys: [] }, roleList: [] } };
+    if (path.includes('/members?')) return { data: { members: [{ uid: 'u1' }], totalCount: 1 } };
+    assert.fail('unexpected path ' + path);
+  };
+  for (joined of [false, true]) {
+    await store.enterArea(next);
+    assert.deepEqual(calls.splice(0), [
+      'enter/next', '/client/v1/area/v1/detail/v1/channels?area=next', '/area/v3/info?area=next',
+      '/area/v3/members?area=next&offsetStart=0&offsetEnd=49', 'areas'
+    ]);
+    assert.deepEqual(subscribed, ['previous', 'next']);
+    assert.equal(store.getAreaDetail('next').subscribed, true);
+    assert.deepEqual([...store.areaMemberIds.get('next')], ['u1']);
+    assert.equal((await store.loadChannels('next', true))[0].channelId, 'c');
+  }
+  await assert.rejects(store.sendChannelMessage('next', 'c', '@全体成员', { mentions: { isMentionAll: true } }), /缺少域权限/);
+  const message = { areaId: 'next', channelId: 'c', senderUid: 'u1', messageId: 'm', timestampMs: 1, content: 'hi' };
+  await store.handleIncomingMessage(message);
+  await store.unreadPersistence.recordUnread('self', 'unloaded', 'm', 1, 'next');
+  await store.unreadPersistence.recordUnread('self', 'keep', 'm', 1, 'previous');
+  await store.restoreUnread('self');
+  assert.equal(store.unreadChatChannels().length, 3);
+  store.session.quitArea = async () => { throw new Error('不可退出'); };
+  await assert.rejects(store.quitArea('next'), /不可退出/);
+  assert.equal(store.areas.length, 2);
+  assert.equal(store.getChatMessage('c', 'm'), message);
+  store.getAreaDetail('next').isOwner = true;
+  await assert.rejects(store.quitArea('next'), /域主/);
+  store.getAreaDetail('next').isOwner = false;
+  const late = deferred();
+  store.session.getChannelMessages = () => late.promise;
+  const history = store.loadChannelMessages('next', 'c');
+  store.session.quitArea = async (id) => assert.equal(id, 'next');
+  await store.quitArea('next');
+  late.resolve([message]);
+  await history;
+  await store.handleIncomingMessage(message);
+  assert.deepEqual(subscribed, ['previous']);
+  assert.equal(store.areas[0], previous);
+  assert.equal(store.channels.length, 0);
+  assert.equal(store.channelsByArea.has('next'), false);
+  assert.equal(store.areaMemberIds.has('next'), false);
+  assert.equal(store.getAreaDetail('next'), undefined);
+  assert.equal(store.getChatMessage('c', 'm'), undefined);
+  assert.deepEqual([...store.unreadChatChannels()], ['keep']);
+  assert.deepEqual(Array.from(await store.unreadPersistence.list('self'), (item) => item.channelId), ['keep']);
+  console.log('Membership: both enter states, ordered refresh, owner guard, quit cleanup and late responses passed');
 }
 
 async function testChatTimeline() {
@@ -883,7 +1029,14 @@ function testWindowLayout() {
   assert.match(page, /private toggleDiscovery\(\): void \{\s*if \(this\.mobilePane === 'discover'\) \{\s*this\.closeDiscovery\(\);\s*return;\s*\}\s*this\.openDiscovery\(\);\s*\}/);
   const closeDiscovery = page.slice(page.indexOf('private closeDiscovery()'), page.indexOf('private setAreaAdminOpen('));
   assert.doesNotMatch(closeDiscovery, /areas\[0\]|selectArea\(/, 'closing discovery preserves the last selected area');
-  assert.match(page, /private discoveryPanel\(\)[\s\S]*?if \(!joinedArea\(id, this\.store\.areas\)\) return;[\s\S]*?this\.selectArea\(id\);/);
+  const fromDiscovery = page.slice(page.indexOf('private discoveryPanel()'), page.indexOf('private mentionBadge('));
+  assert.match(fromDiscovery, /await this\.store\.enterArea\(area\);[\s\S]*?this\.areas = this\.store\.areas;/);
+  assert.match(fromDiscovery, /const id = area\.areaId;\s*if \(!joinedArea\(id, this\.store\.areas\)\) return;\s*this\.selectArea\(id, true, true\);/);
+  assert.doesNotMatch(fromDiscovery, /areas\[0\]|this\.loadAreas\(/);
+  assert.match(page, /private confirmQuit\(\)[\s\S]*?showAlertDialog\([\s\S]*?secondaryButton:[\s\S]*?this\.quitArea\(area\.areaId\)/);
+  assert.match(page, /await this\.store\.quitArea\(id\);[\s\S]*?this\.chatDrafts\.clearArea\(id\);[\s\S]*?this\.openDiscovery\(\);/);
+  assert.match(discovery, /await this\.store\.session\.findArea\(this\.lookup\)[\s\S]*?this\.preview = area/);
+  assert.match(discovery, /'加入该域'[\s\S]*?this\.enter\(area\)/);
   assert.match(page, /showBack: !this\.layout\.splitChannels && this\.desktopPane === 'room' &&\s*\(this\.mobilePane === 'room' \|\| this\.mobilePane === 'discover'\)/);
   assert.match(page, /if \(\(\$\$\.pane === 'room' \|\| \$\$\.pane === 'discover'\) && !this\.layout\.splitChannels\)/);
   const railGeometry = page.match(new RegExp(
@@ -1037,12 +1190,17 @@ function testWsFrames() {
       on: (event, handler) => handlers.set(event, handler), connect: async () => {}, close: async () => {}
     }) } },
     '@kit.PerformanceAnalysisKit': logger,
-    'oopz/OopzKeyMaterial': { OOPZ_APP_VERSION_NUMBER: '0', OOPZ_PLATFORM: 'web' }, 'oopz/OopzSession': {}
+    'oopz/OopzKeyMaterial': { OOPZ_APP_VERSION_NUMBER: '0', OOPZ_PLATFORM: 'web' },
+    'oopz/OopzCrypto': {}, 'oopz/Md5': {}, 'oopz/OopzHttp': {}, 'oopz/OopzToken': {}
   });
   const { OopzWsClient } = load('oopz/OopzWs');
   const socket = new OopzWsClient();
   const seen = [];
-  socket.setCallbacks({ onVoicePresence: (presence) => seen.push([presence.areaId, presence.channelId, presence.activeNum]) });
+  const chat = [];
+  socket.setCallbacks({
+    onVoicePresence: (presence) => seen.push([presence.areaId, presence.channelId, presence.activeNum]),
+    onChatMessage: (msg) => chat.push(msg)
+  });
   socket.start({ deviceId: 'test-device', personUid: 'test-user' }, []);
   const message = handlers.get('message');
   const body = { areaId: '测试域', channelId: '聊天室', activeNum: 2 };
@@ -1062,6 +1220,11 @@ function testWsFrames() {
   message(null, 'null');
   message(null, JSON.stringify({ event: 20, body: 'null' }));
   assert.equal(seen.length, 4);
+  const data = { id: 'm', channel: 'c', text: '(met)u1(met) (met)All(met)', mentionList: [{ person: 'u1' }] };
+  message(null, JSON.stringify({ event: 9, body: JSON.stringify({ data }) }));
+  assert.deepEqual([...chat[0].mentionList], ['u1']);
+  assert.equal(chat[0].isMentionAll, true);
+  assert.equal(load('oopz/OopzMentions').readableMentions(chat[0].content), '@成员 @全体成员');
   socket.stop();
   console.log('OopzWs: JSON strings, binary UTF-8, zlib, raw DEFLATE and null frames passed');
 }
@@ -1073,6 +1236,7 @@ await testAppStore();
 await testVoiceRoute();
 testChatPolish();
 await testCommunityRequests();
+await testMembership();
 await testChatTimeline();
 testWindowLayout();
 testWorkspaceShortcuts();

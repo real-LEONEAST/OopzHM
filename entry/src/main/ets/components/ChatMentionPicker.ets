@@ -9,6 +9,7 @@ const PAGE_SIZE = 50;
 @Component
 export struct ChatMentionPicker {
   @Prop areaId: string = '';
+  @Prop channelId: string = '';
   @Prop @Watch('queryChanged') query: string = '';
   @StorageProp('oopzIsDark') private isDark: boolean = true;
   onPick: (candidate: MentionCandidate, confirmed: boolean) => void = () => {};
@@ -17,6 +18,10 @@ export struct ChatMentionPicker {
   private account?: OopzCred;
   private readonly members: Map<string, MentionMember> = new Map<string, MentionMember>();
   private pageOffset: number = 0;
+  private timer: number = -1;
+  private revision: number = 0;
+  private matches: MentionMember[] = [];
+  @State private searchStatus: string = '';
   private canMentionAll: boolean = false;
   @State private more: boolean = false;
   @State private loading: boolean = false;
@@ -29,17 +34,20 @@ export struct ChatMentionPicker {
   aboutToAppear(): void {
     this.account = this.store.session.getCred();
     this.canMentionAll = this.store.hasAreaPrivilege(this.areaId, OopzPrivilege.MENTION_ALL);
-    // Seed from the current area's voice members only, never from the global contacts cache.
+    // Only seed candidates from the active area, never from global contacts.
     for (const channel of this.store.channelsByArea.get(this.areaId) ?? []) {
       for (const member of this.store.membersByChannel.get(channel.channelId) ?? []) {
         this.addMember(member.uid);
       }
     }
-    this.filter();
+    for (const uid of this.store.areaMemberIds.get(this.areaId) ?? []) this.addMember(uid);
+    this.queryChanged();
     this.loadMore();
   }
 
   aboutToDisappear(): void {
+    clearTimeout(this.timer);
+    this.revision++;
     this.account = undefined;
   }
 
@@ -49,18 +57,48 @@ export struct ChatMentionPicker {
 
   private addMember(uid: string): void {
     if (!cleanMentionUid(uid) || this.members.size >= 1000) return;
-    const name = this.store.getPersonByUid(uid)?.name || uid;
+    const name = this.store.getPersonByUid(uid)?.name || '成员';
     this.members.set(uid, { uid: uid, name: name.slice(0, 128) });
   }
 
   private queryChanged(): void {
     this.confirm = undefined;
+    clearTimeout(this.timer);
+    this.matches = [];
     this.filter();
+    const revision = ++this.revision;
+    const keyword = this.query;
+    this.searchStatus = '正在搜索频道成员…';
+    this.timer = setTimeout(() => { this.search(keyword, revision); }, 280);
+  }
+
+  private async search(keyword: string, revision: number): Promise<void> {
+    if (!this.current() || revision !== this.revision) return;
+    const area = this.areaId;
+    const channel = this.channelId;
+    try {
+      const ids = await this.store.session.mentionMembers(area, channel, keyword);
+      if (!this.current() || revision !== this.revision) return;
+      await this.store.ensurePersons(ids);
+      if (!this.current() || revision !== this.revision || area !== this.areaId || channel !== this.channelId) return;
+      this.matches = ids.map((uid: string): MentionMember => {
+        return { uid: uid, name: this.store.getPersonByUid(uid)?.name || '成员' };
+      });
+      this.searchStatus = '';
+      this.filter();
+    } catch {
+      if (this.current() && revision === this.revision) this.searchStatus = '搜索失败，显示已加载的成员';
+    }
   }
 
   private filter(): void {
-    this.candidates = filterMentionCandidates(Array.from(this.members.values()), this.query,
+    const local = filterMentionCandidates(Array.from(this.members.values()), this.query,
       { canMentionAll: this.canMentionAll });
+    // The server can match an area nickname that differs from the cached user profile.
+    const remote = filterMentionCandidates(this.matches, '', { canMentionAll: false });
+    const ids = new Set<string>(remote.map((item: MentionCandidate): string => item.uid));
+    this.candidates = local.filter((item: MentionCandidate): boolean => item.isAll).concat(remote,
+      local.filter((item: MentionCandidate): boolean => !item.isAll && !ids.has(item.uid)));
   }
 
   private async loadMore(): Promise<void> {
@@ -161,7 +199,7 @@ export struct ChatMentionPicker {
   build() {
     Column({ space: 4 }) {
       Row() {
-        Text(this.denied ? '无法确认全体成员提及权限' : '仅插入文字，不会发送提及通知')
+        Text(this.denied ? '无法确认全体成员提及权限' : this.searchStatus || '选择要提及的成员')
           .fontSize(12).fontColor(getTheme(this.isDark).textSecondary).layoutWeight(1)
         Button({ type: ButtonType.Circle }) {
           SymbolGlyph($r('sys.symbol.xmark')).fontSize(14).fontColor([getTheme(this.isDark).textSecondary])

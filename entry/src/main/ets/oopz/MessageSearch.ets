@@ -1,5 +1,5 @@
 import type { OopzChatAttachment, OopzChatMessage } from './OopzSession';
-import { isMentionTokenBoundary } from './OopzMentions';
+import { isMentionTokenBoundary, MentionName, readableMentions } from './OopzMentions';
 import { isChatImage } from '../components/ChatMessageDataSource';
 
 export interface MessageSearchQuery {
@@ -57,6 +57,7 @@ function hasReference(message: OopzChatMessage): boolean {
 }
 
 function hasMentionFor(message: OopzChatMessage, selfUid: string): boolean {
+  if (message.isMentionAll || message.mentionList?.includes(selfUid)) return true;
   const uid = selfUid.trim();
   if (uid.length === 0) return false;
   const candidate = '@' + uid;
@@ -126,7 +127,8 @@ function foldText(text: string): FoldedText {
   return { value: value, starts: starts, ends: ends };
 }
 
-export function searchMessages(messages: OopzChatMessage[], query: MessageSearchQuery, selfUid: string): MessageSearchResult[] {
+export function searchMessages(messages: OopzChatMessage[], query: MessageSearchQuery, selfUid: string,
+  name?: MentionName): MessageSearchResult[] {
   const keyword = foldText((query.keyword ?? '').trim()).value;
   const sender = normalized(query.senderUid);
   const result: MessageSearchResult[] = [];
@@ -137,14 +139,15 @@ export function searchMessages(messages: OopzChatMessage[], query: MessageSearch
     if (query.onlyImages === true && !hasImage(message)) return;
     if (query.onlyReferences === true && !hasReference(message)) return;
     if (query.onlyMentionMe === true && !hasMentionFor(message, selfUid)) return;
-    if (keyword.length > 0 && !foldText(message.content).value.includes(keyword)) return;
+    const content = readableMentions(message.content, name);
+    if (keyword.length > 0 && !foldText(content).value.includes(keyword)) return;
     result.push({
       messageId: id,
       scrollIndex: index,
       senderUid: message.senderUid,
       timestampMs: message.timestampMs,
-      content: message.content,
-      highlights: extractSearchHighlights(message.content, keyword)
+      content: content,
+      highlights: extractSearchHighlights(content, keyword)
     });
   });
   return result;

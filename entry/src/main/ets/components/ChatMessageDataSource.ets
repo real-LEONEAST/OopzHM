@@ -1,5 +1,5 @@
 import { chatClientMessageKey, toChatReference } from '../oopz/OopzSession';
-import { splitMentionRuns } from '../oopz/OopzMentions';
+import { MentionName, readableMentions, splitMentionRuns, wireMentionRuns } from '../oopz/OopzMentions';
 import type { OopzChatAttachment, OopzChatMessage, OopzChatReference, OopzPersonInfo } from '../oopz/OopzSession';
 
 export interface ChatReferenceView {
@@ -75,7 +75,8 @@ export function chatReferenceView(source: OopzChatReference | undefined, recalle
   if (recalled || source?.recalled) return { author: '', excerpt: '引用的消息已撤回' };
   if (source === undefined) return { author: '', excerpt: '引用消息暂不可见' };
   const person = findPerson(source.senderUid);
-  const text = cleanChatContent(source.content, source.attachments.length > 0);
+  const text = readableMentions(cleanChatContent(source.content, source.attachments.length > 0),
+    (uid: string): string | undefined => findPerson(uid)?.name);
   return {
     author: person?.name || source.senderUid.slice(0, 6) || '成员',
     excerpt: chatMessageExcerpt(text, source.attachments).replace(/[\u{103200}-\u{10320f}]/gu, '[表情]')
@@ -105,9 +106,10 @@ function splitOopzEmojiRuns(text: string): ChatTextRun[] {
 }
 
 // Text-only @ tokens are a visual cue only. Never use these runs for notification state.
-export function chatTextRuns(text: string, ids: string[], all: boolean): ChatTextRun[] {
-  if (!text.includes('@')) return splitOopzEmojiRuns(text);
-  const mentions = splitMentionRuns(text, ids, all, !all && ids.length === 0);
+export function chatTextRuns(text: string, ids: string[], all: boolean, name?: MentionName): ChatTextRun[] {
+  const wire = text.includes('(met)');
+  if (!wire && !text.includes('@')) return splitOopzEmojiRuns(text);
+  const mentions = wire ? wireMentionRuns(text, name) : splitMentionRuns(text, ids, all, !all && ids.length === 0);
   if (!mentions.some((run) => run.isMention)) return splitOopzEmojiRuns(text);
   const runs: ChatTextRun[] = [];
   for (const run of mentions) {
@@ -154,21 +156,23 @@ function presentMessage(message: OopzChatMessage, context: ChatMessageContext,
   const ids = message.mentionList ?? [];
   const all = message.isMentionAll === true;
   const mentionKey = (all ? '*' : '') + ids.join('|');
+  const name: MentionName = (uid: string): string | undefined => context.findPerson(uid)?.name;
+  const raw = cleanChatContent(message.content, message.attachments.length > 0);
+  const cleanText = readableMentions(raw, name);
   if (previous !== undefined && previous.messageId === message.messageId && previous.rawText === message.content &&
-    previous.mentionKey === mentionKey &&
+    previous.mentionKey === mentionKey && previous.cleanText === cleanText &&
     previous.timestampMs === message.timestampMs && previous.senderName === senderName &&
     previous.senderAvatar === senderAvatar && previous.isSelf === isSelf && previous.reference?.author === reference?.author &&
     previous.reference?.excerpt === reference?.excerpt && sameAttachments(previous.attachments, message.attachments)) {
     return previous;
   }
 
-  const cleanText = cleanChatContent(message.content, message.attachments.length > 0);
   return {
     messageId: message.messageId, senderName: senderName, senderAvatar: senderAvatar, isSelf: isSelf,
     timestampMs: message.timestampMs, timeText: formatChatTime(message.timestampMs), rawText: message.content,
     cleanText: cleanText, mentionKey: mentionKey,
-    textRuns: previous?.cleanText === cleanText && previous.mentionKey === mentionKey ?
-      previous.textRuns : chatTextRuns(cleanText, ids, all),
+    textRuns: previous?.rawText === message.content && previous.cleanText === cleanText && previous.mentionKey === mentionKey ?
+      previous.textRuns : chatTextRuns(raw, ids, all, name),
     attachments: message.attachments, reference: reference
   };
 }

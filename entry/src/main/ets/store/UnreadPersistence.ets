@@ -10,6 +10,7 @@ const MAX_MESSAGE_ID_LENGTH: number = 256;
 
 export interface UnreadChannelState {
   channelId: string;
+  areaId?: string;
   unreadCount: number;
   lastReadTimestampMs: number;
   lastReadMessageId: string;
@@ -117,6 +118,7 @@ function emptyState(channelId: string, now: number): UnreadChannelState {
 function snapshotState(state: UnreadChannelState): UnreadChannelState {
   return {
     channelId: state.channelId,
+    areaId: state.areaId,
     unreadCount: state.unreadCount,
     lastReadTimestampMs: state.lastReadTimestampMs,
     lastReadMessageId: state.lastReadMessageId,
@@ -176,6 +178,7 @@ export class UnreadPersistence {
         }
         result.push({
           channelId: channelId,
+          areaId: typeof item.areaId === 'string' ? cleanId(item.areaId, MAX_CHANNEL_ID_LENGTH) : '',
           unreadCount: Math.max(0, Math.floor(Number(item.unreadCount) || 0)),
           lastReadTimestampMs: cleanTimestamp(Number(item.lastReadTimestampMs)),
           lastReadMessageId: cleanId(String(item.lastReadMessageId ?? ''), MAX_MESSAGE_ID_LENGTH),
@@ -248,7 +251,8 @@ export class UnreadPersistence {
     });
   }
 
-  async recordUnread(personUid: string, channelId: string, messageId: string, timestampMs: number): Promise<boolean> {
+  async recordUnread(personUid: string, channelId: string, messageId: string, timestampMs: number,
+    areaId: string = ''): Promise<boolean> {
     return this.serialize(personUid, async (): Promise<boolean> => {
       const id = this.validChannelId(channelId);
       const message = cleanId(messageId, MAX_MESSAGE_ID_LENGTH);
@@ -259,6 +263,7 @@ export class UnreadPersistence {
       const target = state ?? emptyState(id, now);
       if (state === undefined) channels.push(target);
       if (message === target.lastReadMessageId || target.latestMessageId === message) return false;
+      if (areaId) target.areaId = areaId;
       target.unreadCount = Math.min(Number.MAX_SAFE_INTEGER, target.unreadCount + 1);
       target.latestMessageId = message;
       target.latestMessageTimestampMs = cleanTimestamp(timestampMs);
@@ -268,7 +273,8 @@ export class UnreadPersistence {
     });
   }
 
-  async markRead(personUid: string, channelId: string, timestampMs: number, messageId: string): Promise<boolean> {
+  async markRead(personUid: string, channelId: string, timestampMs: number, messageId: string,
+    areaId: string = ''): Promise<boolean> {
     return this.serialize(personUid, async (): Promise<boolean> => {
       const id = this.validChannelId(channelId);
       if (this.validPersonUid(personUid).length === 0 || id.length === 0) return false;
@@ -281,6 +287,7 @@ export class UnreadPersistence {
         target.lastReadMessageId !== readMessage;
       if (!changed) return false;
       if (state === undefined) channels.push(target);
+      if (areaId) target.areaId = areaId;
       target.unreadCount = 0;
       target.lastReadTimestampMs = readTimestamp;
       target.lastReadMessageId = readMessage;
@@ -299,6 +306,20 @@ export class UnreadPersistence {
       if (next.length === channels.length) return false;
       await this.saveValid(personUid, next);
       return true;
+    });
+  }
+
+  async clearArea(personUid: string, areaId: string, knownChannels: Set<string>): Promise<string[]> {
+    return this.serialize(personUid, async (): Promise<string[]> => {
+      const channels = await this.loadValid(personUid);
+      const removed: string[] = [];
+      const next = channels.filter((entry: UnreadChannelState): boolean => {
+        if (entry.areaId !== areaId && !knownChannels.has(entry.channelId)) return true;
+        removed.push(entry.channelId);
+        return false;
+      });
+      if (removed.length > 0) await this.saveValid(personUid, next);
+      return removed;
     });
   }
 
