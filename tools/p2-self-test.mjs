@@ -199,6 +199,36 @@ async function testPrivacyPolicy() {
   console.log('Privacy policy: in-app legal links, static legal pages, removed first-launch consent gate and grip observation passed');
 }
 
+async function testVoiceModePreferences() {
+  const saved = new Map();
+  const mocks = storeMocks();
+  mocks['@kit.ArkData'].preferences.getPreferences = async () => ({
+    get: async (key, fallback) => saved.get(key) ?? fallback,
+    has: async (key) => saved.has(key),
+    put: async (key, value) => saved.set(key, value),
+    flush: async () => {}
+  });
+  const launch = async (expected) => {
+    const { load, storage } = runtime(mocks);
+    const store = load('store/AppStore').AppStore.get();
+    assert.equal(storage.get('oopzVoiceMode'), 'native-voip');
+    await store.loadUiPrefs({});
+    assert.equal(storage.get('oopzVoiceMode'), expected);
+    return store;
+  };
+  const first = await launch('native-voip');
+  assert.equal(saved.has('voiceMode'), false, 'opening the app never persists an implicit choice');
+  await first.setVoiceMode({}, 'standard');
+  assert.equal(saved.get('voiceMode'), 'standard');
+  const second = await launch('standard');
+  await second.setVoiceMode({}, 'native-voip');
+  assert.equal(saved.get('voiceMode'), 'native-voip');
+  await launch('native-voip');
+  saved.set('voiceMode', 'invalid');
+  await launch('native-voip');
+  console.log('VoiceMode: native default and explicit preferences across restarts passed');
+}
+
 async function testVoiceSession() {
   const time = clock();
   const trace = [];
@@ -207,8 +237,10 @@ async function testVoiceSession() {
   let micStarts = 0;
   class FakeRtc {
     static sdkVersion() { return 'test'; }
-    async start(_context, room, events) {
+    async start(_context, room, events, _live, _gain, mode) {
       trace.push(`rtc:${room.channel}`);
+      trace.push(`mode:${mode}`);
+      if (room.channel === 'one' && mode === 'native-voip') return false;
       rtcEvents = events;
       events.connected();
       events.microphoneChanged(true, 0);
@@ -290,6 +322,13 @@ async function testVoiceSession() {
   await next;
   assert.ok(trace.indexOf('leave:late') < trace.indexOf('enter:one'));
   assert.ok(!trace.includes('rtc:late'), 'cancelled enter never opens RTC');
+  const startup = trace.slice(trace.indexOf('enter:one'));
+  assert.deepEqual(startup.filter((event) => event.startsWith('mode:')), ['mode:native-voip', 'mode:standard']);
+  assert.equal(startup.filter((event) => event === 'enter:one').length, 1, 'fallback keeps room membership');
+  const cleanup = startup.slice(startup.indexOf('mode:native-voip'), startup.indexOf('mode:standard'));
+  assert.ok(cleanup.includes('rtc:close') && cleanup.includes('route:close'), 'release native audio before retry');
+  assert.equal(storage.get('oopzActiveVoiceMode'), 'standard');
+  assert.equal(storage.get('oopzVoiceMode'), 'native-voip', 'fallback is local to the current call');
   assert.equal(state, CallState.CONNECTED);
   assert.equal(trace.filter((event) => event === 'task:start').length, 1);
 
@@ -321,6 +360,7 @@ async function testVoiceSession() {
   assert.ok(trace.indexOf('renew:one') < trace.indexOf('leave:one'));
   assert.ok(trace.indexOf('leave:one') < trace.indexOf('enter:two'));
   assert.equal(state, CallState.CONNECTED);
+  assert.equal(storage.get('oopzActiveVoiceMode'), 'native-voip', 'next room retries the preferred mode');
   assert.equal(trace.filter((event) => event === 'task:stop').length, 1);
 
   const afterLogout = deferred();
@@ -337,7 +377,7 @@ async function testVoiceSession() {
   assert.deepEqual(leaves, [oldCred, oldCred, oldCred], 'cleanup uses the credentials that joined each room');
   assert.equal(trace.filter((event) => event === 'leave:two').length, 1);
   assert.equal(trace.filter((event) => event === 'task:stop').length, 2);
-  console.log('VoiceSessionController: late enter, single-flight renewal, switch/logout and background task cleanup passed');
+  console.log('VoiceSessionController: late enter, VoIP fallback, single-flight renewal, switch/logout and background task cleanup passed');
 }
 
 async function testAppStore() {
@@ -708,6 +748,14 @@ function testWindowLayout() {
   for (const width of [360, 680, 900]) {
     assert.equal(layout('phone', width, 700).splitChannels, false, 'phone keeps the Navigation stack');
   }
+  for (const width of [320, 1280 / 3.5]) {
+    for (const height of [700, 420, 240]) {
+      assert.equal(layout('phone', width, height).compactComposer, true, 'typing width survives keyboard changes');
+    }
+  }
+  assert.equal(layout('tablet', 640, 600).compactComposer, false);
+  assert.equal(layout('2in1', 599, 320).compactComposer, false);
+  assert.equal(layout('2in1', 1280, 800).compactComposer, false);
   const tablet = [639, 640, 839, 840].map((width) => layout('tablet', width, 600));
   assert.deepEqual(tablet.map((window) => [window.widthClass, window.splitChannels, window.channelPaneWidth,
     window.domainRailWidth]), [
@@ -743,6 +791,9 @@ function testWindowLayout() {
   assert.match(page, /if \(this\.showsMobileBottomBar\(\$\$\.pane\)\) \{\s*BottomBar\(\{[\s\S]*?showMiniBar: false/);
   assert.match(page, /private showsMobileBottomBar\(pane: MobilePane\): boolean \{\s*return pane !== 'room' \|\| this\.selectedChannelObj\?\.type !== 'TEXT';/);
   const mobile = page.slice(page.indexOf('private mobileShell('), page.indexOf('private mobileDestination('));
+  assert.match(page, /if \(this\.layout\.compactComposer && this\.chatToolsOpen\) \{\s*Row[^\n]*\{\s*this\.chatImageTools\(\)\s*this\.chatEmojiTool\(\)/);
+  assert.match(page, /placeholder: this\.layout\.compactComposer \? '发消息…' : `发消息到 #/);
+  assert.match(page, /if \(result === PasteButtonOnClickResult\.SUCCESS\) \{\s*this\.pasteChatImageFromClipboard\(\);/);
   assert.match(mobile, /Stack\(\{ alignContent: Alignment.Bottom \}\)[\s\S]*PageNotice\([\s\S]*\.layoutWeight\(1\)[\s\S]*BottomBar\(/);
   assert.doesNotMatch(mobile.slice(mobile.indexOf('BottomBar({')), /[Nn]otice|[Tt]oast|[Bb]anner/,
     'no status row below mobile navigation');
@@ -812,7 +863,7 @@ function testWorkspaceShortcuts() {
   assert.match(page, /case 'microphone': this\.voice\.toggleMicrophone\(\)/);
   assert.match(page, /case 'speaker': this\.voice\.toggleSpeaker\(\)/);
   assert.match(page, /case 'channels': this\.focusChannelList\(\)/);
-  assert.match(page, /\.onFocus\(\(\) => \{ this\.chatComposerFocused = true; \}\)/);
+  assert.match(page, /\.onFocus\(\(\) => \{\s*this\.chatComposerFocused = true;\s*this\.chatToolsOpen = false;\s*\}\)/);
   assert.match(page, /\.onKeyPreIme\([\s\S]*?return false;\s*\}\)/, 'IME sees the original input events first');
   console.log('WorkspaceShortcuts: exact modifiers, call state, editor and overlay priority, key hold and release passed');
 }
@@ -888,6 +939,7 @@ function testWsFrames() {
 }
 
 await testPrivacyPolicy();
+await testVoiceModePreferences();
 await testVoiceSession();
 await testAppStore();
 await testVoiceRoute();

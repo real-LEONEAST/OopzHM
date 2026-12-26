@@ -15,6 +15,7 @@ export interface WindowLayout {
   readonly splitChannels: boolean;
   readonly domainRailWidth: number;
   readonly channelPaneWidth: number;
+  readonly compactComposer: boolean;
   readonly compactChat: boolean;
   readonly hideChatNavigation: boolean;
 }
@@ -36,6 +37,7 @@ export function resolveWindowLayout(deviceType: string, contentWidth: number, co
     splitChannels: splitChannels,
     domainRailWidth: domainRailWidth,
     channelPaneWidth: channelPaneWidth,
+    compactComposer: !desktop && widthClass === 'compact',
     compactChat: contentHeight > 0 && contentHeight < (desktop ? SHORT_VIEWPORT : SHORT_CHAT_VIEWPORT),
     hideChatNavigation: contentHeight > 0 && contentHeight < (desktop ? SHORT_CHAT_VIEWPORT : MIN_CHAT_NAVIGATION_HEIGHT)
   };
