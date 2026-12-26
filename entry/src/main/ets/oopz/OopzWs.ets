@@ -8,6 +8,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { OOPZ_APP_VERSION_NUMBER, OOPZ_PLATFORM } from './OopzKeyMaterial';
 import { hasZlibHeader, inflateZlib } from './Inflate';
 import { parseChatMessageRaw } from './OopzSession';
+import { isVoiceTakeover } from './VoiceConflict';
 import type { ChatMessageRaw, OopzChatMessage, OopzCred } from './OopzSession';
 
 const TAG: string = 'OopzWs';
@@ -52,6 +53,7 @@ export interface ModerationEvent {
 }
 
 export interface OopzWsCallbacks {
+  onAccountReplaced?: () => void;
   onStateChange?: (connected: boolean) => void;
   onVoicePresence?: (event: VoicePresenceChange) => void;
   onChatMessage?: (message: OopzChatMessage) => void;
@@ -103,6 +105,9 @@ interface WsInboundFrame {
 
 interface WsCheckResBody {
   checkRes?: boolean;
+  person?: string;
+  reason?: string;
+  message?: string;
 }
 
 interface WsVoiceBody {
@@ -314,7 +319,12 @@ export class OopzWsClient {
 
     socket.on('close', (err: BusinessError, value: webSocket.CloseResult) => {
       if (!isCurrent()) return;
-      hilog.info(0x0, TAG, 'WS closed code=%{public}d reason=%{public}s', value?.code ?? -1, value?.reason ?? '');
+      hilog.info(0x0, TAG, 'WS closed code=%{public}d', value?.code ?? -1);
+      if (isVoiceTakeover(value?.reason ?? '')) {
+        this.stop();
+        this.callbacks.onAccountReplaced?.();
+        return;
+      }
       this.scheduleReconnect(gen);
     });
 
@@ -417,7 +427,7 @@ export class OopzWsClient {
       return;
     }
     const event = frame?.event;
-    if (frame === null || event === undefined || event === 253 || event === 254) {
+    if (frame === null || event === undefined || event === 254) {
       return;
     }
     let bodyObj: Object | null | undefined = undefined;
@@ -435,6 +445,16 @@ export class OopzWsClient {
     }
 
     const checkBody = bodyObj as WsCheckResBody;
+    // Login-state broadcasts can describe someone else. Never act on an unscoped presence update.
+    if (event === 253 || event === 27) {
+      const self = event === 253 ? checkBody.checkRes === false :
+        this.cred !== undefined && checkBody.person === this.cred.personUid;
+      if (self && (isVoiceTakeover(checkBody.reason ?? '') || isVoiceTakeover(checkBody.message ?? ''))) {
+        this.stop();
+        this.callbacks.onAccountReplaced?.();
+      }
+      return;
+    }
     if (typeof checkBody.checkRes === 'boolean') {
       hilog.info(0x0, TAG, 'WS auth checkRes=%{public}d', checkBody.checkRes ? 1 : 0);
       if (checkBody.checkRes && !this.subscribedThisConn) {

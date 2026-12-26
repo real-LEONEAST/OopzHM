@@ -676,6 +676,7 @@ struct NativeVoice {
       case CallState.CONNECTED: return '语音已连接';
       case CallState.RECONNECTING: return '重新连接中';
       case CallState.LEAVING: return '正在退出';
+      case CallState.HANDING_OFF: return '正在流转通话';
       default: return '未连接语音';
     }
   }
@@ -1961,6 +1962,13 @@ struct NativeVoice {
     if (snapshot.state === CallState.IDLE && this.state !== CallState.IDLE) {
       this.showMicGain = false;
       this.mediaInputMenuOpen = false;
+      if (snapshot.notice && snapshot.notice !== '正在切换语音频道') {
+        try {
+          this.getUIContext().getPromptAction().showToast({ message: snapshot.notice });
+        } catch {
+          // The system may have already closed the source window. Keep the inline notice below.
+        }
+      }
     }
     this.state = snapshot.state;
     this.callAreaId = snapshot.areaId;

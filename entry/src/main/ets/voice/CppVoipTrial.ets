@@ -18,7 +18,9 @@ enum RtcSignal {
   PeerJoined,
   PeerOffline,
   PeerMuted,
-  VolumeIndication
+  VolumeIndication,
+  ConnectionChanged,
+  RtcError
 }
 
 function loadCue(context: common.UIAbilityContext, name: string): Int16Array {
@@ -103,10 +105,16 @@ export class CppVoipTrial {
       codes[0], codes[1], codes[2], codes[3], codes[4], codes[5]);
     // Only retry with standard audio when the bridge has not submitted an RTC join.
     if (codes.slice(0, 5).some((code: number): boolean => code !== 0)) return false;
+    if (Math.abs(codes[5]) === Constants.ErrorCode.ERR_JOIN_CHANNEL_REJECTED ||
+      Math.abs(codes[5]) === Constants.ErrorCode.ERR_ALREADY_IN_USE) {
+      this.events.joinRejected();
+      return false;
+    }
     if (codes[5] !== 0) throw new Error(`原生 SDK 拒绝进房（${codes[5]}）`);
     this.joined = true;
     this.events.microphoneChanged(!room.muted, 0);
     this.poll();
+    if (this.closing) return false;
     this.timer = setInterval(() => { this.poll(); }, 2000);
     return true;
   }
@@ -178,6 +186,12 @@ export class CppVoipTrial {
   private onRtcSignal(signal: number[]): void {
     if (this.closing || signal.length < 2) return;
     switch (signal[0]) {
+      case RtcSignal.ConnectionChanged:
+        this.connectionChanged(signal[1], signal[2]);
+        break;
+      case RtcSignal.RtcError:
+        this.events.error(signal[1]);
+        break;
       case RtcSignal.PeerJoined:
         this.events.peerJoined?.(signal[1]);
         break;
@@ -198,21 +212,27 @@ export class CppVoipTrial {
     }
   }
 
-  private poll(): void {
-    const stats = bridge.stats();
-    const state = stats[0];
-    const reason = stats[1];
-    if (reason === Constants.ConnectionChangedReason.SAME_UID_LOGIN) {
+  private connectionChanged(state: number, reason: number): void {
+    if (reason === Constants.ConnectionChangedReason.SAME_UID_LOGIN ||
+      reason === Constants.ConnectionChangedReason.BANNED_BY_SERVER ||
+      reason === Constants.ConnectionChangedReason.REJECTED_BY_SERVER) {
       this.events.connectionFailed(reason);
       return;
     }
-    const peers = Math.max(0, stats[2]);
     if (state !== this.lastState) {
       this.lastState = state;
       if (state === Constants.ConnectionState.CONNECTED) this.events.connected();
-      if (state === Constants.ConnectionState.RECONNECTING) this.events.reconnecting();
+      if (state === Constants.ConnectionState.RECONNECTING) this.events.reconnecting(reason);
       if (state === Constants.ConnectionState.FAILED) this.events.connectionFailed(reason);
     }
+  }
+
+  private poll(): void {
+    if (this.closing) return;
+    const stats = bridge.stats();
+    this.connectionChanged(stats[0], stats[1]);
+    if (this.closing) return;
+    const peers = Math.max(0, stats[2]);
     if (peers !== this.lastPeers) {
       this.lastPeers = peers;
       this.events.peerCountChanged(peers);
@@ -298,11 +318,15 @@ export class CppVoipTrial {
   async close(): Promise<void> {
     this.closing = true;
     clearInterval(this.timer);
-    await this.startup?.catch(() => {});
-    await this.microphoneChange;
-    await this.playbackResume?.catch(() => {});
-    await this.capturer?.release().catch(() => {});
-    await this.renderer?.release().catch(() => {});
-    bridge.close();
+    // readData/writeData and open() check closing. Stop SDK auto-rejoin before any async stream teardown.
+    try {
+      bridge.close();
+    } finally {
+      await this.startup?.catch(() => {});
+      await this.microphoneChange;
+      await this.playbackResume?.catch(() => {});
+      await this.capturer?.release().catch(() => {});
+      await this.renderer?.release().catch(() => {});
+    }
   }
 }

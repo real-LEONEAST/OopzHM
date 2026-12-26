@@ -107,7 +107,13 @@ function testContinuationSecurityAndParsing() {
   assert.equal(Object.hasOwn(wantParam, 'phone'), false);
   assert.equal(Object.hasOwn(wantParam, 'password'), false);
   assert.equal(wantParam[cc.CONTINUATION_PAGE_STACK_KEY], false);
-  assert.equal(wantParam[cc.CONTINUATION_SOURCE_EXIT_KEY], false);
+  assert.equal(wantParam[cc.CONTINUATION_SOURCE_EXIT_KEY], true);
+  if (process.env.DEVECO_SDK_HOME) {
+    const api = join(process.env.DEVECO_SDK_HOME, 'default', 'openharmony', 'ets', 'api');
+    const declarations = readFileSync(join(api, '@ohos.app.ability.wantConstant.d.ts'), 'utf8');
+    assert.ok(declarations.includes(`SUPPORT_CONTINUE_SOURCE_EXIT_KEY = '${cc.CONTINUATION_SOURCE_EXIT_KEY}'`));
+    assert.ok(declarations.includes(`SUPPORT_CONTINUE_PAGE_STACK_KEY = '${cc.CONTINUATION_PAGE_STACK_KEY}'`));
+  }
 
   const parsed = cc.parseContinuationWantParam(wantParam, now + 5_000);
   assert.equal(parsed.ok, true);
@@ -209,16 +215,13 @@ function testContinuationCoordinatorLifecycle() {
   const { load, storage } = runtime();
   const cc = load('common/CallContinuation');
   const now = 1_700_000_000_000;
-  let sourceLeaveCount = 0;
 
   // Source rejects when not logged in / no context.
   const source = new cc.CallContinuationCoordinator({
     now: () => now,
-    deviceType: '2in1',
-    onSourceLeave: () => { sourceLeaveCount++; }
+    deviceType: '2in1'
   });
   assert.equal(source.handleSourceContinue({}), cc.CONTINUATION_RESULT_REJECT);
-  assert.equal(sourceLeaveCount, 0);
 
   // While in call, captureSnapshot prefers oopzCallAreaId/oopzCallChannelId over browsing keys.
   storage.set('oopzAccountUid', 'user_1');
@@ -240,28 +243,11 @@ function testContinuationCoordinatorLifecycle() {
 
   // Target app versionCode check: 600/601 pass, 500 returns MISMATCH.
   assert.equal(source.handleSourceContinue({ version: 500 }), cc.CONTINUATION_RESULT_MISMATCH);
-  assert.equal(sourceLeaveCount, 0);
   const want600 = { version: 600 };
   assert.equal(source.handleSourceContinue(want600), cc.CONTINUATION_RESULT_AGREE);
-  assert.equal(source.getHandoffState(), 'pending');
-  assert.equal(sourceLeaveCount, 0, '交接未确认前绝不能误断源端通话');
+  assert.equal(want600[cc.CONTINUATION_SOURCE_EXIT_KEY], true);
   const want601 = { version: 601 };
   assert.equal(source.handleSourceContinue(want601), cc.CONTINUATION_RESULT_AGREE);
-  assert.equal(sourceLeaveCount, 0);
-
-  // Cancelled handoff keeps source call alive.
-  source.cancelSourceHandoff();
-  assert.equal(source.getHandoffState(), 'cancelled');
-  assert.equal(source.confirmSourceHandoff(), false);
-  assert.equal(sourceLeaveCount, 0);
-
-  // Retry and explicitly confirm handoff -> leaves source exactly once.
-  const retryWant = { version: 600 };
-  assert.equal(source.handleSourceContinue(retryWant), cc.CONTINUATION_RESULT_AGREE);
-  assert.equal(source.confirmSourceHandoff(), true);
-  assert.equal(sourceLeaveCount, 1);
-  assert.equal(source.confirmSourceHandoff(), false);
-  assert.equal(sourceLeaveCount, 1);
 
   // Reject incoming wantParam carrying forbidden secret key.
   assert.equal(source.handleSourceContinue({ jwtToken: 'should-not-exist' }), cc.CONTINUATION_RESULT_REJECT);
@@ -275,7 +261,7 @@ function testContinuationCoordinatorLifecycle() {
   const handler = (payload) => restored.push(payload);
   target.setRestoreHandler(handler);
 
-  const incoming = tcc.parseContinuationWantParam(retryWant, tNow);
+  const incoming = tcc.parseContinuationWantParam(want601, tNow);
   assert.equal(incoming.ok, true);
   assert.equal(target.storePendingContinuation(incoming.payload), true);
   target.setLoggedIn(true);
@@ -314,6 +300,11 @@ function testContinuationCoordinatorLifecycle() {
   assert.equal(target.storePendingContinuation({ ...freshPayload, handoffId: 'h_fresh_003' }), true);
   assert.equal(target.storePendingContinuation(freshPayload), false, 'replaced handoff must not return');
   assert.equal(restored.length, 1);
+  target.cancelPendingCall();
+  assert.equal(target.peekPendingContinuation(), undefined);
+  assert.equal(target.storePendingContinuation({ ...freshPayload, handoffId: 'h_fresh_003' }), false,
+    'duplicate delivery cannot resume a call revoked during preparation');
+  assert.equal(target.storePendingContinuation({ ...freshPayload, handoffId: 'h_fresh_004' }), true);
 
   // Expired pending payload is discarded automatically on read/login.
   tNow += tcc.CONTINUATION_TTL_MS + 1000;
@@ -324,19 +315,27 @@ function testContinuationCoordinatorLifecycle() {
 
 async function testContinuationLaunch() {
   const reason = { launchReason: 1 };
+  let api = 18;
+  let busy = false;
+  let release = deferred();
+  let released = 0;
   const callState = { IDLE: 0, JOINING: 1, CONNECTED: 2, RECONNECTING: 3 };
   const { load, storage } = runtime({
     '@kit.AbilityKit': { UIAbility: class {}, AbilityConstant: {
-      LaunchReason: { CONTINUATION: 1 }, OnContinueResult: { AGREE: 0, REJECT: 1 }
+      LaunchReason: { CONTINUATION: 1 }, OnContinueResult: { AGREE: 0, REJECT: 1, MISMATCH: 2 }
     } },
     '@kit.ArkUI': {}, '@kit.BasicServicesKit': { deviceInfo: { deviceType: 'phone' } },
     '@kit.PerformanceAnalysisKit': logger, 'common/BuildFlags': { IS_MATE90_EMULATOR: false },
+    'common/PlatformCompat': { supportsApi: level => api >= level },
     'common/Theme': {}, 'common/WindowSafeArea': { windowSafeArea: { refresh: nothing } },
     'desktop/PcTrayManager': { PcTrayManager: { get: () => ({ showMainWindow: async () => {}, init: async () => {} }) } },
     'desktop/WindowPrefs': { WindowPrefsManager: class {} },
     'store/AppStore': { AppStore: { get: () => ({ subscribeTheme: nothing }) } },
     'voice/CallLiveView': {}, 'voice/VoiceSessionController': {
-      VoiceSessionController: { get: () => ({ isTransitioning: () => false }) }
+      VoiceSessionController: { get: () => ({
+        isTransitioning: () => busy,
+        handOff: () => { released++; return release.promise; }
+      }) }
     }
   });
   const cc = load('common/CallContinuation');
@@ -353,9 +352,36 @@ async function testContinuationLaunch() {
   storage.set('oopzCallMuted', true);
   storage.set('oopzCallSpeakerMuted', true);
   cc.syncActiveContinuationContext('other', 'browse', '浏览', '');
+  busy = true;
+  assert.equal(ability.onContinue({}), cc.CONTINUATION_RESULT_REJECT);
+  busy = false;
+  assert.equal(ability.onContinue({ version: 599 }), cc.CONTINUATION_RESULT_MISMATCH);
+  assert.equal(ability.onContinue({ password: 'invalid' }), cc.CONTINUATION_RESULT_REJECT);
+  storage.set('oopzInCall', false);
+  const browsing = {};
+  assert.equal(ability.onContinue(browsing), cc.CONTINUATION_RESULT_AGREE);
+  assert.equal(browsing[cc.CONTINUATION_SOURCE_EXIT_KEY], false);
+  assert.equal(released, 0, 'reject, mismatch and browsing cannot stop voice');
+  storage.set('oopzInCall', true);
+  api = 17;
+  assert.equal(ability.onContinue({}), cc.CONTINUATION_RESULT_AGREE);
+  assert.equal(released, 1, 'old API starts releasing before returning synchronously');
+  release.resolve(true);
+  api = 18;
+  release = deferred();
+  const failed = ability.onContinue({});
+  release.resolve(false);
+  assert.equal(await failed, cc.CONTINUATION_RESULT_REJECT);
+  release = deferred();
   const params = { version: 700 };
-  assert.equal(ability.onContinue(params), cc.CONTINUATION_RESULT_AGREE);
-  assert.equal(params[cc.CONTINUATION_SOURCE_EXIT_KEY], false);
+  let agreed = false;
+  const handoff = ability.onContinue(params).then(code => { agreed = true; return code; });
+  assert.equal(released, 3);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(agreed, false, 'API 18+ cannot send the Want before local release');
+  release.resolve(true);
+  assert.equal(await handoff, cc.CONTINUATION_RESULT_AGREE);
+  assert.equal(params[cc.CONTINUATION_SOURCE_EXIT_KEY], true);
   const payload = cc.parseContinuationWantParam(params).payload;
   assert.deepEqual(plain(payload), {
     version: 1, handoffId: payload.handoffId, timestamp: payload.timestamp, areaId: 'target',

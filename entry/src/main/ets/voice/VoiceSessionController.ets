@@ -4,11 +4,13 @@ import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import type { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { IS_MATE90_EMULATOR } from '../common/BuildFlags';
-import { ContinuationPayload, isContinuationPayloadExpired } from '../common/CallContinuation';
+import { CallContinuationCoordinator, ContinuationPayload, isContinuationPayloadExpired } from '../common/CallContinuation';
 import { supportsApi, supportsHarmonyVersion } from '../common/PlatformCompat';
 import { DEFAULT_VOICE_MODE, resolveVoiceMode, VoiceMode } from '../common/VoiceMode';
 import { PcTrayManager, TrayCallAction } from '../desktop/PcTrayManager';
 import type { OopzArea, OopzCred, OopzRoom, OopzVoiceChannel } from '../oopz/OopzSession';
+import type { VoicePresenceChange } from '../oopz/OopzWs';
+import { isVoiceJoinBusy, isVoiceTakeover } from '../oopz/VoiceConflict';
 import { AppStore, DEFAULT_MIC_GAIN } from '../store/AppStore';
 import { CallLiveView } from './CallLiveView';
 import type { AudioVolumeInfo, NativeRtcCall, RtcCallEvents, RtcRoom } from './NativeRtcCall';
@@ -20,20 +22,31 @@ const CONTINUOUS_TASK_CAPABILITY = 'SystemCapability.ResourceSchedule.Background
 const MIC_PERMISSION: Permissions = 'ohos.permission.MICROPHONE';
 const KEEP_ALIVE_MS = 20000;
 const RTC_JOIN_TIMEOUT_MS = 20000;
+const SOURCE_RELEASE_TIMEOUT_MS = 2500;
+const HANDOFF_SETTLE_MS = 900;
+const HANDOFF_RETRY_MS: number[] = [600, 1400];
+const STABLE_CONNECTION_MS = 30000;
 const SPEAK_HOLD_MS = 440;
 const REMOTE_SPEECH_MIN_VOLUME = 24;
 const REMOTE_SPEECH_SAMPLE_WINDOW_MS = 360;
 const INITIAL_PEER_SYNC_MS = 1600;
 const AUDIO_INTERRUPTED = '系统音频暂时中断';
-// Constants.ConnectionChangedReason.SAME_UID_LOGIN. Keep the SDK dynamically loaded.
+// Agora 4.4.2 ConnectionChangedReason and ErrorCode are distinct number spaces.
+// Keep the SDK dynamically loaded (the emulator has no RTC library).
 const SAME_UID_LOGIN = 19;
+const BANNED_BY_SERVER = 3;
+const REJECTED_BY_SERVER = 10;
+const ERR_JOIN_CHANNEL_REJECTED = 17;
+const ERR_CLIENT_IS_BANNED_BY_SERVER = 123;
+const OTHER_DEVICE = '通话已切换至其他设备';
 
 export enum CallState {
   IDLE,
   JOINING,
   CONNECTED,
   RECONNECTING,
-  LEAVING
+  LEAVING,
+  HANDING_OFF
 }
 
 export interface VoiceSessionSnapshot {
@@ -65,6 +78,10 @@ interface VoiceAttempt {
   entering: boolean;
   renewing: boolean;
   continuation?: ContinuationPayload;
+  retries: number;
+  reconnects: number;
+  connectedAt: number;
+  room?: OopzRoom;
 }
 
 type CallListener = (snapshot: VoiceSessionSnapshot) => void;
@@ -93,6 +110,7 @@ export class VoiceSessionController {
   private rtc?: NativeRtcCall;
   private loadingRtc?: Promise<void>;
   private unsubscribeLogout?: () => void;
+  private unsubscribeRevoked?: () => void;
   private unsubscribeMicGain?: () => void;
   private observingCancellation: boolean = false;
 
@@ -122,12 +140,14 @@ export class VoiceSessionController {
 
   private joinGeneration: number = 0;
   private joinTimer: number = -1;
+  private retryTimer: number = -1;
   private keepAliveTimer: number = -1;
   private speakDecayTimer: number = -1;
   private taskAttempted: boolean = false;
   private startingTask?: Promise<void>;
   private membershipWork: Promise<void> = Promise.resolve();
   private audioCleanup?: Promise<void>;
+  private audioCloseFailed: boolean = false;
   private leaving?: Promise<void>;
 
   private constructor() {}
@@ -136,6 +156,21 @@ export class VoiceSessionController {
     if (this.context === context) return;
     this.context = context;
     this.unsubscribeLogout = this.store.subscribeBeforeLogout(() => this.leave());
+    this.unsubscribeRevoked = this.store.subscribeVoiceRevoked((event?: VoicePresenceChange) => {
+      const call = this.call;
+      if (!call || !this.isCurrent(call)) {
+        if (!event) {
+          // An account replacement may arrive while a page is preparing or a room switch is draining.
+          this.joinGeneration++;
+          CallContinuationCoordinator.get().cancelPendingCall();
+          this.setNotice(OTHER_DEVICE);
+        }
+        return;
+      }
+      if (event && (!this.canControlAudio() || event.areaId !== call.area.areaId ||
+        event.channelId !== call.channel.channelId)) return;
+      this.leaveLocalOnly(event ? '已被移出语音频道' : OTHER_DEVICE);
+    });
     this.unsubscribeMicGain = this.store.subscribeMicGain((gain: number) => { this.applyMicGain(gain); });
     PcTrayManager.get().setCallActionHandler((action: TrayCallAction) => { this.handleTrayAction(action); });
     if (!IS_MATE90_EMULATOR) this.loadingRtc = this.loadRtc(context);
@@ -155,6 +190,8 @@ export class VoiceSessionController {
     this.context = undefined;
     this.unsubscribeLogout?.();
     this.unsubscribeLogout = undefined;
+    this.unsubscribeRevoked?.();
+    this.unsubscribeRevoked = undefined;
     this.unsubscribeMicGain?.();
     this.unsubscribeMicGain = undefined;
     PcTrayManager.get().setCallActionHandler(undefined);
@@ -227,7 +264,7 @@ export class VoiceSessionController {
   }
 
   isTransitioning(): boolean {
-    return this.state === CallState.JOINING || this.leaving !== undefined;
+    return this.state === CallState.JOINING || this.state === CallState.HANDING_OFF || this.leaving !== undefined;
   }
 
   async readyForContinuation(): Promise<boolean> {
@@ -237,7 +274,7 @@ export class VoiceSessionController {
   }
 
   async switchRoom(area?: OopzArea, channel?: OopzVoiceChannel, continuation?: ContinuationPayload): Promise<void> {
-    if (area === undefined || channel === undefined || channel.type === 'TEXT') return;
+    if (this.state === CallState.HANDING_OFF || area === undefined || channel === undefined || channel.type === 'TEXT') return;
     const cleanup = this.leave('正在切换语音频道');
     const generation = this.joinGeneration;
     await cleanup;
@@ -263,7 +300,7 @@ export class VoiceSessionController {
 
     const call: VoiceAttempt = {
       generation: ++this.joinGeneration, cred: cred, area: area, channel: channel, entering: false, renewing: false,
-      continuation: continuation
+      continuation: continuation, retries: 0, reconnects: 0, connectedAt: 0
     };
     this.call = call;
     this.state = CallState.JOINING;
@@ -273,7 +310,6 @@ export class VoiceSessionController {
     try {
       await this.store.loadUiPrefs(context);
       if (!this.isCurrent(call)) return;
-      const mode = resolveVoiceMode(AppStorage.get<VoiceMode>('oopzVoiceMode'));
       const auth = await abilityAccessCtrl.createAtManager().requestPermissionsFromUser(context, [MIC_PERMISSION]);
       if (!this.isCurrent(call)) return;
       if (auth.authResults[0] !== abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED) {
@@ -282,15 +318,45 @@ export class VoiceSessionController {
         return;
       }
 
-      this.setNotice('正在进入语音频道');
-      const room = await this.enterRoom(call);
-      if (room === undefined || !this.isCurrent(call)) return;
-      this.scheduleKeepAlive(call);
-      this.setNotice('正在连接语音服务');
-      this.joinTimer = setTimeout(() => {
-        if (this.isCurrent(call)) this.leave('进房超时，请检查网络连接');
+      if (continuation && isContinuationPayloadExpired(continuation)) {
+        await this.leave('接续已过期，请手动加入语音频道');
+        return;
+      }
+      // One deadline covers settle time, all HTTP/RTC attempts and their backoff.
+      const timer = setTimeout(() => {
+        if (this.joinTimer === timer && this.state === CallState.JOINING) this.leave('进房超时，请检查网络连接后手动加入');
       }, RTC_JOIN_TIMEOUT_MS);
+      this.joinTimer = timer;
+      if (continuation) {
+        this.setNotice('正在等待原设备释放通话');
+        this.retryTimer = setTimeout(() => { this.connect(call); }, HANDOFF_SETTLE_MS);
+      } else {
+        await this.connect(call);
+      }
+    } catch {
+      if (this.isCurrent(call)) await this.leave('无法加入语音频道');
+    }
+  }
 
+  private async connect(call: VoiceAttempt): Promise<void> {
+    if (!this.isCurrent(call)) return;
+    const context = this.context;
+    const rtc = this.rtc;
+    if (!context || !rtc) {
+      await this.leave('语音引擎尚未就绪');
+      return;
+    }
+    try {
+      if (call.continuation && isContinuationPayloadExpired(call.continuation)) {
+        await this.leave('接续已过期，请手动加入语音频道');
+        return;
+      }
+      const mode = resolveVoiceMode(AppStorage.get<VoiceMode>('oopzVoiceMode'));
+      this.setNotice('正在进入语音频道');
+      const room = call.room ?? await this.enterRoom(call);
+      if (room === undefined || !this.isCurrent(call)) return;
+      call.room = room;
+      this.setNotice('正在连接语音服务');
       const started = await this.startCallAudio(context, rtc, room, mode, call);
       if (started || !this.isCurrent(call)) return;
       if (mode !== 'native-voip') {
@@ -315,6 +381,32 @@ export class VoiceSessionController {
     }
   }
 
+  private joinRejected(call: VoiceAttempt): void {
+    if (!this.isCurrent(call)) return;
+    if (!call.continuation || this.state !== CallState.JOINING || call.retries >= HANDOFF_RETRY_MS.length) {
+      this.leaveLocalOnly('语音连接冲突，请稍后手动加入');
+      return;
+    }
+    // Invalidate every callback from this engine before releasing it. Reuse a valid
+    // room on RTC-only rejection, so retries do not register the same account again.
+    const next: VoiceAttempt = {
+      generation: ++this.joinGeneration, cred: call.cred, area: call.area, channel: call.channel,
+      entering: call.entering, renewing: false, continuation: call.continuation, retries: call.retries + 1,
+      reconnects: 0, connectedAt: 0, room: call.room
+    };
+    this.call = next;
+    this.setNotice('原设备连接尚未释放，正在重试');
+    hilog.warn(0x0, TAG, 'Continuation retry=%{public}d', next.retries);
+    Promise.resolve().then(() => this.closeCallAudio()).then(() => {
+      if (!this.isCurrent(next)) return;
+      if (this.audioCloseFailed) {
+        this.leaveLocalOnly('语音资源释放失败，请稍后手动加入');
+        return;
+      }
+      this.retryTimer = setTimeout(() => { this.connect(next); }, HANDOFF_RETRY_MS[call.retries]);
+    });
+  }
+
   private async enterRoom(call: VoiceAttempt): Promise<OopzRoom | undefined> {
     const request = this.membershipWork.then(async (): Promise<OopzRoom | undefined> => {
       if (!this.isCurrent(call)) return undefined;
@@ -329,38 +421,77 @@ export class VoiceSessionController {
     try {
       return await request;
     } catch (error) {
-      if (this.isCurrent(call)) await this.leave((error as Error).message);
+      if (!this.isCurrent(call)) return undefined;
+      const message = (error as Error).message;
+      if (isVoiceTakeover(message)) this.leaveLocalOnly(OTHER_DEVICE);
+      else if (isVoiceJoinBusy(message)) this.joinRejected(call);
+      else await this.leave(message);
       return undefined;
     }
   }
 
   private isCurrent(call: VoiceAttempt): boolean {
-    return call.generation === this.joinGeneration && this.store.session.getCred() === call.cred;
+    return this.state !== CallState.HANDING_OFF && call.generation === this.joinGeneration &&
+      this.store.session.getCred() === call.cred;
   }
 
   private scheduleKeepAlive(call: VoiceAttempt): void {
+    if (!this.isCurrent(call) || this.state !== CallState.CONNECTED) return;
+    clearTimeout(this.keepAliveTimer);
     this.keepAliveTimer = setTimeout(() => { this.renew(call); }, KEEP_ALIVE_MS);
   }
 
   private renew(call: VoiceAttempt): void {
-    if (!this.isCurrent(call) || call.renewing) return;
+    if (!this.isCurrent(call) || this.state !== CallState.CONNECTED || call.renewing) return;
     clearTimeout(this.keepAliveTimer);
     call.renewing = true;
     this.membershipWork = this.membershipWork.then(async (): Promise<void> => {
-      if (!this.isCurrent(call)) return;
+      if (!this.isCurrent(call) || this.state !== CallState.CONNECTED) return;
       const token = await this.store.session.refresh(call.area.areaId, call.channel.channelId);
       if (this.isCurrent(call) && this.canControlAudio() && this.rtc?.renewToken(token) !== 0) {
         this.setNotice('语音令牌续期失败');
       }
     }).catch((error: Error) => {
-      hilog.warn(0x0, TAG, 'Oopz keep-alive failed: %{public}s', error.message);
+      if (!this.isCurrent(call)) return;
+      if (isVoiceTakeover(error.message) || isVoiceJoinBusy(error.message)) this.leaveLocalOnly(OTHER_DEVICE);
+      else hilog.warn(0x0, TAG, 'Oopz keep-alive failed');
     }).finally(() => {
       call.renewing = false;
       if (this.isCurrent(call)) this.scheduleKeepAlive(call);
     });
   }
 
+  async handOff(): Promise<boolean> {
+    if (!this.canControlAudio() || this.leaving || !this.call) return false;
+    let timer = -1;
+    const timeout = new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => {
+        this.setNotice('接续未完成，本机已退出语音，可手动重新加入');
+        resolve(false);
+      }, SOURCE_RELEASE_TIMEOUT_MS);
+    });
+    // Even though refresh cannot be cancelled, the async onContinue result must not
+    // allow another device to enter until that last account mutation has settled.
+    const drain = Promise.race([this.membershipWork.then(() => true), timeout]);
+    this.call.entering = false;
+    const cleanup = this.endCall('通话已流转至其他设备，若接续未完成可手动重新加入', drain);
+    const ready = await Promise.race([cleanup.then(() => true), timeout]).catch(() => false);
+    clearTimeout(timer);
+    return ready && !this.audioCloseFailed && this.state === CallState.IDLE && !this.store.isLoggingOut();
+  }
+
+  private leaveLocalOnly(status: string): Promise<void> {
+    // removeFromChannel targets a person, not a device. A late DELETE would evict the new owner.
+    CallContinuationCoordinator.get().cancelPendingCall();
+    if (this.call) this.call.entering = false;
+    return this.leave(status);
+  }
+
   leave(status: string = ''): Promise<void> {
+    return this.endCall(status);
+  }
+
+  private endCall(status: string, handoffDrain?: Promise<boolean>): Promise<void> {
     this.joinGeneration++;
     if (this.leaving !== undefined) return this.leaving;
     if (this.state === CallState.IDLE) return Promise.resolve();
@@ -373,17 +504,22 @@ export class VoiceSessionController {
       }
       // Refresh uses the enter endpoint too. Cancel timers and audio now, then drain any
       // dispatched mutation before deleting membership or letting a newer room enter.
-      this.membershipWork = this.membershipWork.then(() => this.removeMembership(call));
+      if (call.entering) this.membershipWork = this.membershipWork.then(() => this.removeMembership(call));
     }
-    this.state = CallState.LEAVING;
+    this.state = handoffDrain ? CallState.HANDING_OFF : CallState.LEAVING;
     this.syncCallStore();
     this.notice = status;
     this.audioEpoch++;
     clearTimeout(this.joinTimer);
+    clearTimeout(this.retryTimer);
     clearTimeout(this.keepAliveTimer);
     this.clearSpeaking();
     const context = this.context;
-    this.leaving = Promise.resolve().then(() => this.finishLeave(context, status)).finally(() => {
+    // onContinue must dispatch leave even on synchronous API levels. For SDK callbacks
+    // defer destruction until we have unwound the callback stack.
+    const cleanup = handoffDrain ? this.finishLeave(context, handoffDrain) :
+      Promise.resolve().then(() => this.finishLeave(context));
+    this.leaving = cleanup.finally(() => {
       this.leaving = undefined;
     });
     this.publish();
@@ -402,13 +538,16 @@ export class VoiceSessionController {
 
   private closeCallAudio(): Promise<void> {
     if (this.audioCleanup !== undefined) return this.audioCleanup;
+    this.audioCloseFailed = false;
     const routeCleanup = this.route.close().catch(() => {
+      this.audioCloseFailed = true;
       hilog.warn(0x0, TAG, 'System audio cleanup failed');
     });
     this.audioCleanup = (async (): Promise<void> => {
       try {
         await this.rtc?.close();
       } catch {
+        this.audioCloseFailed = true;
         hilog.warn(0x0, TAG, 'Native RTC cleanup failed');
       } finally {
         await routeCleanup;
@@ -417,7 +556,7 @@ export class VoiceSessionController {
     return this.audioCleanup;
   }
 
-  private async finishLeave(context: common.UIAbilityContext | undefined, status: string): Promise<void> {
+  private async finishLeave(context: common.UIAbilityContext | undefined, handoffDrain?: Promise<boolean>): Promise<void> {
     await this.closeCallAudio();
     await this.startingTask;
     if (context !== undefined && this.voiceTask.isRunning()) {
@@ -435,7 +574,8 @@ export class VoiceSessionController {
     this.speakerMuted = false;
     this.liveViewSpeakingName = '';
     this.lastLiveViewUpdateAt = 0;
-    CallLiveView.get().stop().catch(() => {});
+    await CallLiveView.get().stop().catch(() => false);
+    await handoffDrain;
     this.rates = '';
     this.routes = new VoiceRouteStatus();
     this.audioInterrupted = false;
@@ -447,7 +587,7 @@ export class VoiceSessionController {
     this.memberVolume.clear();
     this.localMutedPids.clear();
     this.lastStatsAt = 0;
-    this.notice = status;
+    if (this.audioCloseFailed) this.notice = '语音释放失败，请重新打开应用后再试';
     this.state = CallState.IDLE;
     AppStorage.setOrCreate<string>('oopzTaskStatus', '');
     this.syncCallStore();
@@ -479,6 +619,10 @@ export class VoiceSessionController {
     });
     await this.route.activateMixing();
     if (!this.isCurrent(call)) return false;
+    if (call.continuation && isContinuationPayloadExpired(call.continuation)) {
+      this.leave('接续已过期，请手动加入语音频道');
+      return false;
+    }
     const rtcRoom: RtcRoom = {
       appId: room.appId, channel: room.channel, uid: room.uid, token: room.token,
       muted: call.continuation?.muted ?? false, speakerMuted: call.continuation?.speakerMuted ?? false
@@ -488,10 +632,12 @@ export class VoiceSessionController {
 
   private callEvents(call: VoiceAttempt): RtcCallEvents {
     return {
+      joinRejected: () => { this.joinRejected(call); },
       connected: () => {
-        if (!this.isCurrent(call)) return;
+        if (!this.isCurrent(call) || this.state === CallState.CONNECTED) return;
         const reconnecting = this.state === CallState.RECONNECTING;
         clearTimeout(this.joinTimer);
+        call.room = undefined;
         if (call.continuation) {
           this.muted = call.continuation.muted;
           this.speakerMuted = call.continuation.speakerMuted;
@@ -499,6 +645,8 @@ export class VoiceSessionController {
           hilog.info(0x0, TAG, 'Continuation joined');
         }
         this.state = CallState.CONNECTED;
+        call.connectedAt = Date.now();
+        this.scheduleKeepAlive(call);
         this.peerCuesAfter = Date.now() + INITIAL_PEER_SYNC_MS;
         this.notice = this.audioInterrupted ? AUDIO_INTERRUPTED : '';
         hilog.info(0x0, TAG, 'Native RTC joined');
@@ -519,26 +667,40 @@ export class VoiceSessionController {
         this.refreshPresence(call);
         if (this.audioResumePending) this.resumeCallAudio();
       },
-      reconnecting: () => {
+      reconnecting: (reason: number) => {
         if (!this.isCurrent(call) || this.state !== CallState.CONNECTED) return;
+        // Brief rejoin callbacks must not continuously reset the budget.
+        if (Date.now() - call.connectedAt >= STABLE_CONNECTION_MS) call.reconnects = 0;
+        call.reconnects++;
+        hilog.warn(0x0, TAG, 'Native RTC reconnecting reason=%{public}d count=%{public}d', reason, call.reconnects);
+        if (call.reconnects >= 3) {
+          this.leaveLocalOnly('语音反复断开，请确认其他设备已退出后手动加入');
+          return;
+        }
         this.state = CallState.RECONNECTING;
+        clearTimeout(this.keepAliveTimer);
+        this.joinTimer = setTimeout(() => {
+          if (this.isCurrent(call) && this.state === CallState.RECONNECTING) {
+            this.leaveLocalOnly('语音重连超时，请检查网络后手动加入');
+          }
+        }, RTC_JOIN_TIMEOUT_MS);
         this.peerCuesAfter = Number.POSITIVE_INFINITY;
         this.clearSpeaking();
         this.setNotice('语音正在重新连接');
-        hilog.warn(0x0, TAG, 'Native RTC reconnecting');
       },
       connectionFailed: (reason: number) => {
         if (!this.isCurrent(call)) return;
-        if (reason === SAME_UID_LOGIN) {
-          // Another device now owns this UID. Stop local audio and renewal only.
-          hilog.info(0x0, TAG, 'Native RTC ownership changed, closing local audio');
-          call.entering = false;
-          this.leave('该账号已在其他设备加入语音');
+        hilog.warn(0x0, TAG, 'Native RTC failed reason=%{public}d', reason);
+        if (reason === SAME_UID_LOGIN || reason === BANNED_BY_SERVER) {
+          this.leaveLocalOnly(reason === SAME_UID_LOGIN ? OTHER_DEVICE : '已被移出语音频道');
           return;
         }
-        hilog.warn(0x0, TAG, 'Native RTC failed reason=%{public}d', reason);
+        if (reason === REJECTED_BY_SERVER) {
+          this.joinRejected(call);
+          return;
+        }
         const status = reason === 8 || reason === 9 ? '语音会话已过期' : `语音连接中断（${reason}）`;
-        setTimeout(() => { if (this.isCurrent(call)) this.leave(status); }, 0);
+        this.leave(status);
       },
       microphoneChanged: (capturing: boolean, reason: number) => {
         if (!this.isCurrent(call)) return;
@@ -601,7 +763,12 @@ export class VoiceSessionController {
           sent, received, this.foreground ? 0 : 1);
       },
       tokenExpiring: () => { this.renew(call); },
-      error: (code: number) => { hilog.warn(0x0, TAG, 'Native RTC error code=%{public}d', code); }
+      error: (code: number) => {
+        if (!this.isCurrent(call)) return;
+        hilog.warn(0x0, TAG, 'Native RTC error code=%{public}d', code);
+        if (Math.abs(code) === ERR_CLIENT_IS_BANNED_BY_SERVER) this.leaveLocalOnly('已被移出语音频道');
+        else if (Math.abs(code) === ERR_JOIN_CHANNEL_REJECTED) this.joinRejected(call);
+      }
     };
   }
 

@@ -37,6 +37,7 @@ type ChatAppendResult = 'appended' | 'merged' | 'known';
 type ThemeListener = (isDark: boolean) => void;
 type MicGainListener = (gain: number) => void;
 type BeforeLogoutListener = () => Promise<void>;
+type VoiceRevokedListener = (event?: VoicePresenceChange) => void;
 
 function subscribe<T>(listeners: Set<T>, listener: T): () => void {
   listeners.add(listener);
@@ -97,6 +98,7 @@ export class AppStore {
   private readonly themeListeners: Set<ThemeListener> = new Set<ThemeListener>();
   private readonly micGainListeners: Set<MicGainListener> = new Set<MicGainListener>();
   private readonly beforeLogoutListeners: Set<BeforeLogoutListener> = new Set<BeforeLogoutListener>();
+  private readonly voiceRevokedListeners = new Set<VoiceRevokedListener>();
   private logoutWork?: Promise<void>;
   private uiPrefs?: Promise<void>;
   private voiceModeSave: Promise<void> = Promise.resolve();
@@ -158,6 +160,9 @@ export class AppStore {
     this.ws.setCallbacks({
       onStateChange: (connected: boolean) => {
         AppStorage.setOrCreate<boolean>('oopzWsConnected', connected);
+      },
+      onAccountReplaced: () => {
+        this.voiceRevokedListeners.forEach((listener: VoiceRevokedListener) => listener());
       },
       onVoicePresence: (event: VoicePresenceChange) => {
         this.handleVoicePresence(event);
@@ -1005,9 +1010,16 @@ export class AppStore {
     }
   }
 
+  subscribeVoiceRevoked(listener: VoiceRevokedListener): () => void {
+    return subscribe(this.voiceRevokedListeners, listener);
+  }
+
   private async handleVoicePresence(event: VoicePresenceChange): Promise<void> {
     if (this.departedAreas.has(event.areaId)) return;
     const cred = this.session.getCred();
+    if (!event.entered && cred && event.persons.includes(cred.personUid)) {
+      this.voiceRevokedListeners.forEach((listener: VoiceRevokedListener) => listener(event));
+    }
     const existing = (this.membersByChannel.get(event.channelId) ?? []).slice();
     if (event.entered) {
       for (const uid of event.persons) {

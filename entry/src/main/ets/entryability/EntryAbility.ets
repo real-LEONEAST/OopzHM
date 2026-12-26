@@ -3,6 +3,7 @@ import { display, KeyboardAvoidMode, window } from '@kit.ArkUI';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { IS_MATE90_EMULATOR } from '../common/BuildFlags';
+import { supportsApi } from '../common/PlatformCompat';
 import {
   CallContinuationCoordinator,
   CONTINUATION_RESULT_AGREE,
@@ -184,16 +185,27 @@ export default class EntryAbility extends UIAbility {
     VoiceSessionController.get().setForeground(foreground);
   }
 
-  onContinue(wantParam: Record<string, Object>): AbilityConstant.OnContinueResult {
-    if (VoiceSessionController.get().isTransitioning()) {
+  onContinue(wantParam: Record<string, Object>): AbilityConstant.OnContinueResult | Promise<AbilityConstant.OnContinueResult> {
+    const voice = VoiceSessionController.get();
+    const coordinator = CallContinuationCoordinator.get();
+    if (voice.isTransitioning() || coordinator.peekPendingContinuation() !== undefined) {
       hilog.info(0x0, LOG_TAG, 'Continuation onContinue rejected during room transition');
       return AbilityConstant.OnContinueResult.REJECT;
     }
-    CallContinuationCoordinator.get().setDeviceType(deviceInfo.deviceType);
-    const code = CallContinuationCoordinator.get().handleSourceContinue(wantParam);
+    coordinator.setDeviceType(deviceInfo.deviceType);
+    const code = coordinator.handleSourceContinue(wantParam);
     if (code === CONTINUATION_RESULT_AGREE) {
-      hilog.info(0x0, LOG_TAG, 'Continuation onContinue agreed inCall=%{public}d',
-        AppStorage.get<boolean>(KEY_CALL_ACTIVE) ? 1 : 0);
+      // Snapshot and validate first. No later window lifecycle event is required to stop the call.
+      if (!AppStorage.get<boolean>(KEY_CALL_ACTIVE)) return AbilityConstant.OnContinueResult.AGREE;
+      const released = voice.handOff();
+      if (supportsApi(18)) {
+        return released.then((ready: boolean): AbilityConstant.OnContinueResult => {
+          hilog.info(0x0, LOG_TAG, 'Continuation source released=%{public}d', ready ? 1 : 0);
+          return ready ? AbilityConstant.OnContinueResult.AGREE : AbilityConstant.OnContinueResult.REJECT;
+        });
+      }
+      // API 13–17 only accepts synchronous results. RTC leave is already dispatched.
+      hilog.info(0x0, LOG_TAG, 'Continuation onContinue agreed after local RTC leave request');
       return AbilityConstant.OnContinueResult.AGREE;
     }
     if (code === CONTINUATION_RESULT_MISMATCH) {
