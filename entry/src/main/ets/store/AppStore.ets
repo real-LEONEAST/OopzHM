@@ -751,6 +751,14 @@ export class AppStore {
     return (await this.readAreaChannels(areaId)).channels;
   }
 
+  // Presence is account-wide. Keep the server cache intact, but only render "me" in the
+  // channel confirmed by this device's RTC session. Callers may append a local preview.
+  visibleVoiceMembers(channelId: string, locallyJoined: boolean): OopzChannelMember[] {
+    const members = this.membersByChannel.get(channelId) ?? [];
+    const self = this.session.getCred()?.personUid;
+    return locallyJoined ? members.slice() : members.filter((member: OopzChannelMember) => member.uid !== self);
+  }
+
   async loadAreaPresence(areaId: string, channels: OopzVoiceChannel[], notify: boolean = false): Promise<void> {
     const voiceOnly = channels.filter((c: OopzVoiceChannel): boolean =>
       c.type === 'VOICE' || c.type === 'AUDIO');

@@ -7,6 +7,7 @@ import {
   CallContinuationCoordinator,
   CONTINUATION_RESULT_AGREE,
   CONTINUATION_RESULT_MISMATCH,
+  CONTINUATION_WANT_KEY,
   KEY_ACTIVE_AREA_ID,
   KEY_ACTIVE_CHANNEL_ID,
   KEY_ACTIVE_CHANNEL_NAME,
@@ -120,14 +121,20 @@ export default class EntryAbility extends UIAbility {
 
   private handleContinuationLaunch(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     if (launchParam.launchReason !== AbilityConstant.LaunchReason.CONTINUATION) return;
-    const parsed = parseContinuationWantParam(want.parameters as Record<string, Object> | undefined);
+    // HarmonyOS adds its own metadata to the launch Want. Only the application envelope
+    // crosses this boundary. The parser still rejects any extra/secret fields in its JSON.
+    const envelope: Record<string, Object> = {};
+    const raw = want.parameters?.[CONTINUATION_WANT_KEY];
+    if (raw !== undefined) envelope[CONTINUATION_WANT_KEY] = raw;
+    const parsed = parseContinuationWantParam(envelope);
     if (!parsed.ok || parsed.payload === undefined) {
-      hilog.warn(0x0, LOG_TAG, 'Rejected continuation launch payload, reason=%{public}s',
+      hilog.warn(0x0, LOG_TAG, 'Continuation restore failed reason=%{public}s',
         parsed.reason ?? 'unknown');
+      CallContinuationCoordinator.get().reportRestoreFailure();
       return;
     }
     const stored = CallContinuationCoordinator.get().storePendingContinuation(parsed.payload);
-    hilog.info(0x0, LOG_TAG, 'Received continuation payload inCall=%{public}d stored=%{public}d',
+    hilog.info(0x0, LOG_TAG, 'Continuation restore inCall=%{public}d stored=%{public}d',
       parsed.payload.inCall ? 1 : 0, stored ? 1 : 0);
   }
 
@@ -135,7 +142,7 @@ export default class EntryAbility extends UIAbility {
     this.syncThemeColors(this.context.config.colorMode);
     this.initContinuationDefaults();
     this.handleContinuationLaunch(want, launchParam);
-    if (!IS_MATE90_EMULATOR) return;
+    if (!IS_MATE90_EMULATOR || launchParam.launchReason === AbilityConstant.LaunchReason.CONTINUATION) return;
     const params = want.parameters;
     AppStorage.setOrCreate<boolean>('oopzNativeSelfTest', params?.['oopzSelfTest'] === 'yes');
     AppStorage.setOrCreate<string>('oopzAutoPhone', String(params?.['oopzPhone'] ?? ''));
@@ -178,10 +185,15 @@ export default class EntryAbility extends UIAbility {
   }
 
   onContinue(wantParam: Record<string, Object>): AbilityConstant.OnContinueResult {
+    if (VoiceSessionController.get().isTransitioning()) {
+      hilog.info(0x0, LOG_TAG, 'Continuation onContinue rejected during room transition');
+      return AbilityConstant.OnContinueResult.REJECT;
+    }
     CallContinuationCoordinator.get().setDeviceType(deviceInfo.deviceType);
     const code = CallContinuationCoordinator.get().handleSourceContinue(wantParam);
     if (code === CONTINUATION_RESULT_AGREE) {
-      hilog.info(0x0, LOG_TAG, 'Continuation agreed');
+      hilog.info(0x0, LOG_TAG, 'Continuation onContinue agreed inCall=%{public}d',
+        AppStorage.get<boolean>(KEY_CALL_ACTIVE) ? 1 : 0);
       return AbilityConstant.OnContinueResult.AGREE;
     }
     if (code === CONTINUATION_RESULT_MISMATCH) {
@@ -198,7 +210,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageRestore(windowStage: window.WindowStage): void {
-    if (this.windowStage === windowStage && this.contentLoaded) {
+    if (this.windowStage === windowStage) {
       windowSafeArea.refresh();
       return;
     }
@@ -207,6 +219,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
+    CallContinuationCoordinator.get().setRestoreHandler(undefined);
     if (this.windowStage !== undefined) {
       try {
         this.windowStage.off('windowStageEvent', this.onWindowStageEvent);
@@ -295,6 +308,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageDestroy(): void {
+    CallContinuationCoordinator.get().setRestoreHandler(undefined);
     if (this.windowBoundsSaveTimer >= 0) {
       clearTimeout(this.windowBoundsSaveTimer);
       this.windowBoundsSaveTimer = -1;

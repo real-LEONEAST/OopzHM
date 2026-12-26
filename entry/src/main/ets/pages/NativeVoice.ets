@@ -154,10 +154,10 @@ struct NativeVoice {
   @State private signedIn: boolean = false;
   @State private areas: OopzArea[] = [];
   @State private areaMentions: Map<string, number> = new Map<string, number>();
-  @State private findAreaOpen: boolean = false;
   @State private quittingArea: boolean = false;
   private generatingInvite: boolean = false;
   private discoveryBack?: () => boolean;
+  private discoveryVisit: number = 0;
   private paneBeforeDiscovery: MobilePane = 'channels';
   @State private selectedAreaId: string = '';
   @State private areaAdminOpen: boolean = false;
@@ -261,15 +261,18 @@ struct NativeVoice {
   private readonly shortcutKeys = new WorkspaceShortcutKeys();
   private activePage: boolean = false;
   private adminPermissionRead: number = 0;
+  private areaRead: number = 0;
+  private navigationRevision: number = 0;
   private adminBack?: () => void;
   private lastPresenceChannelId: string = '';
   private lastPresenceFetchAt: number = 0;
   private readonly expandedUids: Set<string> = new Set<string>();
-  private pendingContinuation?: ContinuationPayload;
-  private continuationRestoreAreaId: string = '';
-  private continuationRestoreChannelId: string = '';
-  private continuationRestoreMuted?: boolean;
-  private continuationRestoreSpeakerMuted?: boolean;
+  private readonly continuation = CallContinuationCoordinator.get();
+  private readonly handleContinuation = (payload: ContinuationPayload): void => {
+    this.restoreFromContinuation(payload).catch(() => {
+      this.failContinuation(payload, '接续未完成，请重新选择频道');
+    });
+  };
 
   aboutToAppear(): void {
     this.activePage = true;
@@ -305,10 +308,10 @@ struct NativeVoice {
       }
     }));
     this.subscriptions.push(this.store.subscribeBeforeLogout(async () => {
-      CallContinuationCoordinator.get().setLoggedIn(false);
-      CallContinuationCoordinator.get().clearPendingContinuation();
-      this.pendingContinuation = undefined;
-      this.clearContinuationMuteTarget();
+      this.continuation.removeRestoreHandler(this.handleContinuation);
+      this.continuation.setLoggedIn(false);
+      this.continuation.clearPendingContinuation();
+      syncActiveContinuationContext('', '', '', '');
       this.areaMentions = new Map<string, number>();
       this.discoveryBack = undefined;
       this.setMobilePane('channels', false);
@@ -336,16 +339,11 @@ struct NativeVoice {
       const member = this.visibleMembersByPid.get(pid);
       if (member !== undefined && member.speaking !== speaking) member.speaking = speaking;
     }));
-    CallContinuationCoordinator.get().setRestoreHandler((payload: ContinuationPayload) => {
-      this.handleContinuationPayload(payload);
-    });
     this.bootstrap();
   }
 
   aboutToDisappear(): void {
-    CallContinuationCoordinator.get().setRestoreHandler(undefined);
-    this.pendingContinuation = undefined;
-    this.clearContinuationMuteTarget();
+    this.continuation.removeRestoreHandler(this.handleContinuation);
     this.closeChatAction(false);
     this.detachChatLayoutObserver();
     this.resetChatTimeline();
@@ -378,7 +376,7 @@ struct NativeVoice {
 
   onBackPress(): boolean {
     if (this.backToParent()) return true;
-    if (!this.isInCall()) return false;
+    if (this.state === CallState.IDLE) return false;
     this.getAbilityContext()?.moveAbilityToBackground().catch(() => {});
     return true;
   }
@@ -393,7 +391,7 @@ struct NativeVoice {
       this.setMobilePane(this.paneBeforeAccount);
       return true;
     }
-    if (this.mobilePane !== 'channels' && (!this.isPc || !this.layout.splitChannels)) {
+    if (this.mobilePane === 'room' && (!this.isPc || !this.layout.splitChannels)) {
       this.setMobilePane('channels');
       return true;
     }
@@ -455,10 +453,7 @@ struct NativeVoice {
       else this.closeAreaAdmin();
       return true;
     }
-    if (this.mobilePane === 'discover') {
-      this.closeDiscovery();
-      return true;
-    }
+    if (this.mobilePane === 'discover' && this.desktopPane === 'room') return this.closeDiscovery();
     if (this.micGainVisible()) {
       this.showMicGain = false;
       if (includeReply && !this.chatComposerFocused) this.restoreFocus(MIC_GAIN_BUTTON_ID);
@@ -520,10 +515,11 @@ struct NativeVoice {
   }
 
   private setMobilePane(pane: MobilePane, animate: boolean = true): void {
+    this.navigationRevision++;
     this.mentionQuery = undefined;
     if (pane === 'channels' || pane === 'room') {
       this.discoveryBack = undefined;
-      this.findAreaOpen = false;
+      this.paneBeforeAccount = pane;
     }
     if (pane !== 'room') this.chatToolsOpen = false;
     this.mobilePane = pane;
@@ -535,6 +531,7 @@ struct NativeVoice {
     this.desktopPane = 'room';
     this.setAreaAdminOpen(false);
     if (this.mobilePane === 'discover') return;
+    this.discoveryVisit++;
     this.paneBeforeDiscovery = this.mobilePane;
     this.emojiPickerOpen = false;
     this.rememberChannelPosition();
@@ -542,17 +539,38 @@ struct NativeVoice {
   }
 
   private toggleDiscovery(): void {
-    if (this.mobilePane === 'discover') {
+    if (this.mobilePane === 'discover' && this.desktopPane === 'room') {
       this.closeDiscovery();
       return;
     }
     this.openDiscovery();
   }
 
-  private closeDiscovery(): void {
-    if (this.discoveryBack?.()) return;
+  private closeDiscovery(): boolean {
+    if (this.discoveryBack?.()) return true;
+    if (this.areas.length === 0) return false;
     const nextPane = this.paneBeforeDiscovery === 'discover' ? 'channels' : this.paneBeforeDiscovery;
     this.setMobilePane(nextPane);
+    return true;
+  }
+
+  private async enterDiscoveredArea(area: DiscoveryArea): Promise<void> {
+    const cred = this.store.session.getCred();
+    const visit = this.discoveryVisit;
+    const joined = joinedArea(area.areaId, this.store.areas);
+    if (!joined) await this.store.enterArea(area);
+    if (!this.activePage || this.store.session.getCred() !== cred) return;
+    this.areas = this.store.areas;
+    const browsing = this.mobilePane === 'discover' ||
+      (this.mobilePane === 'account' && this.paneBeforeAccount === 'discover');
+    if (!browsing || visit !== this.discoveryVisit) return;
+    if (!joinedArea(area.areaId, this.areas)) throw new Error('暂未确认加入结果，请稍后重试');
+    // Discard the entire discovery visit, including its preview, even across a layout change.
+    this.paneBeforeDiscovery = 'channels';
+    this.desktopPane = 'room';
+    this.setMobilePane('channels', false);
+    if (!this.isPc && this.layout.splitChannels) this.mobilePaths.clear(false);
+    await this.selectArea(area.areaId, false, !joined);
   }
 
   private setAreaAdminOpen(open: boolean): void {
@@ -566,7 +584,8 @@ struct NativeVoice {
   private syncMobileNavigation(animate: boolean = true): void {
     if (this.isPc || this.layout.splitChannels) return;
     const desired: string[] = [];
-    if (this.mobilePane === 'discover' || (this.mobilePane === 'account' && this.paneBeforeAccount === 'discover')) {
+    if (this.areas.length > 0 && (this.mobilePane === 'discover' ||
+      (this.mobilePane === 'account' && this.paneBeforeAccount === 'discover'))) {
       desired.push('discover');
     }
     if (this.mobilePane === 'room' || (this.mobilePane === 'account' && this.paneBeforeAccount === 'room')) {
@@ -594,7 +613,7 @@ struct NativeVoice {
       this.setMobilePane('account');
     } else if (tab === 'voice') {
       this.emojiPickerOpen = false;
-      this.setMobilePane('channels');
+      this.setMobilePane(this.areas.length === 0 ? 'discover' : 'channels');
     }
   }
 
@@ -696,7 +715,7 @@ struct NativeVoice {
   }
 
   private isInCall(): boolean {
-    return this.state !== CallState.IDLE;
+    return this.state === CallState.CONNECTED || this.state === CallState.RECONNECTING;
   }
 
   private isViewingActiveRoom(): boolean {
@@ -788,17 +807,16 @@ struct NativeVoice {
     }
     this.checkingSession = false;
     const cred = this.store.session.getCred();
-    const profile = this.store.selfProfile === undefined ? this.store.loadSelfProfile() : Promise.resolve();
+    if (this.store.selfProfile === undefined) this.store.loadSelfProfile();
     await this.loadAreas();
-    await profile;
     if (!this.activePage || this.store.session.getCred() !== cred) return;
-    CallContinuationCoordinator.get().setLoggedIn(true);
-    if (this.pendingContinuation !== undefined) {
-      const pending = this.pendingContinuation;
-      this.pendingContinuation = undefined;
-      await this.restoreFromContinuation(pending);
-    }
-    if (this.activePage && this.store.session.getCred() === cred) await this.autoPickAndJoin();
+    const pending = this.continuation.peekPendingContinuation();
+    this.continuation.setLoggedIn(true);
+    this.continuation.setRestoreHandler(this.handleContinuation, () => {
+      hilog.warn(0x0, TAG, 'Continuation failed: invalid or expired');
+      this.showChatError('接续信息已失效，请重新发起接续');
+    });
+    if (!pending) await this.autoPickAndJoin();
   }
 
   private async autoPickAndJoin(): Promise<void> {
@@ -865,6 +883,7 @@ struct NativeVoice {
         this.selectedChannelId = '';
         this.selectedAreaObj = undefined;
         this.selectedChannelObj = undefined;
+        this.syncContinuationState();
         this.channelCards = [];
         this.roomMembers = [];
         this.chatDrafts.clearAll();
@@ -872,6 +891,19 @@ struct NativeVoice {
         this.resetChatTimeline();
         this.resetChatAttachments();
         this.notice = '该账号没有已加入的域';
+        this.openDiscovery();
+        return;
+      }
+      const pending = this.continuation.peekPendingContinuation();
+      if (pending && joinedArea(pending.areaId, areas)) return;
+      // A new window can mount after the previous one already started the RTC attempt.
+      if (!pending && !this.selectedAreaId && this.callChannelId && joinedArea(this.callAreaId, areas)) {
+        const channelId = this.callChannelId;
+        const loaded = await this.selectArea(this.callAreaId, false);
+        if (loaded && channelId === this.callChannelId && this.selectedAreaId === this.callAreaId &&
+          this.store.channelsByArea.get(this.callAreaId)?.some((ch: OopzVoiceChannel) => ch.channelId === channelId)) {
+          this.selectChannel(channelId);
+        }
         return;
       }
       const nextArea = areas.some((a: OopzArea): boolean => a.areaId === this.selectedAreaId)
@@ -892,9 +924,10 @@ struct NativeVoice {
     return channels.length > 0 ? channels[0].channelId : '';
   }
 
-  private async selectArea(areaId: string, advanceMobile: boolean = true, prepared: boolean = false): Promise<void> {
+  private async selectArea(areaId: string, advanceMobile: boolean = true, prepared: boolean = false): Promise<boolean> {
     const cred = this.store.session.getCred();
-    if (areaId.length === 0 || !cred) return;
+    if (areaId.length === 0 || !cred) return false;
+    const read = ++this.areaRead;
     this.rememberChannelPosition();
     this.emojiPickerOpen = false;
     if (this.selectedAreaId !== areaId) this.canManageArea = false;
@@ -912,7 +945,8 @@ struct NativeVoice {
     this.syncViewModels();
     try {
       const channels = await this.store.loadChannels(areaId, prepared);
-      if (!this.activePage || this.store.session.getCred() !== cred || this.selectedAreaId !== areaId) return;
+      if (!this.activePage || this.store.session.getCred() !== cred || this.selectedAreaId !== areaId ||
+        read !== this.areaRead) return false;
       hilog.info(0x0, TAG, 'Oopz channels count=%{public}d', channels.length);
       if (!channels.some((c: OopzVoiceChannel): boolean => c.channelId === this.selectedChannelId)) {
         this.selectedChannelId = this.pickDefaultChannel(channels);
@@ -925,10 +959,16 @@ struct NativeVoice {
       if (this.selectedChannelObj?.type === 'TEXT' && this.isPc && this.layout.splitChannels) {
         await this.loadSelectedChat();
       }
+      return true;
     } catch (error) {
-      if (this.store.session.getCred() === cred && this.selectedAreaId === areaId) this.notice = (error as Error).message;
+      if (read === this.areaRead && this.store.session.getCred() === cred && this.selectedAreaId === areaId) {
+        this.notice = (error as Error).message;
+      }
+      return false;
     } finally {
-      if (this.store.session.getCred() === cred && this.selectedAreaId === areaId) this.readingRooms = false;
+      if (read === this.areaRead && this.store.session.getCred() === cred && this.selectedAreaId === areaId) {
+        this.readingRooms = false;
+      }
     }
   }
 
@@ -1016,68 +1056,73 @@ struct NativeVoice {
     this.clearChatImage();
   }
 
-  private clearContinuationMuteTarget(): void {
-    this.continuationRestoreAreaId = '';
-    this.continuationRestoreChannelId = '';
-    this.continuationRestoreMuted = undefined;
-    this.continuationRestoreSpeakerMuted = undefined;
-  }
-
   private syncContinuationState(): void {
-    const inCall = this.isInCall();
-    const areaId = inCall ? this.callAreaId : this.selectedAreaId;
-    const channelId = inCall ? this.callChannelId :
-      (this.selectedChannelObj?.type === 'VOICE' ? this.selectedChannelId : '');
-    const channelName = inCall
-      ? (this.callTitle.indexOf(' / ') >= 0 ? this.callTitle.slice(this.callTitle.indexOf(' / ') + 3) : this.callTitle)
-      : (this.selectedChannelObj?.type === 'VOICE' ? (this.selectedChannelObj?.name ?? '') : '');
-    const textChannelId = this.selectedChannelObj?.type === 'TEXT' ? this.selectedChannelId : '';
-    syncActiveContinuationContext(areaId, channelId, channelName, textChannelId, inCall, this.muted, this.speakerMuted);
+    const channel = this.selectedChannelObj;
+    const voice = channel !== undefined && channel.type !== 'TEXT';
+    syncActiveContinuationContext(this.selectedAreaId, voice ? this.selectedChannelId : '',
+      voice ? channel.name : '', channel?.type === 'TEXT' ? this.selectedChannelId : '');
   }
 
-  private handleContinuationPayload(payload: ContinuationPayload): void {
-    if (!this.activePage || !this.signedIn || this.areas.length === 0) {
-      this.pendingContinuation = payload;
-      return;
-    }
-    this.restoreFromContinuation(payload).catch(() => {
-      hilog.warn(0x0, TAG, 'Unable to restore continuation context');
-    });
+  private failContinuation(payload: ContinuationPayload, message: string): void {
+    if (!this.activePage || !this.continuation.consumePendingContinuation(payload.handoffId, this.handleContinuation)) return;
+    hilog.warn(0x0, TAG, 'Continuation failed during preparation: %{public}s', message);
+    this.showChatError(message);
   }
 
   private async restoreFromContinuation(payload: ContinuationPayload): Promise<void> {
-    if (!this.activePage || !this.signedIn || this.store.session.getCred() === undefined) return;
-    if (payload.areaId.length > 0 && this.areas.some((a: OopzArea): boolean => a.areaId === payload.areaId)) {
-      await this.selectArea(payload.areaId, false);
-      if (!this.activePage || !this.signedIn) return;
+    const cred = this.store.session.getCred();
+    if (!this.activePage || !this.signedIn || !cred) return;
+    const revision = this.navigationRevision;
+    const current = (): boolean => this.activePage && this.store.session.getCred() === cred &&
+      !this.store.isLoggingOut() && this.continuation.isPendingFor(payload.handoffId, this.handleContinuation);
+    const areaId = payload.areaId || this.selectedAreaId;
+    if (!joinedArea(areaId, this.areas)) {
+      const areas = await this.store.loadAreas();
+      if (!current()) return;
+      this.areas = areas;
     }
-    if (payload.inCall && payload.areaId.length > 0 && payload.channelId.length > 0) {
-      const targetArea = this.areas.find((a: OopzArea): boolean => a.areaId === payload.areaId);
-      const channels = this.store.channelsByArea.get(payload.areaId) ?? [];
-      const targetChannel = channels.find((c: OopzVoiceChannel): boolean =>
-        c.channelId === payload.channelId && c.type !== 'TEXT');
-      if (targetArea !== undefined && targetChannel !== undefined) {
-        this.selectedChannelId = targetChannel.channelId;
-        if (this.isPc) this.desktopPane = 'room';
-        this.setMobilePane('room');
-        this.syncViewModels();
-        if (this.callAreaId !== targetArea.areaId || this.callChannelId !== targetChannel.channelId ||
-          this.state === CallState.IDLE) {
-          this.continuationRestoreAreaId = targetArea.areaId;
-          this.continuationRestoreChannelId = targetChannel.channelId;
-          this.continuationRestoreMuted = payload.muted;
-          this.continuationRestoreSpeakerMuted = payload.speakerMuted;
-          if (this.state === CallState.IDLE) {
-            await this.voice.join(targetArea, targetChannel);
-          } else {
-            await this.voice.switchRoom(targetArea, targetChannel);
-          }
-        }
-        return;
-      }
+    const area = joinedArea(areaId, this.areas);
+    if (!area) {
+      this.failContinuation(payload, '当前账号未加入接续的域');
+      return;
     }
-    if (payload.textChannelId.length > 0) {
-      this.selectChannel(payload.textChannelId);
+    const loaded = revision === this.navigationRevision && await this.selectArea(areaId, false);
+    if (!current()) return;
+    if (revision !== this.navigationRevision || this.quittingArea) {
+      this.failContinuation(payload, '页面已切换，接续已取消');
+      return;
+    }
+    const channelId = payload.inCall ? payload.channelId : payload.textChannelId || payload.channelId;
+    const channel = this.store.channelsByArea.get(areaId)?.find((item: OopzVoiceChannel): boolean =>
+      item.channelId === channelId && (!payload.inCall || item.type !== 'TEXT'));
+    if (!loaded || !channel || this.selectedAreaId !== areaId) {
+      this.failContinuation(payload, '未能打开接续的频道，请检查网络及频道权限');
+      return;
+    }
+    this.desktopPane = 'room';
+    this.selectChannel(channelId);
+    const selected = this.navigationRevision;
+    if (payload.inCall && !await this.voice.readyForContinuation()) {
+      this.failContinuation(payload, '语音引擎未就绪，请稍后手动加入');
+      return;
+    }
+    if (!current()) return;
+    if (selected !== this.navigationRevision || this.selectedAreaId !== areaId || this.selectedChannelId !== channelId ||
+      this.voice.isTransitioning() || this.quittingArea) {
+      this.failContinuation(payload, '频道状态已变化，已取消接续');
+      return;
+    }
+    if (!this.continuation.consumePendingContinuation(payload.handoffId, this.handleContinuation)) return;
+    hilog.info(0x0, TAG, 'Continuation ready inCall=%{public}d', payload.inCall ? 1 : 0);
+    if (!payload.inCall) return;
+    if (this.isInCall() && this.callAreaId === areaId && this.callChannelId === channelId) {
+      if (this.muted !== payload.muted) this.voice.toggleMicrophone();
+      if (this.speakerMuted !== payload.speakerMuted) this.voice.toggleSpeaker();
+      hilog.info(0x0, TAG, 'Continuation joined (existing RTC)');
+    } else if (this.state === CallState.IDLE) {
+      await this.voice.join(area, channel, payload);
+    } else {
+      await this.voice.switchRoom(area, channel, payload);
     }
   }
 
@@ -1791,7 +1836,7 @@ struct NativeVoice {
       let count = 0;
       const previews: ChannelMemberPreview[] = [];
       if (!isText) {
-        const members = this.store.membersByChannel.get(ch.channelId) ?? [];
+        const members = this.store.visibleVoiceMembers(ch.channelId, inThisRoom);
         for (const m of members) {
           const p = this.store.getPersonByUid(m.uid);
           previews.push({ uid: m.uid, name: p?.name || '成员', avatar: p?.avatar ?? '' });
@@ -1832,8 +1877,8 @@ struct NativeVoice {
       return;
     }
     const selfUid = this.store.session.getCred()?.personUid ?? '';
-    const rawMembers: OopzChannelMember[] = (this.store.membersByChannel.get(chId) ?? []).slice();
     const inThisCall = this.isInCall() && this.callAreaId === this.selectedAreaId && this.callChannelId === chId;
+    const rawMembers = this.store.visibleVoiceMembers(chId, inThisCall);
 
     if (inThisCall && selfUid.length > 0 && !rawMembers.some((m: OopzChannelMember): boolean => m.uid === selfUid)) {
       rawMembers.push({
@@ -1927,21 +1972,6 @@ struct NativeVoice {
     this.rates = snapshot.rates;
     this.routes = snapshot.routes;
     this.callNotice = snapshot.notice;
-    if (snapshot.state === CallState.CONNECTED &&
-      this.continuationRestoreAreaId.length > 0 &&
-      snapshot.areaId === this.continuationRestoreAreaId &&
-      snapshot.channelId === this.continuationRestoreChannelId) {
-      const targetMuted = this.continuationRestoreMuted;
-      const targetSpeakerMuted = this.continuationRestoreSpeakerMuted;
-      this.clearContinuationMuteTarget();
-      if (targetMuted !== undefined && snapshot.muted !== targetMuted) {
-        this.voice.toggleMicrophone();
-      }
-      if (targetSpeakerMuted !== undefined && snapshot.speakerMuted !== targetSpeakerMuted) {
-        this.voice.toggleSpeaker();
-      }
-    }
-    this.syncContinuationState();
     if (refreshChannels) this.syncViewModels();
     else if (this.memberRevision !== snapshot.memberRevision && this.callAreaId === this.selectedAreaId &&
       this.callChannelId === this.selectedChannelId) this.syncRoomMembers();
@@ -1985,6 +2015,7 @@ struct NativeVoice {
     .onClick(() => {
       this.setAreaAdminOpen(false);
       this.mentionQuery = undefined;
+      this.navigationRevision++;
       this.desktopPane = settings ? 'settings' : 'account';
     })
   }
@@ -1992,45 +2023,22 @@ struct NativeVoice {
   @Builder
   private discoveryEntry(compact: boolean = false) {
     Button({ type: ButtonType.Normal }) {
-      SymbolGlyph($r('sys.symbol.discover')).fontSize(compact ? 18 : 23)
+      SymbolGlyph($r('sys.symbol.plus')).fontSize(compact ? 18 : 23)
         .fontColor([getTheme(this.isDark).accent])
     }.width(compact ? 34 : DISCOVERY_ENTRY_SIZE).height(compact ? 34 : DISCOVERY_ENTRY_SIZE)
       .padding(0).borderRadius(AppSpacing.radiusSm)
       .backgroundColor(this.mobilePane === 'discover' ? getTheme(this.isDark).accentSoft : getTheme(this.isDark).surfaceAlt)
-      .accessibilityText('发现域，搜索域').hoverEffect(HoverEffect.Highlight)
+      .accessibilityText(this.mobilePane === 'discover' && this.areas.length > 0 ? '返回浏览的域' : '发现或加入域')
+      .hoverEffect(HoverEffect.Highlight)
       .onClick(() => { this.toggleDiscovery(); })
-  }
-
-  @Builder
-  private joinAreaEntry() {
-    Button({ type: ButtonType.Normal }) {
-      SymbolGlyph($r('sys.symbol.plus')).fontSize(20).fontColor([getTheme(this.isDark).accent])
-    }.width(DISCOVERY_ENTRY_SIZE).height(DISCOVERY_ENTRY_SIZE).padding(0).borderRadius(AppSpacing.radiusSm)
-      .backgroundColor(getTheme(this.isDark).surfaceAlt).hoverEffect(HoverEffect.Highlight)
-      .accessibilityText('通过域 ID 或邀请链接加入域')
-      .onClick(() => {
-        this.openDiscovery();
-        this.findAreaOpen = true;
-      })
   }
 
   @Builder
   private discoveryPanel() {
     DiscoveryPanel({
       subscriptions: this.areas, showTitle: this.isPc || this.layout.splitChannels,
-      findAreaOpen: $findAreaOpen,
       onBackHandler: (handler: () => boolean) => { this.discoveryBack = handler; },
-      onEnter: async (area: DiscoveryArea): Promise<void> => {
-        const cred = this.store.session.getCred();
-        const panel = this.discoveryBack;
-        await this.store.enterArea(area);
-        if (!this.activePage || this.store.session.getCred() !== cred) return;
-        this.areas = this.store.areas;
-        if (this.mobilePane !== 'discover' || this.desktopPane !== 'room' || this.discoveryBack !== panel) return;
-        const id = area.areaId;
-        if (!joinedArea(id, this.store.areas)) return;
-        this.selectArea(id, true, true);
-      }
+      onEnter: (area: DiscoveryArea): Promise<void> => this.enterDiscoveredArea(area)
     })
   }
 
@@ -2053,7 +2061,6 @@ struct NativeVoice {
   @Builder
   private desktopDomainRail() {
     Column({ space: 6 }) {
-      this.discoveryEntry()
       Scroll() {
         Column({ space: 6 }) {
           ForEach(this.areas, (area: OopzArea) => {
@@ -2109,14 +2116,15 @@ struct NativeVoice {
       .align(Alignment.Top)
       .scrollBar(BarState.Off)
 
-      if (this.mobilePane !== 'discover') { this.joinAreaEntry() }
+      this.discoveryEntry()
       this.desktopUserButton(false)
       this.desktopUserButton(true)
     }
     .width(this.layout.domainRailWidth)
     .height('100%')
     .alignItems(HorizontalAlign.Center)
-    .padding({ top: this.layout.compactHeight ? 4 : 10, bottom: this.layout.compactHeight ? 4 : 12 })
+    .padding({ top: this.layout.compactHeight ? 4 : 10,
+      bottom: Math.max(this.safeArea.contentBottom, this.layout.compactHeight ? 4 : 12) })
     .backgroundColor(getTheme(this.isDark).rail)
     .border({ width: { right: 1 }, color: getTheme(this.isDark).borderSubtle })
   }
@@ -2153,7 +2161,7 @@ struct NativeVoice {
       this.showChatError('域主无法直接退出域');
       return;
     }
-    if (this.isInCall() && this.callAreaId === area.areaId) {
+    if (this.state !== CallState.IDLE && this.callAreaId === area.areaId) {
       this.showChatError('请先结束该域的语音通话');
       return;
     }
@@ -2170,7 +2178,7 @@ struct NativeVoice {
 
   private async quitArea(id: string): Promise<void> {
     const cred = this.store.session.getCred();
-    if (!cred || this.quittingArea || (this.isInCall() && this.callAreaId === id)) return;
+    if (!cred || this.quittingArea || (this.state !== CallState.IDLE && this.callAreaId === id)) return;
     this.quittingArea = true;
     const previous = this.areas.findIndex((item: OopzArea): boolean => item.areaId === id) - 1;
     try {
@@ -2400,7 +2408,6 @@ struct NativeVoice {
       Row({ space: 4 }) {
         Column() { this.areaTitle() }
           .alignItems(HorizontalAlign.Start).layoutWeight(1)
-        if (this.layout.domainRailWidth === 0) { this.discoveryEntry(true) }
         if (this.canManageArea) { this.adminEntry() }
       }.width('100%')
       if (this.channelCards.length === 0 && this.readingRooms) {
@@ -2434,10 +2441,15 @@ struct NativeVoice {
         .onAppear(() => { this.restoreChannelPosition(); })
         .onScrollStop(() => { this.rememberChannelPosition(); })
       }
+      if (!this.layout.splitChannels) {
+        if (this.channelCards.length === 0) { Blank() }
+        this.discoveryEntry(true)
+      }
     }
     .height('100%')
     .width('100%')
-    .padding({ left: 8, right: 8, top: this.layout.compactHeight ? 3 : 8, bottom: this.layout.compactHeight ? 4 : 10 })
+    .padding({ left: 8, right: 8, top: this.layout.compactHeight ? 3 : 8,
+      bottom: Math.max(this.safeArea.contentBottom, this.layout.compactHeight ? 4 : 10) })
     .alignItems(HorizontalAlign.Start)
     .backgroundColor(getTheme(this.isDark).canvasTint)
   }
@@ -2546,7 +2558,7 @@ struct NativeVoice {
   @Builder
   private headerBar($$: MobileShellView) {
     Row({ space: 9 }) {
-      if (($$.pane === 'room' || $$.pane === 'discover') && !this.layout.splitChannels) {
+      if (($$.pane === 'room' || ($$.pane === 'discover' && this.areas.length > 0)) && !this.layout.splitChannels) {
         Button({ type: ButtonType.Normal }) {
           SymbolGlyph($r('sys.symbol.chevron_left')).fontSize(17).fontColor([getTheme(this.isDark).text])
         }
@@ -2554,7 +2566,7 @@ struct NativeVoice {
         .height(40)
         .borderRadius(AppSpacing.radiusSm)
         .backgroundColor(getTheme(this.isDark).surfaceAlt)
-        .accessibilityText('返回频道列表')
+        .accessibilityText($$.pane === 'discover' ? '返回浏览的域' : '返回频道列表')
         .onClick(() => { this.backToParent(); })
       }
       if ($$.pane === 'discover' && !this.layout.splitChannels) {
@@ -2572,7 +2584,6 @@ struct NativeVoice {
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
-      if (this.layout.splitChannels && this.layout.domainRailWidth === 0) { this.discoveryEntry(true) }
       if (this.showsMobileCallCapsule($$.pane)) {
         this.returnToCallButton('通话中', false)
       }
@@ -2593,49 +2604,47 @@ struct NativeVoice {
 
   @Builder
   private mobileDomainRail() {
-    Scroll() {
-      Column({ space: 8 }) {
-        this.discoveryEntry()
-        ForEach(this.areas, (area: OopzArea) => {
-          Button({ type: ButtonType.Normal }) {
-            Stack({ alignContent: Alignment.TopEnd }) {
-              if (area.avatar.length > 0) {
-                Image(area.avatar).width(MOBILE_DOMAIN_AVATAR_SIZE).height(MOBILE_DOMAIN_AVATAR_SIZE)
-                  .borderRadius(AppSpacing.radiusSm).clip(true).objectFit(ImageFit.Cover)
-              } else {
-                Text(area.name.slice(0, 1))
-                  .width(MOBILE_DOMAIN_AVATAR_SIZE).height(MOBILE_DOMAIN_AVATAR_SIZE)
-                  .textAlign(TextAlign.Center)
-                  .fontSize(17)
-                  .fontColor(getTheme(this.isDark).text)
-                  .backgroundColor(getTheme(this.isDark).surfaceAlt)
-                  .borderRadius(AppSpacing.radiusSm)
+    Column({ space: 8 }) {
+      Scroll() {
+        Column({ space: 8 }) {
+          ForEach(this.areas, (area: OopzArea) => {
+            Button({ type: ButtonType.Normal }) {
+              Stack({ alignContent: Alignment.TopEnd }) {
+                if (area.avatar.length > 0) {
+                  Image(area.avatar).width(MOBILE_DOMAIN_AVATAR_SIZE).height(MOBILE_DOMAIN_AVATAR_SIZE)
+                    .borderRadius(AppSpacing.radiusSm).clip(true).objectFit(ImageFit.Cover)
+                } else {
+                  Text(area.name.slice(0, 1))
+                    .width(MOBILE_DOMAIN_AVATAR_SIZE).height(MOBILE_DOMAIN_AVATAR_SIZE)
+                    .textAlign(TextAlign.Center)
+                    .fontSize(17)
+                    .fontColor(getTheme(this.isDark).text)
+                    .backgroundColor(getTheme(this.isDark).surfaceAlt)
+                    .borderRadius(AppSpacing.radiusSm)
+                }
+                this.mentionBadge(area.areaId)
               }
-              this.mentionBadge(area.areaId)
+              .width(MOBILE_DOMAIN_AVATAR_SIZE)
+              .height(MOBILE_DOMAIN_AVATAR_SIZE)
             }
-            .width(MOBILE_DOMAIN_AVATAR_SIZE)
-            .height(MOBILE_DOMAIN_AVATAR_SIZE)
-          }
-          .width(MOBILE_DOMAIN_RAIL_SLOT_SIZE)
-          .height(MOBILE_DOMAIN_RAIL_SLOT_SIZE)
-          .padding(0)
-          .backgroundColor(Color.Transparent)
-          .border({ width: 1.5, color: area.areaId === this.selectedAreaId && this.mobilePane !== 'discover' ?
-            getTheme(this.isDark).accent : Color.Transparent, radius: AppSpacing.radiusSm + 3 })
-          .accessibilityText(this.areaLabel(area))
-          .hoverEffect(HoverEffect.Highlight)
-          .onClick(() => { this.selectArea(area.areaId); })
-        }, (area: OopzArea) => area.areaId)
-        if (this.mobilePane !== 'discover') { this.joinAreaEntry() }
-      }
-      .width('100%')
-      .alignItems(HorizontalAlign.Center)
-      .padding({ top: 8, bottom: 10 })
+            .width(MOBILE_DOMAIN_RAIL_SLOT_SIZE)
+            .height(MOBILE_DOMAIN_RAIL_SLOT_SIZE)
+            .padding(0)
+            .backgroundColor(Color.Transparent)
+            .border({ width: 1.5, color: area.areaId === this.selectedAreaId && this.mobilePane !== 'discover' ?
+              getTheme(this.isDark).accent : Color.Transparent, radius: AppSpacing.radiusSm + 3 })
+            .accessibilityText(this.areaLabel(area))
+            .hoverEffect(HoverEffect.Highlight)
+            .onClick(() => { this.selectArea(area.areaId); })
+          }, (area: OopzArea) => area.areaId)
+        }.width('100%').alignItems(HorizontalAlign.Center)
+      }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
+      this.discoveryEntry()
     }
-    .scrollBar(BarState.Off)
+    .alignItems(HorizontalAlign.Center)
+    .padding({ top: 8, bottom: 10 })
     .width(MOBILE_DOMAIN_RAIL_WIDTH)
     .height('100%')
-    .align(Alignment.Top)
   }
 
   private toggleChannelMembers(channelId: string): void {
@@ -3311,15 +3320,13 @@ struct NativeVoice {
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
               Row({ space: 6 }) {
-                if (this.state !== CallState.IDLE && this.callChannelId === this.selectedChannelId) {
+                if (this.isViewingActiveRoom()) {
                   Row()
                     .width(8)
                     .height(8)
                     .borderRadius(4)
                     .backgroundColor(RoomCoverColors.speaking)
-                  Text(this.state === CallState.CONNECTED ? '语音已连接' :
-                    (this.state === CallState.JOINING ? '正在加入…' :
-                      (this.state === CallState.RECONNECTING ? '重新连接中…' : '正在退出…')))
+                  Text(this.callStateText())
                     .fontSize(13)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(RoomCoverColors.speaking)
@@ -3378,9 +3385,12 @@ struct NativeVoice {
               .onClick(() => { this.join(); })
           }
           .width('100%')
-        } else if (!this.isViewingActiveRoom()) {
+        } else if (this.state === CallState.JOINING) {
+          Button('取消加入').height(44).backgroundColor(getTheme(this.isDark).surfaceAlt)
+            .fontColor(getTheme(this.isDark).text).onClick(() => { this.voice.leave('已取消加入语音'); })
+        } else if (this.isInCall() && !this.isViewingActiveRoom()) {
           Row({ space: 8 }) {
-            Button(this.state === CallState.JOINING ? '正在加入语音' : '切换到此频道')
+            Button('切换到此频道')
               .layoutWeight(1)
               .height(44)
               .borderRadius(14)
@@ -3479,7 +3489,7 @@ struct NativeVoice {
     Column() {
       DesktopVoiceHeader({
         showBack: !this.layout.splitChannels && this.desktopPane === 'room' &&
-          (this.mobilePane === 'room' || this.mobilePane === 'discover'),
+          (this.mobilePane === 'room' || (this.mobilePane === 'discover' && this.areas.length > 0)),
         compactWidth: this.layout.widthClass === 'compact',
         showCall: !this.layout.splitChannels && this.isInCall(),
         actions: () => { this.desktopHeaderActions(); },
@@ -3501,11 +3511,12 @@ struct NativeVoice {
             .layoutWeight(1)
             if (this.layout.domainRailWidth === 0) {
               Row({ space: 3 }) {
+                this.discoveryEntry(true)
                 this.desktopUserButton(false, true)
                 this.desktopUserButton(true, true)
               }
               .width('100%')
-              .padding({ left: 8, bottom: 3 })
+              .padding({ left: 8, bottom: Math.max(this.safeArea.contentBottom, 3) })
             }
             if (this.isInCall()) {
               this.sidebarVoiceDock()
@@ -3574,6 +3585,7 @@ struct NativeVoice {
             if (this.layout.domainRailWidth > 0) this.mobileDomainRail()
             Column() {
               this.mobileChannelBrowser()
+              if (this.layout.domainRailWidth === 0) { this.discoveryEntry(true) }
             }
             .width(this.layout.channelPaneWidth)
             .height('100%')
@@ -3652,7 +3664,8 @@ struct NativeVoice {
   @Builder
   private mobileNavigation() {
     Navigation(this.mobilePaths) {
-      this.mobileShell({ pane: 'channels' })
+      this.mobileShell({ pane: this.areas.length === 0 && (this.mobilePane === 'discover' ||
+        this.paneBeforeAccount === 'discover') ? 'discover' : 'channels' })
     }
     .mode(NavigationMode.Stack)
     .hideTitleBar(true)

@@ -90,7 +90,8 @@ export class CppVoipTrial {
 
   private async open(room: RtcRoom, liveRoom: boolean): Promise<boolean> {
     try {
-      await this.openSystemAudio();
+      this.outputMuted = room.speakerMuted ?? false;
+      await this.openSystemAudio(room.muted ?? false);
     } catch (error) {
       hilog.warn(0x0, TAG, 'System call audio setup failed code=%{public}d', (error as BusinessError).code);
       return false;
@@ -104,13 +105,13 @@ export class CppVoipTrial {
     if (codes.slice(0, 5).some((code: number): boolean => code !== 0)) return false;
     if (codes[5] !== 0) throw new Error(`原生 SDK 拒绝进房（${codes[5]}）`);
     this.joined = true;
-    this.events.microphoneChanged(true, 0);
+    this.events.microphoneChanged(!room.muted, 0);
     this.poll();
     this.timer = setInterval(() => { this.poll(); }, 2000);
     return true;
   }
 
-  private async openSystemAudio(): Promise<void> {
+  private async openSystemAudio(muted: boolean): Promise<void> {
     const renderer = await audio.createAudioRenderer({
       streamInfo: STREAM,
       rendererInfo: { usage: audio.StreamUsage.STREAM_USAGE_VOICE_COMMUNICATION, rendererFlags: 0 }
@@ -157,7 +158,7 @@ export class CppVoipTrial {
         this.pushes += pushed;
       }
     });
-    await capturer.start();
+    if (!muted) await capturer.start();
     if (this.closing) return;
     await this.reportSystemStreams(capturer, renderer);
   }
@@ -201,6 +202,10 @@ export class CppVoipTrial {
     const stats = bridge.stats();
     const state = stats[0];
     const reason = stats[1];
+    if (reason === Constants.ConnectionChangedReason.SAME_UID_LOGIN) {
+      this.events.connectionFailed(reason);
+      return;
+    }
     const peers = Math.max(0, stats[2]);
     if (state !== this.lastState) {
       this.lastState = state;

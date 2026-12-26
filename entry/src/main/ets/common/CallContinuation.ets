@@ -24,7 +24,7 @@ export const KEY_ACTIVE_AREA_ID = 'oopzActiveAreaId';
 export const KEY_ACTIVE_CHANNEL_ID = 'oopzActiveChannelId';
 export const KEY_ACTIVE_CHANNEL_NAME = 'oopzActiveChannelName';
 export const KEY_ACTIVE_TEXT_CHANNEL_ID = 'oopzActiveTextChannelId';
-export const KEY_CALL_ACTIVE = 'oopzCallActive';
+export const KEY_CALL_ACTIVE = 'oopzInCall';
 export const KEY_CALL_MUTED = 'oopzCallMuted';
 export const KEY_CALL_SPEAKER_MUTED = 'oopzCallSpeakerMuted';
 export const KEY_CONTINUATION_PENDING = 'oopzPendingContinuation';
@@ -365,7 +365,7 @@ export function buildContinuationWantParam(
 
   out[CONTINUATION_WANT_KEY] = serialized;
   out[CONTINUATION_PAGE_STACK_KEY] = false;
-  out[CONTINUATION_SOURCE_EXIT_KEY] = options?.sourceExit !== undefined ? options.sourceExit : safe.inCall;
+  out[CONTINUATION_SOURCE_EXIT_KEY] = options?.sourceExit ?? false;
   return out;
 }
 
@@ -420,22 +420,18 @@ export function isContinuationPayloadExpired(
   return nowMs - payload.timestamp > ttlMs;
 }
 
+// The page owns browsing state only. VoiceSessionController owns call identity and audio state,
+// including while the page is detached or the user is browsing another area.
 export function syncActiveContinuationContext(
   areaId: string,
   channelId: string,
   channelName: string,
-  textChannelId: string,
-  inCall: boolean,
-  muted: boolean,
-  speakerMuted: boolean
+  textChannelId: string
 ): void {
   AppStorage.setOrCreate<string>(KEY_ACTIVE_AREA_ID, areaId);
   AppStorage.setOrCreate<string>(KEY_ACTIVE_CHANNEL_ID, channelId);
   AppStorage.setOrCreate<string>(KEY_ACTIVE_CHANNEL_NAME, sanitizeChannelName(channelName));
   AppStorage.setOrCreate<string>(KEY_ACTIVE_TEXT_CHANNEL_ID, textChannelId);
-  AppStorage.setOrCreate<boolean>(KEY_CALL_ACTIVE, inCall);
-  AppStorage.setOrCreate<boolean>(KEY_CALL_MUTED, muted);
-  AppStorage.setOrCreate<boolean>(KEY_CALL_SPEAKER_MUTED, speakerMuted);
 }
 
 export class CallContinuationCoordinator {
@@ -458,6 +454,9 @@ export class CallContinuationCoordinator {
   private snapshotProvider?: ContinuationSnapshotProvider;
   private onSourceLeave?: ContinuationSourceLeaveHandler;
   private restoreHandler?: ContinuationRestoreHandler;
+  private failureHandler?: () => void;
+  private restoreFailed: boolean = false;
+  private notifiedHandoff: string = '';
   private explicitlyLoggedOut: boolean = false;
   private handoffState: ContinuationHandoffState = 'idle';
 
@@ -466,7 +465,7 @@ export class CallContinuationCoordinator {
     this.deviceType = normalizeDeviceType(options?.deviceType);
     this.minTargetAppVersion = options?.minTargetAppVersion ?? MIN_CONTINUATION_APP_VERSION_CODE;
     this.ttlMs = options?.ttlMs ?? CONTINUATION_TTL_MS;
-    this.sourceExitWhenInCall = options?.sourceExitWhenInCall ?? true;
+    this.sourceExitWhenInCall = options?.sourceExitWhenInCall ?? false;
     this.accountUidProvider = options?.accountUidProvider ?? ((): string => AppStorage.get<string>('oopzAccountUid') ?? '');
     this.snapshotProvider = options?.snapshotProvider;
     this.onSourceLeave = options?.onSourceLeave;
@@ -484,18 +483,35 @@ export class CallContinuationCoordinator {
     this.onSourceLeave = handler;
   }
 
-  setRestoreHandler(handler?: ContinuationRestoreHandler): void {
+  setRestoreHandler(handler?: ContinuationRestoreHandler, onFailure?: () => void): void {
+    if (handler !== this.restoreHandler) this.notifiedHandoff = '';
     this.restoreHandler = handler;
-    if (handler !== undefined && this.isReadyToRestore()) {
-      this.consumePendingContinuation();
-    }
+    this.failureHandler = onFailure;
+    this.notifyPending();
+  }
+
+  removeRestoreHandler(handler: ContinuationRestoreHandler): void {
+    if (this.restoreHandler === handler) this.setRestoreHandler(undefined);
+  }
+
+  reportRestoreFailure(): void {
+    this.restoreFailed = this.failureHandler === undefined;
+    this.failureHandler?.();
   }
 
   setLoggedIn(loggedIn: boolean): void {
     this.explicitlyLoggedOut = !loggedIn;
-    if (loggedIn && this.restoreHandler !== undefined && this.isReadyToRestore()) {
-      this.consumePendingContinuation();
-    }
+    this.notifyPending();
+  }
+
+  // Notification is not consumption. Window replacement can interrupt asynchronous preparation.
+  private notifyPending(): void {
+    if (!this.restoreHandler || !this.isReadyToRestore()) return;
+    const payload = this.peekPendingContinuation();
+    if (payload && this.notifiedHandoff !== payload.handoffId) {
+      this.notifiedHandoff = payload.handoffId;
+      this.restoreHandler(payload);
+    } else if (this.restoreFailed) this.reportRestoreFailure();
   }
 
   getHandoffState(): ContinuationHandoffState {
@@ -543,29 +559,18 @@ export class CallContinuationCoordinator {
     const callAreaId = AppStorage.get<string>('oopzCallAreaId') ?? '';
     const callChannelId = AppStorage.get<string>('oopzCallChannelId') ?? '';
     const callChannelName = AppStorage.get<string>('oopzCallChannelName') ?? '';
-    const inCall = AppStorage.get<boolean>(KEY_CALL_ACTIVE) === true || AppStorage.get<boolean>('oopzInCall') === true;
+    const inCall = AppStorage.get<boolean>(KEY_CALL_ACTIVE) === true;
     const muted = AppStorage.get<boolean>(KEY_CALL_MUTED) === true;
     const speakerMuted = AppStorage.get<boolean>(KEY_CALL_SPEAKER_MUTED) === true;
-
-    // While in a voice call, prefer active call room keys so browsing another area does not hijack handoff.
-    const areaId = inCall
-      ? (callAreaId.length > 0 ? callAreaId : activeAreaId)
-      : (activeAreaId.length > 0 ? activeAreaId : callAreaId);
-    const channelId = inCall
-      ? (callChannelId.length > 0 ? callChannelId : activeChannelId)
-      : (activeChannelId.length > 0 ? activeChannelId : callChannelId);
-    const channelName = inCall
-      ? (callChannelName.length > 0 ? callChannelName : activeChannelName)
-      : (activeChannelName.length > 0 ? activeChannelName : callChannelName);
 
     const candidate: ContinuationPayload = {
       version: CONTINUATION_SCHEMA_VERSION,
       handoffId: generateHandoffId(timestamp),
       timestamp: timestamp,
-      areaId: areaId,
-      channelId: channelId,
-      channelName: channelName,
-      textChannelId: textChannelId,
+      areaId: inCall ? callAreaId : activeAreaId,
+      channelId: inCall ? callChannelId : activeChannelId,
+      channelName: inCall ? callChannelName : activeChannelName,
+      textChannelId: inCall && callAreaId !== activeAreaId ? '' : textChannelId,
       inCall: inCall,
       muted: muted,
       speakerMuted: speakerMuted,
@@ -632,16 +637,17 @@ export class CallContinuationCoordinator {
     const now = nowMs ?? this.nowFn();
     const safe = cloneSafePayload(payload);
     if (!hasUsableContext(safe) || isContinuationPayloadExpired(safe, now, this.ttlMs)) {
-      this.clearPendingContinuation();
       return false;
     }
-    if (this.isHandoffConsumed(safe.handoffId, now)) {
+    const pending = this.peekPendingContinuation(now);
+    if (this.isHandoffConsumed(safe.handoffId, now) || pending?.handoffId === safe.handoffId ||
+      (pending !== undefined && pending.timestamp > safe.timestamp)) {
       return false;
     }
+    if (pending) this.consumedHandoffs.set(pending.handoffId, pending.timestamp + this.ttlMs + 1);
     AppStorage.setOrCreate<string>(KEY_CONTINUATION_PENDING, JSON.stringify(safe));
-    if (this.isReadyToRestore() && this.restoreHandler !== undefined) {
-      this.consumePendingContinuation(now);
-    }
+    this.restoreFailed = false;
+    this.notifyPending();
     return true;
   }
 
@@ -653,26 +659,27 @@ export class CallContinuationCoordinator {
     const result = parseContinuationWantParam(holder, nowMs ?? this.nowFn(), this.ttlMs);
     if (!result.ok || result.payload === undefined) {
       this.clearPendingContinuation();
+      this.reportRestoreFailure();
       return undefined;
     }
     return result.payload;
   }
 
-  consumePendingContinuation(nowMs?: number): ContinuationPayload | undefined {
-    const now = nowMs ?? this.nowFn();
-    const payload = this.peekPendingContinuation(now);
-    if (payload === undefined) return undefined;
-    if (this.isHandoffConsumed(payload.handoffId, now)) {
-      this.clearPendingContinuation();
-      return undefined;
-    }
+  isPendingFor(handoffId: string, handler: ContinuationRestoreHandler): boolean {
+    return handler === this.restoreHandler && this.isReadyToRestore() &&
+      this.peekPendingContinuation()?.handoffId === handoffId;
+  }
+
+  consumePendingContinuation(handoffId: string, handler: ContinuationRestoreHandler): boolean {
+    if (!this.isPendingFor(handoffId, handler)) return false;
     this.clearPendingContinuation();
-    this.consumedHandoffs.set(payload.handoffId, now + this.ttlMs);
-    this.restoreHandler?.(payload);
-    return payload;
+    this.consumedHandoffs.set(handoffId, this.nowFn() + this.ttlMs + CONTINUATION_MAX_CLOCK_SKEW_MS + 1);
+    return true;
   }
 
   clearPendingContinuation(): void {
+    this.notifiedHandoff = '';
+    this.restoreFailed = false;
     AppStorage.setOrCreate<string>(KEY_CONTINUATION_PENDING, '');
   }
 }
