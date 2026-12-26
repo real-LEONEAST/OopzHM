@@ -78,14 +78,9 @@ export default class EntryAbility extends UIAbility {
       }
     }
     if (deviceInfo.deviceType === '2in1') return;
-    const barText = '#FF' + theme.text.slice(1);
+    const bars = windowSafeArea.systemBarProperties(theme.bg, '#FF' + theme.text.slice(1));
     try {
-      mainWindow.setWindowSystemBarProperties({
-        statusBarColor: theme.bg,
-        statusBarContentColor: barText,
-        navigationBarColor: theme.bg,
-        navigationBarContentColor: barText
-      }).catch((error: BusinessError) => {
+      mainWindow.setWindowSystemBarProperties(bars).catch((error: BusinessError) => {
         hilog.warn(0x0, LOG_TAG, 'Unable to update system bars, code=%{public}d', error.code);
       });
     } catch (error) {
@@ -150,6 +145,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onForeground(): void {
+    windowSafeArea.refresh();
     this.setForeground(true);
   }
 
@@ -203,7 +199,7 @@ export default class EntryAbility extends UIAbility {
     this.contentLoaded = false;
     try {
       this.mainWindow = windowStage.getMainWindowSync();
-      windowSafeArea.attach(this.mainWindow);
+      windowSafeArea.attach(this.mainWindow, () => this.applyWindowTheme(AppStorage.get<boolean>('oopzIsDark') ?? true));
       if (deviceInfo.deviceType === '2in1') {
         this.windowPrefs.bind(this.context);
         this.windowPrefs.applyToWindow(this.mainWindow, this.desktopWindowLimits()).catch(() => {});
@@ -242,6 +238,16 @@ export default class EntryAbility extends UIAbility {
     if (nativePage) {
       await store.loadUiPrefs(this.context);
       if (this.windowStage !== windowStage) return;
+      const mainWindow = this.mainWindow;
+      if (deviceInfo.deviceType === 'phone' && mainWindow !== undefined) {
+        try {
+          await mainWindow.setWindowLayoutFullScreen(true);
+          windowSafeArea.setImmersive(mainWindow);
+        } catch (error) {
+          hilog.warn(0x0, LOG_TAG, 'Unable to enable immersive layout, code=%{public}d', (error as BusinessError).code);
+        }
+        if (this.windowStage !== windowStage) return;
+      }
       VoiceSessionController.get().attach(this.context);
     }
 

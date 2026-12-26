@@ -213,15 +213,14 @@ export struct LoginForm {
       .width('100%')
       .constraintSize({ minHeight: '100%' })
       .padding({
-        left: 16 + this.safeArea.contentLeft,
-        right: 16 + this.safeArea.contentRight,
-        top: 28 + Math.max(0, this.safeArea.cutout.top - this.safeArea.layoutTop),
-        bottom: 24 + Math.max(0, this.safeArea.cutout.bottom - this.safeArea.layoutBottom)
+        left: 16, right: 16, top: 28, bottom: 24
       })
       .justifyContent(FlexAlign.Start)
     }
     .width('100%')
     .height('100%')
+    .padding({ left: this.safeArea.contentLeft, right: this.safeArea.contentRight,
+      top: this.safeArea.contentTop, bottom: this.safeArea.contentBottom })
     .align(Alignment.Top)
   }
 }

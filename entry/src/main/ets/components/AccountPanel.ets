@@ -8,6 +8,7 @@ import { VoiceMode, voiceModeLabel } from '../common/VoiceMode';
 import { CHANNELS_SHORTCUT, MICROPHONE_SHORTCUT, SPEAKER_SHORTCUT } from '../common/WorkspaceShortcuts';
 import { PcTrayManager } from '../desktop/PcTrayManager';
 import { VoiceGainSlider } from './VoiceGainSlider';
+import { PageNotice } from './PageNotice';
 
 const TAG = 'OopzAccount';
 
@@ -415,7 +416,8 @@ export struct AccountPanel {
     .alignItems(HorizontalAlign.Start)
   }
 
-  build() {
+  @Builder
+  private accountScroll() {
     Scroll() {
       Column({ space: AppSpacing.gap }) {
         Row({ space: 10 }) {
@@ -459,7 +461,7 @@ export struct AccountPanel {
         this.legalOptions()
         this.securityOptions()
 
-        if (this.notice.length > 0) {
+        if (this.isPc && this.notice.length > 0) {
           Text(this.notice).fontSize(13).fontColor(getTheme(this.isDark).accent)
         }
       }
@@ -472,5 +474,14 @@ export struct AccountPanel {
     .height('100%')
     .align(Alignment.Top)
     .backgroundColor(getTheme(this.isDark).bg)
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      this.accountScroll()
+      if (!this.isPc && this.notice.length > 0) {
+        PageNotice({ message: $notice, warning: false })
+      }
+    }.width('100%').height('100%')
   }
 }

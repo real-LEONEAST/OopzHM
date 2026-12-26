@@ -1,15 +1,14 @@
 import { AppSpacing, getTheme } from '../common/Theme';
+import { WindowSafeAreaState } from '../common/WindowSafeArea';
 import { AppStore } from '../store/AppStore';
 
 const TAB_HEIGHT = 42;
 const TAB_PADDING = 4;
-const DOCK_BOTTOM_MARGIN = 12;
+const MIN_BOTTOM_GAP = 12;
 const MINI_CALL_HEIGHT = 40;
 const MINI_CALL_GAP = 8;
 
 const TAB_ROW_HEIGHT = TAB_HEIGHT + TAB_PADDING * 2;
-const BOTTOM_BAR_HEIGHT = TAB_ROW_HEIGHT + DOCK_BOTTOM_MARGIN;
-const BOTTOM_BAR_HEIGHT_WITH_CALL = BOTTOM_BAR_HEIGHT + MINI_CALL_HEIGHT + MINI_CALL_GAP;
 
 @Component
 export struct BottomBar {
@@ -19,6 +18,7 @@ export struct BottomBar {
   onReturnRoom?: () => void;
 
   @StorageProp('oopzIsDark') private isDark: boolean = true;
+  @StorageProp('oopzWindowSafeArea') private safeArea: WindowSafeAreaState = new WindowSafeAreaState();
   @StorageProp('oopzInCall') private inCall: boolean = false;
   @StorageProp('oopzCallChannelName') private callChannelName: string = '';
   @StorageProp('oopzCallMuted') private callMuted: boolean = false;
@@ -158,8 +158,14 @@ export struct BottomBar {
       .onTouch((event: TouchEvent) => { this.handleDockTouch(event); })
     }
     .width('100%')
-    .height(this.inCall && this.showMiniBar ? BOTTOM_BAR_HEIGHT_WITH_CALL : BOTTOM_BAR_HEIGHT)
-    .padding({ left: 16, right: 16, bottom: DOCK_BOTTOM_MARGIN })
+    .height(TAB_ROW_HEIGHT + (this.inCall && this.showMiniBar ? MINI_CALL_HEIGHT + MINI_CALL_GAP : 0) +
+      Math.max(MIN_BOTTOM_GAP, this.safeArea.contentBottom))
+    .padding({ left: 16 + this.safeArea.contentLeft, right: 16 + this.safeArea.contentRight,
+      bottom: Math.max(MIN_BOTTOM_GAP, this.safeArea.contentBottom) })
+    .linearGradient({ direction: GradientDirection.Bottom, colors: [
+      [getTheme(this.isDark).bg, 0], [this.safeArea.immersive ? getTheme(this.isDark).surface : getTheme(this.isDark).bg, 1]
+    ] })
+    .visibility(this.safeArea.immersive && this.safeArea.keyboard.bottom > 0 ? Visibility.None : Visibility.Visible)
     .alignItems(this.alignOfGrip())
     .hitTestBehavior(HitTestMode.None)
   }

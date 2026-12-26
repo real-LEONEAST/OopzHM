@@ -1,5 +1,5 @@
 import { MediaViewerColors } from '../common/Theme';
-import { WindowSafeAreaState } from '../common/WindowSafeArea';
+import { windowSafeArea, WindowSafeAreaState } from '../common/WindowSafeArea';
 import { WindowBackground } from './WindowBackground';
 
 const MAX_ZOOM = 4;
@@ -40,6 +40,14 @@ export struct ChatImagePreview {
   private canDrag: boolean = false;
   private focusRequested: boolean = false;
   private lastWheelTime: number = -1;
+
+  aboutToAppear(): void {
+    windowSafeArea.setMediaPreview(true);
+  }
+
+  aboutToDisappear(): void {
+    windowSafeArea.setMediaPreview(false);
+  }
 
   private resetImage(): void {
     this.zoom = 1;
@@ -251,13 +259,14 @@ export struct ChatImagePreview {
 
   build() {
     Stack() {
-      WindowBackground({ color: MediaViewerColors.scrim })
+      WindowBackground({ color: this.safeArea.immersive ? MediaViewerColors.surface : MediaViewerColors.scrim })
       Stack() {
         this.panel()
       }
       .width('100%')
       .height('100%')
-      .padding({ left: this.safeArea.contentLeft, right: this.safeArea.contentRight })
+      .padding({ left: this.safeArea.contentLeft, right: this.safeArea.contentRight,
+        top: this.safeArea.contentTop, bottom: this.safeArea.contentBottom })
     }.width('100%').height('100%')
   }
 }
