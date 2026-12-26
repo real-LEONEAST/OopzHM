@@ -109,12 +109,14 @@ export struct ChatMessageRow {
         Span(this.item.content.cleanText)
       } else {
         ForEach(this.item.content.textRuns, (run: ChatTextRun) => {
-          if (run.oopzEmoji && this.oopzEmojiFontReady) {
+          if (run.isMention) {
+            Span(run.text).fontSize(14).fontWeight(FontWeight.Bold).fontColor(getTheme(this.isDark).accent)
+          } else if (run.oopzEmoji && this.oopzEmojiFontReady) {
             Span(run.text).fontFamily(OOPZ_EMOJI_FONT_FAMILY).fontSize(21)
           } else {
             Span(run.oopzEmoji ? '[表情]' : run.text).fontSize(14)
           }
-        }, (run: ChatTextRun, index: number) => `${index}-${run.text}`)
+        }, (run: ChatTextRun, index: number) => `${index}-${run.isMention}-${run.text}`)
       }
     }
       .fontSize(14)
