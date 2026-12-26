@@ -171,7 +171,8 @@ export struct VoiceCallControls {
             isDark: this.isDark,
             split: true,
             splitWidth: this.dock ? 24 : 39, heightVp: this.dock ? 30 : 42,
-            sessionType: this.state !== CallState.LEAVING ? (this.routes.pickerType ?? '') : '',
+            sessionType: this.state === CallState.CONNECTED || this.state === CallState.RECONNECTING ?
+              (this.routes.pickerType ?? '') : '',
             onOpenChange: (open: boolean) => { this.deviceMenuState('voice-output-picker', open); }
           })
         }
@@ -211,7 +212,7 @@ export struct VoiceCallControls {
       .padding({ left: this.dock ? 7 : 12, right: this.dock ? 7 : 12 })
       .backgroundColor(getTheme(this.isDark).dangerFill)
       .accessibilityText(this.state === CallState.JOINING ? '取消加入语音' : '离开语音频道')
-      .enabled(this.state !== CallState.IDLE && this.state !== CallState.LEAVING)
+      .enabled(this.state !== CallState.IDLE && this.state !== CallState.LEAVING && this.state !== CallState.HANDING_OFF)
       .hoverEffect(HoverEffect.Highlight)
       .onHover((hovering: boolean) => { this.showHint(hovering, '离开语音'); })
       .bindPopup(this.hoverHint === '离开语音', { message: '离开语音', placement: Placement.Top })

@@ -229,6 +229,72 @@ async function testVoiceModePreferences() {
   console.log('VoiceMode: native default and explicit preferences across restarts passed');
 }
 
+async function testRtcOwnershipEvents() {
+  const trace = [];
+  const time = clock();
+  let callback;
+  let handler;
+  const constants = {
+    ConnectionState: { CONNECTED: 3, RECONNECTING: 4, FAILED: 5 },
+    ConnectionChangedReason: { BANNED_BY_SERVER: 3, REJECTED_BY_SERVER: 10, SAME_UID_LOGIN: 19 },
+    ErrorCode: { ERR_JOIN_CHANNEL_REJECTED: 17, ERR_ALREADY_IN_USE: 19 },
+    LogLevel: {}, AudioProfileType: {}, AudioScenarioType: {}, ChannelProfile: {}, ClientRole: {}
+  };
+  const engine = {
+    enableAudio: () => 0, enableAudioVolumeIndication: nothing, setAudioProfile: nothing,
+    setAudioScenario: nothing, adjustRecordingSignalVolume: nothing, joinChannelWithOptions: () => 0,
+    leaveChannel: () => trace.push('standard:leave')
+  };
+  const sdk = {
+    Constants: constants, ChannelMediaOptions: class {}, LogConfig: class {},
+    RtcEngineConfig: class { constructor(_context, _app, events) { handler = events; } },
+    RtcEngine: { create: () => engine, destroy: async () => trace.push('standard:destroy') }
+  };
+  const bridge = {
+    join: (...args) => { callback = args.at(-1); return [0, 0, 0, 0, 0, 0]; },
+    stats: () => [2, 0, 0, 0, 0, 0, 0],
+    close: () => trace.push('native:leave')
+  };
+  const { load } = runtime({
+    '@kit.AbilityKit': {}, '@kit.BasicServicesKit': {}, '@kit.CoreFileKit': {},
+    '@kit.AudioKit': { audio: { AudioSamplingRate: {}, AudioChannel: {}, AudioSampleFormat: {}, AudioEncodingType: {} } },
+    '@kit.PerformanceAnalysisKit': logger, '@shengwang/rtc-voice': sdk,
+    'store/AppStore': {}, 'liboopz_voip_trial.so': { default: bridge }
+  }, time.platform);
+  const events = {
+    microphoneChanged: nothing, peerCountChanged: nothing, audioStats: nothing,
+    connected: () => trace.push('connected'), reconnecting: reason => trace.push('reconnecting:' + reason),
+    connectionFailed: reason => trace.push('failed:' + reason), error: code => trace.push('error:' + code),
+    joinRejected: () => trace.push('busy')
+  };
+  const trial = new (load('voice/CppVoipTrial').CppVoipTrial)({}, events, 100);
+  trial.openSystemAudio = async () => {};
+  await trial.start({}, true);
+  callback([4, 3, 1]);
+  callback([4, 4, 19]);
+  callback([5, 123]);
+  assert.deepEqual(trace, ['connected', 'failed:19', 'error:123'], 'no dependency on the two-second poll');
+  const nativeClose = trial.close();
+  assert.equal(trace.at(-1), 'native:leave');
+  callback([4, 4, 2]);
+  await nativeClose;
+  assert.equal(trace.at(-1), 'native:leave');
+  trace.length = 0;
+  const rtc = new (load('voice/NativeRtcCall').NativeRtcCall)();
+  await rtc.start({}, {}, events, true, 100, 'standard');
+  handler.onConnectionStateChanged(4, 2);
+  handler.onConnectionStateChanged(4, 19);
+  handler.onConnectionStateChanged(4, 3);
+  const closing = rtc.close();
+  handler.onRejoinChannelSuccess();
+  assert.deepEqual(trace, ['reconnecting:2', 'failed:19', 'failed:3', 'standard:leave', 'standard:destroy']);
+  await closing;
+  engine.joinChannelWithOptions = () => -17;
+  assert.equal(await rtc.start({}, {}, events, true, 100, 'standard'), false);
+  assert.equal(trace.at(-1), 'busy');
+  await rtc.close();
+}
+
 async function testVoiceSession() {
   const time = clock();
   const trace = [];
@@ -319,6 +385,16 @@ async function testVoiceSession() {
   assert.equal(await controller.readyForContinuation(), true);
   const handoff = { timestamp: 100000, muted: true, speakerMuted: true };
   const target = channel('handoff');
+  const beginHandoff = async () => {
+    const before = trace.length;
+    await controller.join(area, target, { ...handoff, timestamp: time.platform.Date.now() });
+    assert.equal(state, CallState.JOINING);
+    time.advance(899);
+    await flush();
+    assert.equal(trace.length, before, 'target must wait before registering with Oopz');
+    time.advance(1);
+    await flush();
+  };
   store.membersByChannel.set('handoff', [{ uid: 'self' }, { uid: 'peer' }]);
   store.session.channelMembers = async () => new Map(store.membersByChannel);
   const visible = () => [...store.visibleVoiceMembers('handoff', storage.get('oopzInCall'))].map((m) => m.uid);
@@ -335,23 +411,67 @@ async function testVoiceSession() {
   assert.equal(state, CallState.IDLE);
   assert.match(notice, /过期/);
   assert.ok(!trace.includes('enter:handoff'));
-  await controller.join(area, target, handoff);
-  assert.equal(state, CallState.JOINING);
-  rtcEvents.reconnecting();
+  await controller.join(area, target, { ...handoff, timestamp: 40100 });
+  time.advance(900);
+  await flush();
+  assert.equal(state, CallState.IDLE);
+  assert.match(notice, /过期/);
+  assert.ok(!trace.includes('enter:handoff'), 'TTL also applies after the target settle delay');
+  await beginHandoff();
+  rtcEvents.reconnecting(2);
   rtcEvents.peerCountChanged(1);
   assert.equal(state, CallState.JOINING);
   assert.equal(storage.get('oopzInCall'), false);
   assert.equal(storage.get('oopzCallChannelId'), '');
   assert.deepEqual(visible(), ['peer']);
-  rtcEvents.connectionFailed(10);
-  time.advance(0);
+  rtcEvents.connectionFailed(8);
   await flush();
   assert.equal(state, CallState.IDLE);
   assert.equal(storage.get('oopzInCall'), false);
-  assert.match(notice, /连接中断/);
+  assert.match(notice, /过期/);
   rtcEvents.connected();
   assert.equal(state, CallState.IDLE, 'late success must not resurrect a failed attempt');
-  await controller.join(area, target, handoff);
+  trace.length = 0;
+  await beginHandoff();
+  const rejected = rtcEvents;
+  rejected.connectionFailed(10);
+  await flush();
+  rejected.connected();
+  rejected.tokenExpiring();
+  time.advance(599);
+  await flush();
+  assert.equal(state, CallState.JOINING);
+  assert.equal(storage.get('oopzInCall'), false);
+  assert.equal(trace.filter(item => item === 'rtc:handoff').length, 1);
+  time.advance(1);
+  await flush();
+  assert.notEqual(rtcEvents, rejected);
+  rtcEvents.error(17);
+  await flush();
+  time.advance(1400);
+  await flush();
+  rtcEvents.connectionFailed(10);
+  await flush();
+  time.advance(60000);
+  await flush();
+  assert.equal(trace.filter(item => item === 'rtc:handoff').length, 3);
+  assert.equal(trace.filter(item => item === 'enter:handoff').length, 1);
+  assert.ok(!trace.includes('renew:handoff'));
+  assert.equal(state, CallState.IDLE);
+  assert.equal(storage.get('oopzInCall'), false);
+  assert.match(notice, /冲突/);
+  const normalEnter = store.session.enter;
+  let busy = 0;
+  store.session.enter = async (...args) => {
+    if (++busy === 1) throw new Error('HTTP 409');
+    return normalEnter(...args);
+  };
+  await beginHandoff();
+  assert.equal(busy, 1);
+  time.advance(600);
+  await flush();
+  assert.equal(busy, 2);
+  store.session.enter = normalEnter;
   rtcEvents.connected();
   assert.equal(state, CallState.CONNECTED);
   assert.equal(storage.get('oopzInCall'), true);
@@ -359,11 +479,133 @@ async function testVoiceSession() {
   assert.equal(storage.get('oopzCallSpeakerMuted'), true);
   assert.deepEqual(visible(), ['self', 'peer']);
   rtcEvents.connectionFailed(19);
+  rtcEvents.reconnecting(2);
+  rtcEvents.connected();
+  rtcEvents.tokenExpiring();
   await flush();
+  time.advance(60000);
+  await flush();
+  assert.match(notice, /通话已切换至其他设备/);
+  assert.ok(!trace.includes('renew:handoff'));
   assert.equal(state, CallState.IDLE);
   assert.equal(storage.get('oopzInCall'), false);
   assert.deepEqual(visible(), ['peer']);
   assert.ok(!trace.includes('leave:handoff'), 'never delete account membership owned by the other device');
+
+  await beginHandoff();
+  rtcEvents.connectionFailed(10);
+  await flush();
+  store.ws.callbacks.onAccountReplaced();
+  await flush();
+  const afterKick = trace.length;
+  time.advance(60000);
+  await flush();
+  assert.equal(trace.length, afterKick, 'signalling takeover cancels queued RTC retry');
+  assert.equal(state, CallState.IDLE);
+  await beginHandoff();
+  time.advance(20000);
+  await flush();
+  rtcEvents.connected();
+  assert.equal(state, CallState.IDLE, 'no success callback within deadline');
+  assert.match(notice, /超时/);
+
+  trace.length = 0;
+  const pendingRenew = deferred();
+  const normalRenew = store.session.refresh;
+  store.session.refresh = () => { trace.push('pending'); return pendingRenew.promise; };
+  await controller.join(area, channel('source'));
+  const sourceEvents = rtcEvents;
+  sourceEvents.tokenExpiring();
+  await flush();
+  assert.ok(trace.includes('pending'));
+  const releasing = controller.handOff();
+  assert.equal(state, CallState.HANDING_OFF);
+  assert.equal(storage.get('oopzInCall'), false);
+  assert.ok(trace.includes('rtc:close') && trace.includes('route:close'), 'leave starts synchronously');
+  sourceEvents.tokenExpiring();
+  sourceEvents.reconnecting(2);
+  sourceEvents.connected();
+  onFocus('resumed');
+  await controller.switchRoom(area, channel('blocked'));
+  time.advance(2000);
+  await flush();
+  assert.equal(state, CallState.HANDING_OFF, 'wait for dispatched enter-style renewal');
+  assert.ok(trace.includes('task:stop'));
+  pendingRenew.resolve('late');
+  assert.equal(await releasing, true);
+  assert.equal(state, CallState.IDLE);
+  assert.match(notice, /通话已流转至其他设备/);
+  sourceEvents.connected();
+  sourceEvents.tokenExpiring();
+  time.advance(60000);
+  await flush();
+  assert.equal(trace.filter(item => item === 'pending').length, 1);
+  assert.ok(!trace.some(item => ['token:late', 'leave:source', 'enter:blocked'].includes(item)));
+  const stuck = deferred();
+  store.session.refresh = () => stuck.promise;
+  await controller.join(area, channel('slow'));
+  rtcEvents.tokenExpiring();
+  await flush();
+  const timeout = controller.handOff();
+  await flush();
+  time.advance(2500);
+  assert.equal(await timeout, false, 'a stalled renewal cannot authorize a target join');
+  await flush();
+  assert.equal(state, CallState.IDLE);
+  assert.match(notice, /接续未完成/);
+  stuck.resolve('after-timeout');
+  await flush();
+  assert.ok(!trace.includes('token:after-timeout'));
+  store.session.refresh = normalRenew;
+  await beginHandoff();
+  assert.ok(trace.indexOf('task:stop') < trace.indexOf('enter:handoff'));
+  rtcEvents.connectionFailed(10);
+  await flush();
+  time.advance(600);
+  await flush();
+  rtcEvents.connected();
+  assert.equal(state, CallState.CONNECTED, 'RTC rejection followed by success');
+  const selfLeft = (id, uid) => store.ws.callbacks.onVoicePresence({
+    areaId: 'area', channelId: id, persons: [uid], entered: false
+  });
+  selfLeft('other', 'self');
+  selfLeft('handoff', 'peer');
+  assert.equal(state, CallState.CONNECTED);
+  selfLeft('handoff', 'self');
+  await flush();
+  assert.equal(state, CallState.IDLE);
+  assert.match(notice, /移出/);
+  for (const stop of [
+    events => events.error(123),
+    events => events.connectionFailed(3),
+    events => { events.reconnecting(2); time.advance(20000); },
+    events => {
+      for (let i = 0; i < 3; i++) {
+        events.reconnecting(2);
+        time.advance(15000);
+        events.connected();
+      }
+    }
+  ]) {
+    await controller.join(area, channel('manual'));
+    assert.equal(state, CallState.CONNECTED, 'manual join is available after release');
+    stop(rtcEvents);
+    rtcEvents.tokenExpiring();
+    await flush();
+    time.advance(60000);
+    await flush();
+    assert.equal(state, CallState.IDLE);
+    assert.equal(storage.get('oopzInCall'), false);
+  }
+  assert.ok(!trace.some(item => item.startsWith('renew:') || item.startsWith('leave:')));
+  await controller.join(area, channel('taken'));
+  store.session.refresh = async () => { throw new Error('账号在其他设备登录'); };
+  rtcEvents.tokenExpiring();
+  await flush();
+  assert.equal(state, CallState.IDLE);
+  assert.match(notice, /通话已切换至其他设备/);
+  assert.ok(!trace.includes('leave:taken'));
+  store.session.refresh = normalRenew;
   trace.length = 0;
   await flush();
   const late = controller.join(area, channel('late'));
@@ -1257,7 +1499,9 @@ function testWsFrames() {
   const socket = new OopzWsClient();
   const seen = [];
   const chat = [];
+  let replacements = 0;
   socket.setCallbacks({
+    onAccountReplaced: () => { replacements++; },
     onVoicePresence: (presence) => seen.push([presence.areaId, presence.channelId, presence.activeNum]),
     onChatMessage: (msg) => chat.push(msg)
   });
@@ -1285,12 +1529,23 @@ function testWsFrames() {
   assert.deepEqual([...chat[0].mentionList], ['u1']);
   assert.equal(chat[0].isMentionAll, true);
   assert.equal(load('oopz/OopzMentions').readableMentions(chat[0].content), '@成员 @全体成员');
+  message(null, JSON.stringify({ event: 27, body: { person: 'other', reason: 'duplicate login' } }));
+  message(null, JSON.stringify({ event: 27, body: { person: 'test-user', reason: 'online' } }));
+  assert.equal(replacements, 0);
+  message(null, JSON.stringify({ event: 27, body: { person: 'test-user', reason: 'duplicate login' } }));
+  assert.equal(replacements, 1);
+  assert.equal(socket.running, false);
+  socket.start({ personUid: 'test-user' }, []);
+  handlers.get('close')(null, { code: 1000, reason: 'session replaced' });
+  assert.equal(replacements, 2);
+  assert.equal(socket.reconnectTimer, -1);
   socket.stop();
   console.log('OopzWs: JSON strings, binary UTF-8, zlib, raw DEFLATE and null frames passed');
 }
 
 await testPrivacyPolicy();
 await testVoiceModePreferences();
+await testRtcOwnershipEvents();
 await testVoiceSession();
 await testAppStore();
 await testVoiceRoute();

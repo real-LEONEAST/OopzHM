@@ -28,7 +28,9 @@ enum RtcSignal {
     PeerJoined,
     PeerOffline,
     PeerMuted,
-    VolumeIndication
+    VolumeIndication,
+    ConnectionChanged,
+    RtcError
 };
 
 void CallSignal(napi_env env, napi_value callback, void*, void* data) {
@@ -90,21 +92,33 @@ public:
         tx = stats.txAudioKBitRate;
         rx = stats.rxAudioKBitRate;
     }
-    void onConnectionStateChanged(CONNECTION_STATE_TYPE, CONNECTION_CHANGED_REASON_TYPE value) override {
+    void onConnectionStateChanged(CONNECTION_STATE_TYPE state, CONNECTION_CHANGED_REASON_TYPE value) override {
         reason = value;
+        // A rejoin can overwrite SAME_UID_LOGIN between two stats polls. Deliver the event
+        // immediately and retain terminal reasons even if the bounded signal queue is full.
+        if (value == CONNECTION_CHANGED_SAME_UID_LOGIN || value == CONNECTION_CHANGED_BANNED_BY_SERVER) {
+            ownershipLost = value;
+        }
+        send({ConnectionChanged, static_cast<double>(state), static_cast<double>(value)});
     }
-    void onError(int code, const char*) override { error = code; }
+    void onError(int code, const char*) override {
+        if (code == agora::ERR_CLIENT_IS_BANNED_BY_SERVER) ownershipLost = CONNECTION_CHANGED_BANNED_BY_SERVER;
+        if (!send({RtcError, static_cast<double>(code)})) error = code;
+    }
+    std::atomic<int> ownershipLost{0};
     void onTokenPrivilegeWillExpire(const char*) override { expiry = 1; }
     void onRequestToken() override { expiry = 2; }
 
 private:
-    void send(std::vector<double> signal) {
+    bool send(std::vector<double> signal) {
         const auto callback = signalCallback.load();
-        if (!callback) return;
+        if (!callback) return false;
         auto pending = std::make_unique<std::vector<double>>(std::move(signal));
         if (napi_call_threadsafe_function(callback, pending.get(), napi_tsfn_nonblocking) == napi_ok) {
             pending.release();
+            return true;
         }
+        return false;
     }
 };
 
@@ -186,7 +200,7 @@ napi_value Join(napi_env env, napi_callback_info info) {
     const auto channel = String(env, args[1]);
     const auto token = String(env, args[3]);
     const auto profile = liveRoom ? agora::CHANNEL_PROFILE_LIVE_BROADCASTING : agora::CHANNEL_PROFILE_COMMUNICATION;
-    events.peers = events.tx = events.rx = events.reason = events.error = events.expiry = 0;
+    events.peers = events.tx = events.rx = events.reason = events.error = events.expiry = events.ownershipLost = 0;
     engine = createAgoraRtcEngine();
     if (!engine) return Values(env, {-1, skipped, skipped, skipped, skipped, skipped});
 
@@ -298,8 +312,9 @@ napi_value Pull(napi_env env, napi_callback_info info) {
 }
 
 napi_value Stats(napi_env env, napi_callback_info) {
+    const int terminal = events.ownershipLost.load();
     return Values(env, {engine ? static_cast<int>(engine->getConnectionState()) : 0,
-                        events.reason.load(), events.peers.load(), events.tx.load(), events.rx.load(),
+                        terminal ? terminal : events.reason.load(), events.peers.load(), events.tx.load(), events.rx.load(),
                         events.error.exchange(0), events.expiry.exchange(0)});
 }
 

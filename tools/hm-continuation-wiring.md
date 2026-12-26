@@ -8,7 +8,7 @@
 | --- | --- |
 | `entry/src/main/ets/common/CallContinuation.ets` | 安全接续载荷（`ContinuationPayload`，含 `handoffId` 防重放）、严格白名单校验、TTL（60s）与敏感字段拦截、Schema 版本（`1`）与应用 `versionCode`（`>= 600`）分离校验、源端/目标端 `CallContinuationCoordinator` |
 | `entry/src/main/module.json5` | 在 `EntryAbility` 声明 `"continuable": true`（已按 SDK 26 `module.json` schema 核验） |
-| `entry/src/main/ets/entryability/EntryAbility.ets` | 接入同步 `onContinue`（`AGREE`/`REJECT`/`MISMATCH`）、`onCreate`/`onNewWant` 识别 `LaunchReason.CONTINUATION`、热启动安全 `onWindowStageRestore`（避免重复 `loadContent` 销毁当前页）、最小 `AppStorage` 快照键初始化与 `onDestroy` 清理 `CallLiveView` |
+| `entry/src/main/ets/entryability/EntryAbility.ets` | 按 API 版本处理 `onContinue`，在 `onCreate`、`onNewWant` 识别接续，热启动复用原窗口 |
 | `entry/src/main/ets/voice/CallLiveView.ets` | `@kit.LiveViewKit` 安全兼容封装（SysCap + `liveViewManager` 存在性 + `isLiveViewEnabled()` + 开关退避恢复 + 并发代数保护） |
 | `entry/src/main/ets/voice/VoiceAudioPrefs.ets` | PTT（按键说话：PC 键盘键位 + 移动端长按模式）与 ANS/AEC/AGC 档位持久化、串行防竞态 `load()`/`save()` 及 RTC 参数映射（未核实的私有 `setParameters` 键暂不默认下发） |
 | `entry/src/main/ets/desktop/WindowPrefs.ets` | PC/2in1 窗口尺寸与坐标记忆、limits 消毒、多屏副屏负坐标支持与 `preferences` 实例缓存 |
@@ -94,18 +94,16 @@ const params = audioPrefs.getRtcParams();
 // sdkParameters 默认为空数组，待核实对应 SDK 参数键后再按需下发。
 ```
 
-## 关于 API 13+ 源端退房策略与限制
+## 通话先退后进
 
-经核查本机 SDK（`$DEVECO_SDK_HOME/default/openharmony/ets/api`）：
-- `UIAbility.onContinue(wantParam)` 在 API 18 之前仅支持同步返回 `AbilityConstant.OnContinueResult`；系统传入的 `wantParam['version']` 为目标端应用的 `versionCode`（当前为 `600`），而非载荷内部的 Schema 版本（`1`）。
-- `continueManager.on('prepareContinue', ...)` 起始于 `@since 18`，仅返回快速启动预处理结果，无通用源端 `onContinueState` 最终成功/失败回调。
-- `wantConstant.Params.SUPPORT_CONTINUE_SOURCE_EXIT_KEY` 默认为 `true`：系统仅在接续成功后自动退出源端 `UIAbility`（触发 `onDestroy()` -> `VoiceSessionController.destroy()` -> 退房），接续失败时不会退出源端。
-- **已知限制**：当目标端尚未登录 Oopz 时，由于源端 `onContinue` 无法获知目标端业务登录态，`SUPPORT_CONTINUE_SOURCE_EXIT_KEY = true` 仍可能在目标端拉起后提前退出源端，待用户在目标端完成登录（60s 内）后再自动恢复入房。
-- 本实现**绝不在 `onContinue()` 内直接调用 `leave()`**：
-  - `inCall === true` 时写入 `SUPPORT_CONTINUE_SOURCE_EXIT_KEY = true`。
-  - `inCall === false`（仅浏览频道）时写入 `SUPPORT_CONTINUE_SOURCE_EXIT_KEY = false`。
-  - 同时提供 `confirmSourceHandoff()` / `cancelSourceHandoff()` 供后续接入服务端交接 ACK。
-- 本实现同时写入 `SUPPORT_CONTINUE_PAGE_STACK_KEY = false`；冷启动时 `onWindowStageRestore` 委托 `onWindowStageCreate` 重新挂载 `pages/NativeVoice`，热启动且页面已加载时仅刷新安全区，避免重复 `loadContent` 销毁当前页。
+1. 源端先校验版本、登录状态和通话快照。拒绝或版本不符时保留通话。仅浏览时保留窗口。通话接续显式设置 `SUPPORT_CONTINUE_SOURCE_EXIT_KEY = true`（系统默认值），并关闭页面栈迁移。
+2. 源端进入 `HANDING_OFF`，立即作废旧回调，清除续期和重连定时器，发起 RTC 退房，释放采播、路由、长时任务及实况窗。Oopz 刷新也会调用 `channel/enter`。API 18 起，`onContinue` 通过 Promise 等待本机清理及已发出的刷新结束，超过 2.5 秒则拒绝迁移。API 13–17 同步返回，只能保证已发起释放。
+3. 目标端验证并领取交接请求，取得麦克风权限后等 900 毫秒再进房。遇到临时占用时分别等 600 和 1400 毫秒再试，最多共三次，整体限时 20 秒。已取得房间参数时只重试 RTC。仅首次真正连接后显示在房并开始续期。
+4. 明确的同账号登录、被踢或信令接管会终止本地会话。没有明确原因时，单次重连限时 20 秒，连续三次断开即停止，稳定连接 30 秒才重置次数。退出后只能手动加入或发起新的接续。
+
+系统接续成功与目标端登录、RTC 入房是不同事件。`ContinueState` 只控制可接续性，窗口销毁也无法确认对端业务状态。由系统处理窗口退出，不主动调用 `terminateSelf()`。系统取消、对端未登录或入房失败时，源端保持未在房，可手动加入。
+
+`removeFromChannel` 按账号删除成员，迟到的请求可能踢掉目标端，所以交接、丢失通话所有权和目标端接续失败时只做本地清理。普通手动离开仍按原流程退房。跨端使用 `distributedDataObject.setSessionId` 需要声明并动态申请 `ohos.permission.DISTRIBUTED_DATASYNC`。本流程使用系统接续时序，无新增权限、AGC 权益或对端入房回执。
 
 ## 真机双端接续验证清单（PC `2in1` ↔ 手机）
 
@@ -122,6 +120,7 @@ const params = audioPrefs.getRtcParams();
 - [ ] **热启动重复 `onNewWant`**：目标端已在前台运行时触发接续 -> 页面不被重复 `loadContent` 销毁，相同 `handoffId` 60s 内不重复进房。
 - [ ] **未登录目标端接续**：退出目标端 Oopz 登录 -> 发起接续 -> 目标端停留在登录页不崩溃 -> 60s 内完成登录 -> 自动消费 pending 并进入目标频道（验证上述源端退出提示）。
 - [ ] **TTL 过期丢弃**：接续到达后超过 60s 再登录 -> pending 自动丢弃，不误进旧频道。
-- [ ] **接续失败保护**：断网或中断接续 -> 源端通话不断线、麦克风状态不变。
+- [ ] **顺序与保活** 在两个方向分别核对源端停止采播和续期、目标端入房的顺序。等至少两轮保活，确认只有目标端续期，能双向对讲。
+- [ ] **接续失败保护** 取消迁移、拒绝目标端麦克风权限或模拟占用，确认两端均无假在房或反复重连，仍可手动加入。
 - [ ] **仅浏览频道接续**：未进房时发起接续 -> `SUPPORT_CONTINUE_SOURCE_EXIT_KEY = false`，源端窗口保持打开，目标端打开相同频道。
 - [ ] **日志安全抽查**：通过 `hilog` 确认接续 `wantParam` 与日志中无任何凭据字段。

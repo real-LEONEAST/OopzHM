@@ -355,6 +355,17 @@ function testInvites() {
 
 await testUnread();
 async function testDiscoveryNavigation() {
+  const source = readFileSync(join(sources, 'pages/NativeVoice.ets'), 'utf8');
+  const entry = source.match(/private discoveryEntry\([\s\S]+?\n  \}/)?.[0];
+  assert.match(entry, /sys\.symbol\.plus/);
+  assert.match(entry, /accessibilityText\(.+发现或加入域/);
+  assert.match(entry, /this\.toggleDiscovery\(\)/);
+  for (const rail of ['desktopDomainRail', 'mobileDomainRail']) {
+    const body = source.split('private ' + rail + '()')[1].split('\n  }')[0];
+    assert.equal(body.split('this.discoveryEntry()').length, 2, 'one plus button per rail');
+    assert.ok(body.indexOf('this.discoveryEntry()') > body.lastIndexOf('.scrollBar(BarState.Off)'),
+      'discovery stays below the scrollable areas');
+  }
   const current = { areaId: 'current' }, fresh = { areaId: 'new' }, first = { areaId: 'first' };
   const account = {};
   for (const [isPc, splitChannels] of [[false, false], [false, true], [true, false], [true, true]]) {

@@ -23,7 +23,8 @@ export interface RtcRoom {
 
 export interface RtcCallEvents {
   connected: () => void;
-  reconnecting: () => void;
+  joinRejected: () => void;
+  reconnecting: (reason: number) => void;
   connectionFailed: (reason: number) => void;
   microphoneChanged: (capturing: boolean, reason: number) => void;
   systemStreams?: (captureId: number, playbackId: number) => void;
@@ -74,10 +75,12 @@ export class NativeRtcCall {
         if (!isCurrent()) {
           return;
         }
-        if (reason === Constants.ConnectionChangedReason.SAME_UID_LOGIN) {
+        if (reason === Constants.ConnectionChangedReason.SAME_UID_LOGIN ||
+          reason === Constants.ConnectionChangedReason.BANNED_BY_SERVER ||
+          reason === Constants.ConnectionChangedReason.REJECTED_BY_SERVER) {
           events.connectionFailed(reason);
         } else if (state === Constants.ConnectionState.RECONNECTING) {
-          events.reconnecting();
+          events.reconnecting(reason);
         } else if (state === Constants.ConnectionState.FAILED) {
           events.connectionFailed(reason);
         }
@@ -172,6 +175,11 @@ export class NativeRtcCall {
     options.autoSubscribeAudio = true;
     options.autoSubscribeVideo = false;
     const result = engine.joinChannelWithOptions(room.token, room.channel, room.uid, options);
+    if (Math.abs(result) === Constants.ErrorCode.ERR_JOIN_CHANNEL_REJECTED ||
+      Math.abs(result) === Constants.ErrorCode.ERR_ALREADY_IN_USE) {
+      events.joinRejected();
+      return false;
+    }
     if (result !== 0) {
       throw new Error(`原生 SDK 拒绝进房（${result}）`);
     }
@@ -246,7 +254,7 @@ export class NativeRtcCall {
     this.generation++;
     const cpp = this.cpp;
     this.cpp = undefined;
-    await cpp?.close();
+    if (cpp !== undefined) return cpp.close();
     const engine = this.engine;
     this.engine = undefined;
     if (engine !== undefined) {

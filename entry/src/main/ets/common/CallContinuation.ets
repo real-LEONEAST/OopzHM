@@ -28,10 +28,8 @@ export const KEY_CALL_ACTIVE = 'oopzInCall';
 export const KEY_CALL_MUTED = 'oopzCallMuted';
 export const KEY_CALL_SPEAKER_MUTED = 'oopzCallSpeakerMuted';
 export const KEY_CONTINUATION_PENDING = 'oopzPendingContinuation';
-export const KEY_CONTINUATION_HANDOFF_STATE = 'oopzContinuationHandoffState';
 
 export type ContinuationDeviceType = 'phone' | 'tablet' | '2in1' | 'wearable' | 'default' | 'unknown';
-export type ContinuationHandoffState = 'idle' | 'pending' | 'confirmed' | 'cancelled';
 
 export interface ContinuationPayload {
   version: number;
@@ -48,7 +46,6 @@ export interface ContinuationPayload {
 }
 
 export interface BuildWantParamOptions {
-  sourceExit?: boolean;
   nowMs?: number;
   handoffId?: string;
 }
@@ -74,7 +71,6 @@ export interface ContinuationParseResult {
 
 export type ContinuationRestoreHandler = (payload: ContinuationPayload) => void;
 export type ContinuationSnapshotProvider = () => ContinuationPayload | undefined;
-export type ContinuationSourceLeaveHandler = () => void;
 export type AccountUidProvider = () => string;
 
 export interface ContinuationCoordinatorOptions {
@@ -83,9 +79,7 @@ export interface ContinuationCoordinatorOptions {
   minTargetAppVersion?: number;
   ttlMs?: number;
   snapshotProvider?: ContinuationSnapshotProvider;
-  onSourceLeave?: ContinuationSourceLeaveHandler;
   accountUidProvider?: AccountUidProvider;
-  sourceExitWhenInCall?: boolean;
 }
 
 const ALLOWED_PAYLOAD_KEYS: Set<string> = new Set<string>([
@@ -365,7 +359,8 @@ export function buildContinuationWantParam(
 
   out[CONTINUATION_WANT_KEY] = serialized;
   out[CONTINUATION_PAGE_STACK_KEY] = false;
-  out[CONTINUATION_SOURCE_EXIT_KEY] = options?.sourceExit ?? false;
+  // SUPPORT_CONTINUE_SOURCE_EXIT_KEY defaults to true. Keep browsing windows open.
+  out[CONTINUATION_SOURCE_EXIT_KEY] = safe.inCall;
   return out;
 }
 
@@ -448,27 +443,22 @@ export class CallContinuationCoordinator {
   private deviceType: ContinuationDeviceType;
   private readonly minTargetAppVersion: number;
   private readonly ttlMs: number;
-  private readonly sourceExitWhenInCall: boolean;
   private readonly accountUidProvider: AccountUidProvider;
   private readonly consumedHandoffs: Map<string, number> = new Map<string, number>();
   private snapshotProvider?: ContinuationSnapshotProvider;
-  private onSourceLeave?: ContinuationSourceLeaveHandler;
   private restoreHandler?: ContinuationRestoreHandler;
   private failureHandler?: () => void;
   private restoreFailed: boolean = false;
   private notifiedHandoff: string = '';
   private explicitlyLoggedOut: boolean = false;
-  private handoffState: ContinuationHandoffState = 'idle';
 
   constructor(options?: ContinuationCoordinatorOptions) {
     this.nowFn = options?.now ?? ((): number => Date.now());
     this.deviceType = normalizeDeviceType(options?.deviceType);
     this.minTargetAppVersion = options?.minTargetAppVersion ?? MIN_CONTINUATION_APP_VERSION_CODE;
     this.ttlMs = options?.ttlMs ?? CONTINUATION_TTL_MS;
-    this.sourceExitWhenInCall = options?.sourceExitWhenInCall ?? false;
     this.accountUidProvider = options?.accountUidProvider ?? ((): string => AppStorage.get<string>('oopzAccountUid') ?? '');
     this.snapshotProvider = options?.snapshotProvider;
-    this.onSourceLeave = options?.onSourceLeave;
   }
 
   setDeviceType(deviceType?: string): void {
@@ -477,10 +467,6 @@ export class CallContinuationCoordinator {
 
   setSnapshotProvider(provider?: ContinuationSnapshotProvider): void {
     this.snapshotProvider = provider;
-  }
-
-  setSourceLeaveHandler(handler?: ContinuationSourceLeaveHandler): void {
-    this.onSourceLeave = handler;
   }
 
   setRestoreHandler(handler?: ContinuationRestoreHandler, onFailure?: () => void): void {
@@ -512,10 +498,6 @@ export class CallContinuationCoordinator {
       this.notifiedHandoff = payload.handoffId;
       this.restoreHandler(payload);
     } else if (this.restoreFailed) this.reportRestoreFailure();
-  }
-
-  getHandoffState(): ContinuationHandoffState {
-    return this.handoffState;
   }
 
   private isReadyToRestore(): boolean {
@@ -601,9 +583,7 @@ export class CallContinuationCoordinator {
     }
 
     try {
-      const sourceExit = snapshot.inCall ? this.sourceExitWhenInCall : false;
       buildContinuationWantParam(snapshot, wantParam, {
-        sourceExit: sourceExit,
         nowMs: snapshot.timestamp,
         handoffId: snapshot.handoffId
       });
@@ -611,26 +591,7 @@ export class CallContinuationCoordinator {
       return CONTINUATION_RESULT_REJECT;
     }
 
-    // Never leave the call inside onContinue: HarmonyOS API 13+ has no synchronous failure rollback callback,
-    // so dropping audio here would disconnect the source user if continuation fails.
-    this.handoffState = 'pending';
-    AppStorage.setOrCreate<string>(KEY_CONTINUATION_HANDOFF_STATE, 'pending');
     return CONTINUATION_RESULT_AGREE;
-  }
-
-  confirmSourceHandoff(): boolean {
-    if (this.handoffState !== 'pending') return false;
-    this.handoffState = 'confirmed';
-    AppStorage.setOrCreate<string>(KEY_CONTINUATION_HANDOFF_STATE, 'confirmed');
-    this.onSourceLeave?.();
-    return true;
-  }
-
-  cancelSourceHandoff(): void {
-    if (this.handoffState === 'pending') {
-      this.handoffState = 'cancelled';
-      AppStorage.setOrCreate<string>(KEY_CONTINUATION_HANDOFF_STATE, 'cancelled');
-    }
   }
 
   storePendingContinuation(payload: ContinuationPayload, nowMs?: number): boolean {
@@ -672,9 +633,18 @@ export class CallContinuationCoordinator {
 
   consumePendingContinuation(handoffId: string, handler: ContinuationRestoreHandler): boolean {
     if (!this.isPendingFor(handoffId, handler)) return false;
+    this.retireHandoff(handoffId);
+    return true;
+  }
+
+  cancelPendingCall(): void {
+    const pending = this.peekPendingContinuation();
+    if (pending?.inCall) this.retireHandoff(pending.handoffId);
+  }
+
+  private retireHandoff(handoffId: string): void {
     this.clearPendingContinuation();
     this.consumedHandoffs.set(handoffId, this.nowFn() + this.ttlMs + CONTINUATION_MAX_CLOCK_SKEW_MS + 1);
-    return true;
   }
 
   clearPendingContinuation(): void {
