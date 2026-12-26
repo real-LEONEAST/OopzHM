@@ -374,20 +374,53 @@ async function testVoiceAudioPrefs() {
   assert.equal(racePrefs.snapshot().pttKey, 'KeyV');
 }
 
+function fakeWindow(rect, failures = {}) {
+  const calls = [];
+  return {
+    calls,
+    setWindowLimits: async (limits) => {
+      calls.push(['limits', limits]);
+      if (failures.limits) throw new Error('limits failed');
+    },
+    resize: async (width, height) => {
+      calls.push(['resize', width, height]);
+      if (failures.resize) throw new Error('resize failed');
+    },
+    moveWindowTo: async (x, y) => {
+      calls.push(['move', x, y]);
+      if (failures.move) throw new Error('move failed');
+    },
+    getWindowProperties: () => ({ windowRect: rect })
+  };
+}
+
 async function testWindowPrefs() {
-  const { load } = runtime({
+  const loadPrefs = (deviceType = '2in1') => runtime({
     '@kit.AbilityKit': {},
     '@kit.ArkData': { preferences: {} },
     '@kit.ArkUI': {},
-    '@kit.BasicServicesKit': { deviceInfo: { deviceType: '2in1' } },
+    '@kit.BasicServicesKit': { deviceInfo: { deviceType } },
     '@kit.PerformanceAnalysisKit': logger
+  }).load('desktop/WindowPrefs');
+  const mod = loadPrefs();
+  const screen = mod.createDesktopWindowLimits(1920, 1080, 1);
+  assert.equal(mod.vpToPx(720, 1.9), 1368);
+  assert.equal(mod.vpToPx(520, 1.9), 988);
+  assert.deepEqual(plain(screen), {
+    minWidthPx: 720,
+    minHeightPx: 520,
+    maxWidthPx: 3840,
+    maxHeightPx: 2160,
+    screenWidthPx: 1920,
+    screenHeightPx: 1080
   });
-  const mod = load('desktop/WindowPrefs');
-  const screen = { screenWidth: 1920, screenHeight: 1080 };
 
   // Secondary monitor negative coordinates are preserved when within bounds.
   const negMonitor = mod.clampWindowBounds({ width: 1280, height: 800, x: -500, y: -300 }, screen);
   assert.deepEqual(plain(negMonitor), { width: 1280, height: 800, x: -500, y: -300 });
+  const multiScreen = mod.createDesktopWindowLimits(1920, 1080, 1, -1920, 0);
+  const negExplicit = mod.clampWindowBounds({ width: 1280, height: 800, x: -1600, y: 100 }, multiScreen);
+  assert.deepEqual(plain(negExplicit), { width: 1280, height: 800, x: -1600, y: 100 });
 
   // Extreme negative/positive coordinates are still clamped to prevent lost windows.
   const clampedExtreme = mod.clampWindowBounds({ width: -100, height: 100, x: -99999, y: -99999 }, screen);
@@ -402,18 +435,104 @@ async function testWindowPrefs() {
   // Invalid limits (NaN / min > max) are sanitized cleanly.
   const badLimits = mod.clampWindowBounds(
     { width: 900, height: 600, x: 10, y: 20 },
-    { minWidth: 1000, maxWidth: 400, minHeight: Number.NaN, maxHeight: 500, screenWidth: Number.NaN, screenHeight: -1 }
+    {
+      minWidthPx: 1000, maxWidthPx: 400, minHeightPx: Number.NaN, maxHeightPx: 500,
+      screenWidthPx: Number.NaN, screenHeightPx: -1
+    }
   );
   assert.equal(badLimits.width, 1000);
   assert.equal(badLimits.height, 520);
 
-  const clampedNaN = mod.clampWindowBounds({ width: Number.NaN, height: Number.POSITIVE_INFINITY, x: Number.NaN, y: -1 }, screen);
-  assert.deepEqual(plain(clampedNaN), { width: 1280, height: 800, x: 80, y: -1 });
+  const clampedNaN = mod.clampWindowBounds(
+    { width: Number.NaN, height: Number.POSITIVE_INFINITY, x: Number.NaN, y: -1 }, screen);
+  assert.deepEqual(plain(clampedNaN), { width: 720, height: 520, x: 0, y: -1 });
 
+  // High-DPI displays convert VP minimums to px and clamp against screen pixels.
+  const highDpi = mod.createDesktopWindowLimits(3120, 2080, 1.9);
+  assert.equal(highDpi.minWidthPx, 1368);
+  assert.equal(highDpi.minHeightPx, 988);
+  const hdClamped = mod.clampWindowBounds({ width: 1280, height: 800, x: 9999, y: -1 }, highDpi);
+  assert.deepEqual(plain(hdClamped), { width: 1368, height: 988, x: 1752, y: -1 });
+  const hdHuge = mod.clampWindowBounds({ width: 9999, height: 9999, x: -9999, y: 9999 }, highDpi);
+  assert.deepEqual(plain(hdHuge), { width: 3120, height: 2080, x: -3120, y: 0 });
+
+  // No saved record: enforce limits only, never force resize or move.
+  const emptyStorage = new mod.MemoryWindowPrefsStorage();
+  const emptyMgr = new mod.WindowPrefsManager(emptyStorage);
+  assert.equal(await emptyMgr.load(highDpi), undefined);
+  const freshWin = fakeWindow({ left: 626, top: 392, width: 1894, height: 1300 });
+  assert.equal(await emptyMgr.applyToWindow(freshWin, highDpi), undefined);
+  assert.deepEqual(plain(freshWin.calls.map((call) => call[0])), ['limits']);
+  assert.deepEqual(plain(freshWin.calls[0][1]), { minWidth: 1368, minHeight: 988, maxWidth: 3120, maxHeight: 2080 });
+  assert.equal(await emptyStorage.getNumber('win_schema_version', -1), -1);
+
+  // Legacy schema-less files (including 1894x1300 / 1280x800 dirty bounds) are ignored and cleared.
+  for (const legacy of [
+    { width: 1894, height: 1300, x: 626, y: 392 },
+    { width: 1280, height: 800, x: 80, y: 60 }
+  ]) {
+    const legacyStorage = new mod.MemoryWindowPrefsStorage();
+    await legacyStorage.putNumber('win_width', legacy.width);
+    await legacyStorage.putNumber('win_height', legacy.height);
+    await legacyStorage.putNumber('win_x', legacy.x);
+    await legacyStorage.putNumber('win_y', legacy.y);
+    const legacyMgr = new mod.WindowPrefsManager(legacyStorage);
+    const legacyWin = fakeWindow({ left: legacy.x, top: legacy.y, width: legacy.width, height: legacy.height });
+    assert.equal(await legacyMgr.applyToWindow(legacyWin, highDpi), undefined);
+    assert.equal(legacyWin.calls.some((call) => call[0] === 'resize' || call[0] === 'move'), false);
+    for (const key of ['win_schema_version', 'win_width', 'win_height', 'win_x', 'win_y']) {
+      assert.equal(await legacyStorage.getNumber(key, -999), -999, `${key} should be cleared`);
+    }
+  }
+
+  // Current schema but abnormally small px bounds are also ignored and cleaned once.
+  const smallStorage = new mod.MemoryWindowPrefsStorage();
+  await smallStorage.putNumber('win_schema_version', mod.WINDOW_PREFS_SCHEMA_VERSION);
+  await smallStorage.putNumber('win_width', 1280);
+  await smallStorage.putNumber('win_height', 800);
+  await smallStorage.putNumber('win_x', 80);
+  await smallStorage.putNumber('win_y', 60);
+  const smallMgr = new mod.WindowPrefsManager(smallStorage);
+  const smallWin = fakeWindow({ left: 80, top: 60, width: 1280, height: 800 });
+  assert.equal(await smallMgr.applyToWindow(smallWin, highDpi), undefined);
+  assert.equal(smallWin.calls.some((call) => call[0] === 'resize' || call[0] === 'move'), false);
+  assert.equal(await smallStorage.getNumber('win_width', -999), -999);
+
+  // A valid user-saved px record (with schema) is restored with resize then move.
   const storage = new mod.MemoryWindowPrefsStorage();
   const mgr = new mod.WindowPrefsManager(storage);
-  await mgr.save({ width: 1400, height: 860, x: -1200, y: 120 }, screen);
-  assert.deepEqual(plain(await mgr.load(screen)), { width: 1400, height: 860, x: -1200, y: 120 });
+  const saved = await mgr.save({ width: 1400, height: 860, x: -1200, y: 120 }, screen);
+  assert.deepEqual(plain(saved), { width: 1400, height: 860, x: -1200, y: 120 });
+  assert.equal(await storage.getNumber('win_schema_version', -1), mod.WINDOW_PREFS_SCHEMA_VERSION);
+  const reloaded = new mod.WindowPrefsManager(storage);
+  assert.deepEqual(plain(await reloaded.load(screen)), { width: 1400, height: 860, x: -1200, y: 120 });
+  const restoreWin = fakeWindow({ left: -1200, top: 120, width: 1400, height: 860 });
+  assert.deepEqual(plain(await reloaded.applyToWindow(restoreWin, screen)), { width: 1400, height: 860, x: -1200, y: 120 });
+  assert.deepEqual(plain(restoreWin.calls.map((call) => call[0])), ['limits', 'resize', 'move']);
+  assert.deepEqual(plain(restoreWin.calls[1]), ['resize', 1400, 860]);
+  assert.deepEqual(plain(restoreWin.calls[2]), ['move', -1200, 120]);
+
+  // Saving from the live px windowRect persists the schema and clamps against high-DPI screen bounds.
+  const savedFrom = await reloaded.saveFromWindow(
+    fakeWindow({ left: 626, top: 392, width: 1894, height: 1300 }), highDpi);
+  assert.deepEqual(plain(savedFrom), { width: 1894, height: 1300, x: 626, y: 392 });
+
+  // Window API failures are swallowed without breaking the app.
+  const failureStorage = new mod.MemoryWindowPrefsStorage();
+  const failureMgr = new mod.WindowPrefsManager(failureStorage);
+  await failureMgr.save({ width: 1400, height: 860, x: -1200, y: 120 }, screen);
+  const failingWin = fakeWindow({ left: 0, top: 0, width: 1400, height: 860 }, { limits: true, resize: true, move: true });
+  assert.deepEqual(plain(await failureMgr.applyToWindow(failingWin, screen)), { width: 1400, height: 860, x: -1200, y: 120 });
+
+  // 2in1-only guard: phone devices never read/apply/save desktop bounds.
+  const phoneMod = loadPrefs('phone');
+  const phoneStorage = new phoneMod.MemoryWindowPrefsStorage();
+  const phoneMgr = new phoneMod.WindowPrefsManager(phoneStorage);
+  const phoneWin = fakeWindow({ left: 10, top: 20, width: 1280, height: 800 });
+  assert.equal(await phoneMgr.applyToWindow(phoneWin, phoneMod.createDesktopWindowLimits(1920, 1080, 1)), undefined);
+  assert.equal(await phoneMgr.saveFromWindow(phoneWin, phoneMod.createDesktopWindowLimits(1920, 1080, 1)), undefined);
+  assert.deepEqual(plain(phoneWin.calls), []);
+  assert.equal(await phoneStorage.getNumber('win_width', -999), -999);
 }
 
 function testDropImageHelper() {

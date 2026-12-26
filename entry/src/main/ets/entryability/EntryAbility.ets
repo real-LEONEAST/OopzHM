@@ -1,5 +1,5 @@
 import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
-import { KeyboardAvoidMode, window } from '@kit.ArkUI';
+import { display, KeyboardAvoidMode, window } from '@kit.ArkUI';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { IS_MATE90_EMULATOR } from '../common/BuildFlags';
@@ -19,7 +19,7 @@ import {
 import { getTheme } from '../common/Theme';
 import { windowSafeArea } from '../common/WindowSafeArea';
 import { PcTrayManager } from '../desktop/PcTrayManager';
-import { WindowLimitsConfig, WindowPrefsManager } from '../desktop/WindowPrefs';
+import { createDesktopWindowLimits, WindowLimitsConfig, WindowPrefsManager } from '../desktop/WindowPrefs';
 import { AppStore } from '../store/AppStore';
 import { CallLiveView } from '../voice/CallLiveView';
 import { VoiceSessionController } from '../voice/VoiceSessionController';
@@ -33,22 +33,41 @@ export default class EntryAbility extends UIAbility {
   private contentLoaded: boolean = false;
   private unsubscribeTheme?: () => void;
   private readonly windowPrefs = new WindowPrefsManager();
-  private windowSizeSaveTimer: number = -1;
-  private observingWindowSize: boolean = false;
-  private readonly onMainWindowSizeChange = (): void => {
-    if (deviceInfo.deviceType !== '2in1' || this.mainWindow === undefined) return;
-    if (this.windowSizeSaveTimer >= 0) clearTimeout(this.windowSizeSaveTimer);
-    this.windowSizeSaveTimer = setTimeout(() => {
-      this.windowSizeSaveTimer = -1;
-      if (this.mainWindow !== undefined) {
-        this.windowPrefs.saveFromWindow(this.mainWindow, this.desktopWindowLimits()).catch(() => {});
-      }
-    }, 500);
-  };
+  private windowBoundsSaveTimer: number = -1;
+  private observingWindowBounds: boolean = false;
+  private windowBoundsAdjusted: boolean = false;
 
   private desktopWindowLimits(): WindowLimitsConfig {
-    return { minWidth: 720, minHeight: 520, maxWidth: 3840, maxHeight: 2160 };
+    try {
+      const currentDisplay = display.getDefaultDisplaySync();
+      return createDesktopWindowLimits(currentDisplay.width, currentDisplay.height, currentDisplay.densityPixels);
+    } catch {
+      return createDesktopWindowLimits();
+    }
   }
+
+  private scheduleWindowBoundsSave(): void {
+    if (this.windowBoundsSaveTimer >= 0) clearTimeout(this.windowBoundsSaveTimer);
+    this.windowBoundsSaveTimer = setTimeout(() => {
+      this.windowBoundsSaveTimer = -1;
+      this.flushWindowBoundsSave().catch(() => {});
+    }, 500);
+  }
+
+  private async flushWindowBoundsSave(): Promise<void> {
+    if (deviceInfo.deviceType !== '2in1' || this.mainWindow === undefined || !this.windowBoundsAdjusted) return;
+    const saved = await this.windowPrefs.saveFromWindow(this.mainWindow, this.desktopWindowLimits());
+    if (saved !== undefined) this.windowBoundsAdjusted = false;
+  }
+
+  private readonly onMainWindowRectChange = (options: window.RectChangeOptions): void => {
+    if (deviceInfo.deviceType !== '2in1' || this.mainWindow === undefined) return;
+    const reason = options.reason;
+    if (reason !== window.RectChangeReason.MOVE && reason !== window.RectChangeReason.DRAG &&
+      reason !== window.RectChangeReason.DRAG_END) return;
+    this.windowBoundsAdjusted = true;
+    this.scheduleWindowBoundsSave();
+  };
   private readonly onWindowStageEvent = (event: window.WindowStageEventType): void => {
     hilog.info(0x0, LOG_TAG, 'Window stage event: %{public}d', event);
     if (event === window.WindowStageEventType.SHOWN) windowSafeArea.refresh();
@@ -202,13 +221,14 @@ export default class EntryAbility extends UIAbility {
       windowSafeArea.attach(this.mainWindow, () => this.applyWindowTheme(AppStorage.get<boolean>('oopzIsDark') ?? true));
       if (deviceInfo.deviceType === '2in1') {
         this.windowPrefs.bind(this.context);
+        this.windowBoundsAdjusted = false;
         this.windowPrefs.applyToWindow(this.mainWindow, this.desktopWindowLimits()).catch(() => {});
         try {
-          if (this.observingWindowSize) this.mainWindow.off('windowSizeChange', this.onMainWindowSizeChange);
-          this.mainWindow.on('windowSizeChange', this.onMainWindowSizeChange);
-          this.observingWindowSize = true;
+          if (this.observingWindowBounds) this.mainWindow.off('windowRectChange', this.onMainWindowRectChange);
+          this.mainWindow.on('windowRectChange', this.onMainWindowRectChange);
+          this.observingWindowBounds = true;
         } catch {
-          this.observingWindowSize = false;
+          this.observingWindowBounds = false;
         }
       }
     } catch {
@@ -275,20 +295,23 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageDestroy(): void {
-    if (this.windowSizeSaveTimer >= 0) {
-      clearTimeout(this.windowSizeSaveTimer);
-      this.windowSizeSaveTimer = -1;
+    if (this.windowBoundsSaveTimer >= 0) {
+      clearTimeout(this.windowBoundsSaveTimer);
+      this.windowBoundsSaveTimer = -1;
     }
     if (deviceInfo.deviceType === '2in1' && this.mainWindow !== undefined) {
-      if (this.observingWindowSize) {
+      if (this.observingWindowBounds) {
         try {
-          this.mainWindow.off('windowSizeChange', this.onMainWindowSizeChange);
+          this.mainWindow.off('windowRectChange', this.onMainWindowRectChange);
         } catch {
           // The window may already be closed.
         }
-        this.observingWindowSize = false;
+        this.observingWindowBounds = false;
       }
-      this.windowPrefs.saveFromWindow(this.mainWindow, this.desktopWindowLimits()).catch(() => {});
+      if (this.windowBoundsAdjusted) {
+        this.windowBoundsAdjusted = false;
+        this.windowPrefs.saveFromWindow(this.mainWindow, this.desktopWindowLimits()).catch(() => {});
+      }
     }
     try {
       this.windowStage?.off('windowStageEvent', this.onWindowStageEvent);
