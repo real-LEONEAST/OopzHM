@@ -1,10 +1,11 @@
 import { AppSpacing, getTheme } from '../common/Theme';
 
-// Mount inside the content Stack, whose bounds exclude navigation and composer controls.
+// The chat timeline already excludes its composer. Other pages can have an overlay.
 @Component
 export struct PageNotice {
   @Link @Watch('restartTimer') message: string;
   @Prop warning: boolean = true;
+  @Prop dockHeight: number = 0;
   @StorageProp('oopzIsDark') private isDark: boolean = true;
   private timer: number = -1;
 
@@ -34,7 +35,7 @@ export struct PageNotice {
       .border({ width: 1, color: getTheme(this.isDark).borderSubtle })
       .backgroundColor(getTheme(this.isDark).surfaceSolid)
       .shadow({ radius: 12, color: getTheme(this.isDark).shadowColor, offsetY: 3 })
-      .margin({ top: 10, bottom: 10 })
+      .margin({ top: 10, bottom: this.dockHeight + 10 })
       .hitTestBehavior(HitTestMode.None)
   }
 }

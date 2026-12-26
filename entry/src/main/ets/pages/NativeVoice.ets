@@ -18,7 +18,7 @@ import { OOPZ_TEST_TOKEN, OOPZ_TEST_APPID } from '../oopz/OopzKeyMaterial';
 import { AppStore, DEFAULT_MIC_GAIN, MAX_MIC_GAIN } from '../store/AppStore';
 import { AccountPanel } from '../components/AccountPanel';
 import { AreaAdminPanel, canOpenAreaAdmin } from '../components/AreaAdminPanel';
-import { BottomBar, BottomBarFade } from '../components/BottomBar';
+import { BottomBar } from '../components/BottomBar';
 import { DiscoveryPanel } from '../components/DiscoveryPanel';
 import { DiscoveryArea, joinedArea } from '../oopz/OopzDiscovery';
 import { ChatEmojiPicker } from '../components/ChatEmojiPicker';
@@ -72,6 +72,8 @@ const DESKTOP_DOMAIN_INDICATOR_WIDTH = 3;
 const DESKTOP_DOMAIN_INDICATOR_HEIGHT = 22;
 const MOBILE_DOMAIN_RAIL_SLOT_SIZE = 44;
 const MOBILE_DOMAIN_AVATAR_SIZE = 38;
+const COMPACT_DISCOVERY_SIZE = 34;
+const COMPACT_DISCOVERY_GAP = 8;
 type MobilePane = 'channels' | 'room' | 'account' | 'discover';
 
 interface MobileShellView {
@@ -239,6 +241,7 @@ struct NativeVoice {
 
   @StorageProp('oopzIsDark') private isDark: boolean = true;
   @StorageProp('oopzIsPc') private isPc: boolean = false;
+  @StorageProp('oopzHandGrip') private handGrip: string = 'center';
   @StorageProp('oopzWindowSafeArea') @Watch('onWindowGeometryChange')
   private safeArea: WindowSafeAreaState = new WindowSafeAreaState();
   @State private layout: WindowLayout = resolveWindowLayout(deviceInfo.deviceType, 0, 0);
@@ -672,6 +675,20 @@ struct NativeVoice {
 
   private mobileDockVisible(pane: MobilePane): boolean {
     return !this.isPc && this.showsMobileBottomBar(pane) && this.safeArea.keyboard.bottom === 0;
+  }
+
+  private mobileDockHeight(pane: MobilePane): number {
+    return this.mobileDockVisible(pane) ? BottomBarLayout.height(this.safeArea.contentBottom, false) : 0;
+  }
+
+  private mobilePaneInset(pane: MobilePane, sidebar: boolean = false): number {
+    const height = this.mobileDockHeight(pane);
+    // At both tablet breakpoints the centered capsule clears the sidebar.
+    // Only a left grip places it there. The opposite pane still needs the system inset.
+    if (height > 0 && this.layout.splitChannels && pane !== 'account' && sidebar !== (this.handGrip === 'left')) {
+      return this.safeArea.contentBottom;
+    }
+    return height;
   }
 
   private callStateText(): string {
@@ -2038,7 +2055,8 @@ struct NativeVoice {
     Button({ type: ButtonType.Normal }) {
       SymbolGlyph($r('sys.symbol.plus')).fontSize(compact ? 18 : 23)
         .fontColor([getTheme(this.isDark).accent])
-    }.width(compact ? 34 : DISCOVERY_ENTRY_SIZE).height(compact ? 34 : DISCOVERY_ENTRY_SIZE)
+    }.width(compact ? COMPACT_DISCOVERY_SIZE : DISCOVERY_ENTRY_SIZE)
+      .height(compact ? COMPACT_DISCOVERY_SIZE : DISCOVERY_ENTRY_SIZE)
       .padding(0).borderRadius(AppSpacing.radiusSm)
       .backgroundColor(this.mobilePane === 'discover' ? getTheme(this.isDark).accentSoft : getTheme(this.isDark).surfaceAlt)
       .accessibilityText(this.mobilePane === 'discover' && this.areas.length > 0 ? '返回浏览的域' : '发现或加入域')
@@ -2050,7 +2068,7 @@ struct NativeVoice {
   private discoveryPanel() {
     DiscoveryPanel({
       subscriptions: this.areas, showTitle: this.isPc || this.layout.splitChannels,
-      bottomBarVisible: this.mobileDockVisible('discover'),
+      bottomInset: this.mobilePaneInset('discover'),
       onBackHandler: (handler: () => boolean) => { this.discoveryBack = handler; },
       onEnter: (area: DiscoveryArea): Promise<void> => this.enterDiscoveredArea(area)
     })
@@ -2652,7 +2670,7 @@ struct NativeVoice {
           }, (area: OopzArea) => area.areaId)
           this.discoveryEntry()
         }.width('100%').alignItems(HorizontalAlign.Center)
-          .padding({ bottom: this.mobileDockVisible($$.pane) ? BottomBarLayout.fadeHeight : 10 })
+          .padding({ bottom: this.mobilePaneInset($$.pane, true) + 10 })
       }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
     }
     .alignItems(HorizontalAlign.Center)
@@ -2805,13 +2823,13 @@ struct NativeVoice {
       .alignItems(HorizontalAlign.Start)
       .padding({
         left: MOBILE_CHANNEL_PADDING, right: MOBILE_CHANNEL_PADDING, top: 8,
-        bottom: this.layout.splitChannels && this.layout.domainRailWidth === 0 ? 8 :
-          (this.mobileDockVisible($$.pane) ? BottomBarLayout.fadeHeight : 12)
+        bottom: this.mobilePaneInset($$.pane, true) + (this.layout.splitChannels && this.layout.domainRailWidth === 0 ?
+          COMPACT_DISCOVERY_SIZE + 2 * COMPACT_DISCOVERY_GAP : 12)
       })
     }
     .scrollBar(BarState.Off)
     .width('100%')
-    .layoutWeight(1)
+    .height('100%')
     .align(Alignment.TopStart)
     .onAppear(() => { this.restoreChannelPosition(); })
     .onScrollStop(() => { this.rememberChannelPosition(); })
@@ -2819,25 +2837,22 @@ struct NativeVoice {
 
   @Builder
   private mobileChannels($$: MobileShellView) {
-    Stack({ alignContent: Alignment.Bottom }) {
-      Row() {
-        if (!this.layout.splitChannels || this.layout.domainRailWidth > 0) {
-          this.mobileDomainRail({ pane: $$.pane })
-        }
-        Column() {
-          this.mobileChannelBrowser({ pane: $$.pane })
-          if (this.layout.splitChannels && this.layout.domainRailWidth === 0) { this.discoveryEntry(true) }
-        }
-        .layoutWeight(1)
-        .height('100%')
-        .padding({ bottom: this.layout.splitChannels && this.layout.domainRailWidth === 0 &&
-          this.mobileDockVisible($$.pane) ? BottomBarLayout.fadeHeight : 0 })
-        .backgroundColor(this.layout.splitChannels ? getTheme(this.isDark).canvasTint : Color.Transparent)
-        .border({ width: { right: this.layout.splitChannels ? 1 : 0 }, color: getTheme(this.isDark).borderSubtle })
+    Row() {
+      if (!this.layout.splitChannels || this.layout.domainRailWidth > 0) {
+        this.mobileDomainRail({ pane: $$.pane })
       }
-      .width('100%')
+      Stack({ alignContent: Alignment.Bottom }) {
+        this.mobileChannelBrowser({ pane: $$.pane })
+        if (this.layout.splitChannels && this.layout.domainRailWidth === 0) {
+          Row() { this.discoveryEntry(true) }
+            .margin({ bottom: this.mobilePaneInset($$.pane, true) + COMPACT_DISCOVERY_GAP })
+            .hitTestBehavior(HitTestMode.None)
+        }
+      }
+      .layoutWeight(1)
       .height('100%')
-      if (this.mobileDockVisible($$.pane)) { BottomBarFade() }
+      .backgroundColor(this.layout.splitChannels ? getTheme(this.isDark).canvasTint : Color.Transparent)
+      .border({ width: { right: this.layout.splitChannels ? 1 : 0 }, color: getTheme(this.isDark).borderSubtle })
     }
     .width(this.layout.splitChannels ? this.layout.domainRailWidth + this.layout.channelPaneWidth : '100%')
     .height('100%')
@@ -2856,7 +2871,7 @@ struct NativeVoice {
     }
     .width('100%')
     .height('100%')
-    .padding(24)
+    .padding({ top: 24, left: 24, right: 24, bottom: this.mobilePaneInset('channels') + 24 })
     .justifyContent(FlexAlign.Center)
   }
 
@@ -3513,7 +3528,7 @@ struct NativeVoice {
       .width('100%')
       .padding({
         left: 16, right: 16, top: this.isPc ? 0 : 16,
-        bottom: this.mobileDockVisible('room') ? BottomBarLayout.fadeHeight : 12
+        bottom: this.mobilePaneInset('room') + 12
       })
       .alignItems(HorizontalAlign.Start)
     }
@@ -3536,10 +3551,7 @@ struct NativeVoice {
     } else if (this.selectedChannelObj.type === 'TEXT') {
       this.textChatPane()
     } else {
-      Stack({ alignContent: Alignment.Bottom }) {
-        this.voiceRoomPane()
-        if (this.mobileDockVisible('room')) { BottomBarFade() }
-      }.width('100%').height('100%')
+      this.voiceRoomPane()
     }
   }
 
@@ -3638,7 +3650,7 @@ struct NativeVoice {
         if ($$.pane === 'account') {
           AccountPanel({
             embedded: true,
-            bottomBarVisible: this.mobileDockVisible($$.pane),
+            dockHeight: this.mobileDockHeight($$.pane),
             onClose: () => { this.backToParent(); }
           })
         } else if (this.layout.splitChannels) {
@@ -3668,25 +3680,24 @@ struct NativeVoice {
         if ($$.pane === this.mobilePane && $$.pane !== 'account' && $$.pane !== 'discover' &&
           this.showsMobileBottomBar($$.pane) &&
           ($$.pane === 'room' || this.channelCards.length > 0) && this.notice.length > 0) {
-          PageNotice({ message: $notice })
+          PageNotice({ message: $notice, dockHeight: this.mobileDockHeight($$.pane) })
+        }
+        if (this.mobileDockVisible($$.pane)) {
+          BottomBar({
+            active: this.mobilePane === 'account' ? 'account' : 'voice',
+            showMiniBar: false,
+            onNavigate: (tab: string) => { this.switchMobileTab(tab); },
+            onReturnRoom: () => { this.jumpToActiveRoom(); }
+          })
         }
       }
       .width('100%')
       .layoutWeight(1)
-      // The dock owns the inset when present. With no dock, protect both split
-      // panes together. Single-pane chat paints to the edges and pads its own controls.
+      // With a dock the scroll content owns the inset. Otherwise protect split
+      // panes together and let single-pane chat pad its own composer.
       .padding(this.layout.splitChannels || this.showsMobileBottomBar($$.pane)
         ? { left: this.safeArea.contentLeft, right: this.safeArea.contentRight,
           bottom: this.mobileDockVisible($$.pane) ? 0 : this.safeArea.contentBottom } : 0)
-
-      if (this.mobileDockVisible($$.pane)) {
-        BottomBar({
-          active: $$.pane === 'account' ? 'account' : 'voice',
-          showMiniBar: false,
-          onNavigate: (tab: string) => { this.switchMobileTab(tab); },
-          onReturnRoom: () => { this.jumpToActiveRoom(); }
-        })
-      }
     }
     .width('100%')
     .height('100%')
