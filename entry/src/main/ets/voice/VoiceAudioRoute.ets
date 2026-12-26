@@ -13,12 +13,19 @@ const AUDIO_CORE_CAPABILITY = 'SystemCapability.Multimedia.Audio.Core';
 const AUDIO_CAPTURER_CAPABILITY = 'SystemCapability.Multimedia.Audio.Capturer';
 const AUDIO_INTERRUPT_CAPABILITY = 'SystemCapability.Multimedia.Audio.Interrupt';
 const TAG = 'OopzAudioRoute';
+const OUTPUT_CONFIRM_MS = 900;
 // HarmonyOS can report the separate NearLink microphone descriptor on a phone.
 const NEARLINK_INPUT_TYPE = 32;
+
+type VoiceDeviceKind = '听筒' | '扬声器' | '内置麦克风' | '蓝牙设备' | '有线耳机' | 'USB 音频设备' | '星闪音频设备' |
+  '跨设备音频' | '系统音频设备' | '';
 
 export class VoiceRouteStatus {
   input: string = '';
   output: string = '';
+  outputType?: audio.DeviceType;
+  phoneOutput?: VoiceDeviceKind;
+  quickSwitch: boolean = false;
   usage?: audio.StreamUsage;
   source?: audio.SourceType;
   pickerType?: 'audio' | 'voice_call';
@@ -46,17 +53,15 @@ export function volumeLabel(usage?: audio.StreamUsage): string {
   return isCallUsage(usage) ? '通话音量' : '媒体音量';
 }
 
-export function voiceDeviceName(device: audio.AudioDeviceDescriptor | undefined): string {
-  if (device === undefined) return '';
-  switch (device.deviceType) {
+// Classify by system type only. Accessory display names can be identical or user-defined.
+function voiceDeviceKind(type?: audio.DeviceType): VoiceDeviceKind {
+  if (type === undefined) return '';
+  switch (type) {
     case audio.DeviceType.SPEAKER: return '扬声器';
     case audio.DeviceType.EARPIECE: return '听筒';
     case audio.DeviceType.MIC: return '内置麦克风';
     case audio.DeviceType.INVALID:
     case audio.DeviceType.DEFAULT: return '';
-  }
-  if (device.displayName || device.name) return device.displayName || device.name;
-  switch (device.deviceType) {
     case audio.DeviceType.BLUETOOTH_SCO:
     case audio.DeviceType.BLUETOOTH_A2DP: return '蓝牙设备';
     case audio.DeviceType.WIRED_HEADSET:
@@ -70,6 +75,13 @@ export function voiceDeviceName(device: audio.AudioDeviceDescriptor | undefined)
   }
 }
 
+export function voiceDeviceName(device: audio.AudioDeviceDescriptor | undefined): string {
+  if (device === undefined) return '';
+  const kind = voiceDeviceKind(device.deviceType);
+  if (!kind || kind === '扬声器' || kind === '听筒' || kind === '内置麦克风') return kind;
+  return device.displayName || device.name || kind;
+}
+
 function externalInputName(name: string): string {
   const trimmed = name.trim();
   return trimmed === deviceInfo.marketName || trimmed === deviceInfo.productModel ? '' : trimmed;
@@ -77,12 +89,12 @@ function externalInputName(name: string): string {
 
 function voiceInputName(input: audio.AudioDeviceDescriptor | undefined, output: audio.AudioDeviceDescriptor | undefined,
   followsCallOutput: boolean): string {
-  if (input === undefined || input.deviceType === audio.DeviceType.MIC ||
-    input.deviceType === audio.DeviceType.INVALID || input.deviceType === audio.DeviceType.DEFAULT) {
+  const kind = voiceDeviceKind(input?.deviceType);
+  if (input === undefined || kind === '内置麦克风' || !kind) {
     return voiceDeviceName(input);
   }
-  if (input.deviceType === audio.DeviceType.NEARLINK || Number(input.deviceType) === NEARLINK_INPUT_TYPE) {
-    if (followsCallOutput && output?.deviceType === audio.DeviceType.NEARLINK) {
+  if (kind === '星闪音频设备' || Number(input.deviceType) === NEARLINK_INPUT_TYPE) {
+    if (followsCallOutput && output && voiceDeviceKind(output.deviceType) === '星闪音频设备') {
       const headset = externalInputName(output.name || '') || externalInputName(output.displayName || '');
       if (headset.length > 0) return headset;
     }
@@ -95,6 +107,14 @@ export class VoiceAudioRoute {
   private context?: common.UIAbilityContext;
   private manager?: audio.AudioSessionManager;
   private focusRenderer?: audio.AudioRenderer;
+  private callRenderer?: audio.AudioRenderer;
+  private rendererListener?: (devices: audio.AudioDeviceDescriptors) => void;
+  private lastOutput?: audio.AudioDeviceDescriptor;
+  private routing?: audio.AudioRoutingManager;
+  private callOutputUsage?: audio.DeviceUsage;
+  private builtIns: audio.DeviceType[] = [];
+  private preferPicker: boolean = false;
+  private switching: boolean = false;
   private focusCapturer?: audio.AudioCapturer;
   private observingDeactivation: boolean = false;
   private observingSessionFocus: boolean = false;
@@ -131,6 +151,10 @@ export class VoiceAudioRoute {
   private readonly onRendererChange = (_infos: audio.AudioRendererChangeInfoArray): void => { this.refresh(); };
   private readonly onCapturerChange = (_infos: audio.AudioCapturerChangeInfoArray): void => { this.refresh(); };
   private readonly onOutputDeviceChange = (_event: audio.CurrentOutputDeviceChangedEvent): void => { this.refresh(); };
+  private readonly onAvailableChange = (_event: audio.DeviceChangeAction): void => {
+    this.builtIns = this.builtInPair();
+    this.refresh();
+  };
   private readonly onInputDeviceChange = (_event: audio.CurrentInputDeviceChangedEvent): void => { this.refresh(); };
   private readonly onSessionDeactivated = (event: audio.AudioSessionDeactivatedEvent): void => {
     this.ownsMixSession = false;
@@ -175,6 +199,7 @@ export class VoiceAudioRoute {
     this.onFocus = onFocus;
     try {
       const audioManager = audio.getAudioManager();
+      if (mode === 'native-voip' && deviceInfo.deviceType === 'phone') this.observeCallDevices(audioManager);
       if (supportsApi(12, AUDIO_CORE_CAPABILITY)) {
         this.manager = audioManager.getSessionManager();
         if (onFocus !== undefined) this.observeSessionFocus(this.manager);
@@ -238,7 +263,13 @@ export class VoiceAudioRoute {
   }
 
   observeCallStreams(renderer: audio.AudioRenderer, capturer?: audio.AudioCapturer): void {
-    if (this.context === undefined || this.onFocus === undefined) return;
+    if (this.context === undefined) return;
+    if (this.mode === 'native-voip' && this.callRenderer !== renderer) {
+      this.unobserveRenderer();
+      this.callRenderer = renderer;
+      this.observeOutput(renderer);
+    }
+    if (this.onFocus === undefined) return;
     // The native VoIP pipeline owns these streams. The standard SDK exposes session focus instead.
     if (this.focusRenderer === undefined && supportsApi(9, AUDIO_INTERRUPT_CAPABILITY)) {
       try {
@@ -256,6 +287,127 @@ export class VoiceAudioRoute {
         hilog.debug(0x0, TAG, 'Capturer focus monitoring unavailable');
       }
     }
+  }
+
+  private observeOutput(renderer: audio.AudioRenderer): void {
+    if (!supportsApi(10, AUDIO_DEVICE_CAPABILITY)) return;
+    try {
+      this.rendererListener = (devices: audio.AudioDeviceDescriptors): void => {
+        if (renderer !== this.callRenderer) return;
+        hilog.info(0x0, TAG, 'Renderer outputDeviceChange active=%{public}d', devices[0]?.deviceType ?? -1);
+        this.lastOutput = devices[0];
+        this.refresh(devices[0]);
+      };
+      renderer.on('outputDeviceChange', this.rendererListener);
+    } catch (error) {
+      this.rendererListener = undefined;
+      hilog.warn(0x0, TAG, 'Output observer unavailable code=%{public}d', (error as BusinessError).code);
+    }
+  }
+
+  private observeCallDevices(manager: audio.AudioManager): void {
+    if (!supportsApi(12, AUDIO_DEVICE_CAPABILITY) || !supportsApi(12, AUDIO_CORE_CAPABILITY)) return;
+    try {
+      const routing = manager.getRoutingManager();
+      // SDK 26 marks the audio namespace as "Core [since 12]". Both capabilities are checked above.
+      // @SuppressWarnings syscap
+      this.callOutputUsage = audio.DeviceUsage.CALL_OUTPUT_DEVICES;
+      routing.on('availableDeviceChange', this.callOutputUsage, this.onAvailableChange);
+      this.routing = routing;
+      this.builtIns = this.builtInPair();
+    } catch (error) {
+      hilog.info(0x0, TAG, 'Call device list unavailable code=%{public}d', (error as BusinessError).code);
+    }
+  }
+
+  private unobserveRenderer(): void {
+    try {
+      if (this.rendererListener) this.callRenderer?.off('outputDeviceChange', this.rendererListener);
+    } catch {
+      hilog.debug(0x0, TAG, 'Renderer already released');
+    }
+    this.callRenderer = undefined;
+    this.rendererListener = undefined;
+    this.lastOutput = undefined;
+    this.preferPicker = false;
+    this.switching = false;
+  }
+
+  private unobserveOutput(): void {
+    this.unobserveRenderer();
+    try {
+      this.routing?.off('availableDeviceChange', this.onAvailableChange);
+    } catch {
+      hilog.debug(0x0, TAG, 'Call device observer already released');
+    }
+    this.routing = undefined;
+    this.callOutputUsage = undefined;
+    this.builtIns = [];
+  }
+
+  private builtInPair(): audio.DeviceType[] {
+    if (!this.routing || this.callOutputUsage === undefined) return [];
+    try {
+      const devices = this.routing.getAvailableDevices(this.callOutputUsage);
+      if (devices.length === 2 && devices.some((device) => voiceDeviceKind(device.deviceType) === '听筒') &&
+        devices.some((device) => voiceDeviceKind(device.deviceType) === '扬声器')) {
+        return devices.map((device) => device.deviceType);
+      }
+    } catch (error) {
+      hilog.info(0x0, TAG, 'Call device query failed code=%{public}d', (error as BusinessError).code);
+    }
+    return [];
+  }
+
+  private currentOutput(): audio.AudioDeviceDescriptor | undefined {
+    try {
+      return this.callRenderer?.getCurrentOutputDevicesSync()[0];
+    } catch (error) {
+      hilog.debug(0x0, TAG, 'Renderer output unavailable code=%{public}d', (error as BusinessError).code);
+      return undefined;
+    }
+  }
+
+  async switchBuiltInOutput(): Promise<string> {
+    const renderer = this.callRenderer;
+    if (this.switching || this.previous.phoneOutput === undefined) return '';
+    if (!renderer) return '通话播放尚未就绪';
+    this.builtIns = this.builtInPair();
+    this.refresh();
+    const active = this.previous.outputType;
+    const target = this.builtIns.find((type) => type !== active);
+    if (!this.previous.quickSwitch || target === undefined || active === undefined) {
+      return this.previous.pickerType ? '播放设备已变化，请重新选择' : '通话设备选择暂不可用，请使用系统声音面板';
+    }
+    // setDefaultOutputDevice cannot override a headset. Only request it for the built-in pair.
+    this.switching = true;
+    hilog.info(0x0, TAG, 'Switch output target=%{public}d active=%{public}d', target, active);
+    try {
+      await renderer.setDefaultOutputDevice(target);
+      if (this.callRenderer !== renderer) return '';
+      // The device callback can arrive either before or after the setter resolves.
+      if (this.previous.outputType !== target) this.refresh();
+      if (this.previous.outputType !== target) {
+        await new Promise<void>((resolve) => { setTimeout(resolve, OUTPUT_CONFIRM_MS); });
+        if (this.callRenderer !== renderer) return '';
+        if (this.previous.outputType !== target) this.refresh();
+      }
+      hilog.info(0x0, TAG, 'Switch output target=%{public}d active=%{public}d code=0', target,
+        this.previous.outputType ?? -1);
+      if (this.previous.outputType === target) return '';
+      // An accepted default can be deferred until an accessory disconnects. Undo it.
+      hilog.warn(0x0, TAG, 'Unconfirmed output, restore target=%{public}d', active);
+      await renderer.setDefaultOutputDevice(active);
+    } catch (error) {
+      hilog.warn(0x0, TAG, 'Switch output target=%{public}d active=%{public}d code=%{public}d', target,
+        this.previous.outputType ?? -1, (error as BusinessError).code);
+    } finally {
+      if (this.callRenderer === renderer) this.switching = false;
+    }
+    if (this.callRenderer !== renderer) return '';
+    this.preferPicker = true;
+    this.refresh();
+    return this.previous.pickerType ? '未能切换播放设备，请再次点击选择' : '未能切换播放设备，请使用系统声音面板';
   }
 
   private unobserveFocus(): void {
@@ -338,13 +490,20 @@ export class VoiceAudioRoute {
     this.refresh();
   }
 
-  private syncSession(usage?: audio.StreamUsage, source?: audio.SourceType): void {
-    const context = this.context;
-    const hangUp = this.onHangUp;
+  private resolvePickerType(usage?: audio.StreamUsage, source?: audio.SourceType): 'audio' | 'voice_call' | undefined {
+    // The native renderer is created for voice communication even when stream IDs are unavailable.
+    if (this.mode === 'native-voip') return 'voice_call';
     const pickerType = usage !== undefined && usage !== audio.StreamUsage.STREAM_USAGE_UNKNOWN
       ? (isCallUsage(usage) ? 'voice_call' : 'audio')
       : (source === audio.SourceType.SOURCE_TYPE_VOICE_COMMUNICATION ? 'voice_call' :
         (source === audio.SourceType.SOURCE_TYPE_MIC ? 'audio' : this.pickerType));
+    return pickerType;
+  }
+
+  private syncSession(usage?: audio.StreamUsage, source?: audio.SourceType): void {
+    const context = this.context;
+    const hangUp = this.onHangUp;
+    const pickerType = this.resolvePickerType(usage, source);
     if (context === undefined || hangUp === undefined || pickerType === undefined || this.opening !== undefined ||
       this.pickerType === pickerType || this.failedPickerType === pickerType) return;
     this.opening = this.openSession(context, pickerType, hangUp).finally(() => {
@@ -446,16 +605,18 @@ export class VoiceAudioRoute {
     })();
   }
 
-  refresh(): void {
+  refresh(changedOutput?: audio.AudioDeviceDescriptor): void {
     const streams = this.streamManager;
     if (this.context === undefined) return;
     const next = new VoiceRouteStatus();
     const isPc = deviceInfo.deviceType === '2in1';
     const nativeVoip = this.mode === 'native-voip';
     next.acousticEchoCancelerSupported = this.acousticEchoCancelerSupported;
-    next.pickerType = this.pickerType;
+    next.pickerType = !nativeVoip || supportsApi(12, 'SystemCapability.Multimedia.AVSession.AVCast') ?
+      this.pickerType : undefined;
     next.independentInput = isPc && supportsApi(20, 'SystemCapability.Multimedia.AVSession.AVInputCast');
-    let outputDevice: audio.AudioDeviceDescriptor | undefined;
+    let outputDevice = changedOutput ?? this.currentOutput();
+    if (outputDevice && this.callRenderer) this.lastOutput = outputDevice;
     let activeUsage: audio.StreamUsage | undefined;
     try {
       if (streams !== undefined && (nativeVoip || this.renderersBefore !== undefined)) {
@@ -467,8 +628,7 @@ export class VoiceAudioRoute {
         activeUsage = renderer?.rendererInfo.usage;
         this.lastUsage = activeUsage ?? this.lastUsage;
         next.usage = this.lastUsage;
-        outputDevice = renderer?.deviceDescriptors[0];
-        next.output = voiceDeviceName(outputDevice);
+        outputDevice = outputDevice ?? renderer?.deviceDescriptors[0];
       }
       if (streams !== undefined && (nativeVoip || this.capturersBefore !== undefined)) {
         const candidates = streams.getCurrentAudioCapturerInfoArraySync().filter((info) =>
@@ -487,6 +647,14 @@ export class VoiceAudioRoute {
     } catch (error) {
       hilog.debug(0x0, TAG, 'Audio route refresh unavailable, code=%{public}d', (error as BusinessError).code);
     }
+    outputDevice = outputDevice ?? this.lastOutput;
+    next.output = voiceDeviceName(outputDevice);
+    next.outputType = outputDevice?.deviceType;
+    if (nativeVoip && deviceInfo.deviceType === 'phone') {
+      next.phoneOutput = voiceDeviceKind(next.outputType);
+      next.quickSwitch = next.outputType !== undefined && this.builtIns.includes(next.outputType) &&
+        (!this.preferPicker || !next.pickerType) && supportsApi(12, 'SystemCapability.Multimedia.Audio.Renderer');
+    }
     this.publish(next);
     this.syncSession(next.usage, next.source);
   }
@@ -495,12 +663,14 @@ export class VoiceAudioRoute {
     const previous = this.previous;
     if (next.usage === previous.usage && next.source === previous.source && next.input === previous.input &&
       next.output === previous.output && next.pickerType === previous.pickerType &&
+      next.outputType === previous.outputType && next.phoneOutput === previous.phoneOutput &&
+      next.quickSwitch === previous.quickSwitch &&
       next.independentInput === previous.independentInput && next.mediaInput === previous.mediaInput &&
       next.voipStreams === previous.voipStreams &&
       next.acousticEchoCancelerSupported === previous.acousticEchoCancelerSupported) return;
     this.previous = next;
-    hilog.info(0x0, TAG, 'Route observation usage=%{public}d source=%{public}d inputKnown=%{public}d outputKnown=%{public}d',
-      next.usage ?? -1, next.source ?? -1, next.input.length > 0 ? 1 : 0, next.output.length > 0 ? 1 : 0);
+    hilog.info(0x0, TAG, 'Route usage=%{public}d source=%{public}d active=%{public}d quick=%{public}d',
+      next.usage ?? -1, next.source ?? -1, next.outputType ?? -1, next.quickSwitch ? 1 : 0);
     this.onChange?.(next);
   }
 
@@ -532,6 +702,7 @@ export class VoiceAudioRoute {
     this.context = undefined;
     this.onChange = undefined;
     this.onFocus = undefined;
+    this.unobserveOutput();
     this.unobserveFocus();
     this.onHangUp = undefined;
     this.onToggleMute = undefined;

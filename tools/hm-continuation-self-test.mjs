@@ -231,6 +231,7 @@ function testContinuationCoordinatorLifecycle() {
   storage.set('oopzInCall', true);
   storage.set('oopzCallMuted', true);
   storage.set('oopzCallSpeakerMuted', true);
+  storage.set('oopzCallOutput', 'private headset name');
   cc.syncActiveContinuationContext('browse_area', 'browse_ch', '浏览房', 't1');
   const callSnap = source.captureSnapshot(now);
   assert.equal(callSnap.areaId, 'call_area');
@@ -248,6 +249,7 @@ function testContinuationCoordinatorLifecycle() {
   assert.equal(want600[cc.CONTINUATION_SOURCE_EXIT_KEY], true);
   const want601 = { version: 601 };
   assert.equal(source.handleSourceContinue(want601), cc.CONTINUATION_RESULT_AGREE);
+  assert.doesNotMatch(JSON.stringify(want601), /private headset name|outputType|deviceAddress/);
 
   // Reject incoming wantParam carrying forbidden secret key.
   assert.equal(source.handleSourceContinue({ jwtToken: 'should-not-exist' }), cc.CONTINUATION_RESULT_REJECT);
@@ -472,6 +474,19 @@ async function testContinuationLaunch() {
   await page.work;
   warm({ handoffId: 'warm' });
   assert.equal(joins.length, 2);
+  Object.assign(page, { state: callState.CONNECTED, callAreaId: area.areaId, callChannelId: channel.channelId,
+    muted: false, speakerMuted: false });
+  const changes = [];
+  Object.assign(page.voice, {
+    toggleMicrophone: () => changes.push('mic'),
+    toggleSpeaker: () => changes.push('playbackMute'),
+    refreshRoute: () => changes.push('localOutput')
+  });
+  warm({ handoffId: 'same-rtc' });
+  await page.work;
+  assert.deepEqual(changes, ['mic', 'playbackMute', 'localOutput'], 'restore mute, re-read local route without switching');
+  assert.equal(joins.length, 2);
+  page.state = callState.IDLE;
   warm({ handoffId: 'missing', channelId: 'unknown' });
   await page.work;
   assert.equal(notices.length, 1);
