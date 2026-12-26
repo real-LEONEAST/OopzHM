@@ -10,6 +10,7 @@ import { supportsApi } from '../common/PlatformCompat';
 import { resolveIsDark } from '../common/Theme';
 import { DEFAULT_VOICE_MODE, resolveVoiceMode, VoiceMode } from '../common/VoiceMode';
 import { chatClientMessageKey, OopzSession } from '../oopz/OopzSession';
+import { DiscoveryArea, joinedArea } from '../oopz/OopzDiscovery';
 import { OopzCredStore } from '../oopz/OopzCredStore';
 import { UnreadPersistence } from './UnreadPersistence';
 import {
@@ -67,6 +68,9 @@ export class AppStore {
   readonly ws: OopzWsClient = new OopzWsClient();
   selfProfile?: OopzPersonInfo;
   areas: OopzArea[] = [];
+  readonly areaMemberIds = new Map<string, string[]>();
+  private readonly departedAreas = new Set<string>();
+  private membershipBusy: boolean = false;
   channels: OopzVoiceChannel[] = [];
   readonly channelsByArea: Map<string, OopzVoiceChannel[]> = new Map<string, OopzVoiceChannel[]>();
   readonly areaDetailById: Map<string, OopzAreaDetail> = new Map<string, OopzAreaDetail>();
@@ -545,7 +549,8 @@ export class AppStore {
   private persistUnread(personUid: string, message: OopzChatMessage): void {
     const messageId = message.messageId || chatClientMessageKey(message);
     if (this.unreadPersistence === undefined || personUid.length === 0 || messageId.length === 0) return;
-    this.unreadPersistence.recordUnread(personUid, message.channelId, messageId, message.timestampMs).catch(() => {});
+    this.unreadPersistence.recordUnread(personUid, message.channelId, messageId, message.timestampMs,
+      message.areaId).catch(() => {});
   }
 
   private persistRead(personUid: string, channelId: string): void {
@@ -555,7 +560,7 @@ export class AppStore {
     if (latest === undefined) return;
     const messageId = latest.messageId || chatClientMessageKey(latest);
     if (messageId.length === 0) return;
-    this.unreadPersistence.markRead(personUid, channelId, latest.timestampMs, messageId).catch(() => {});
+    this.unreadPersistence.markRead(personUid, channelId, latest.timestampMs, messageId, latest.areaId).catch(() => {});
   }
 
   logout(): Promise<void> {
@@ -577,6 +582,8 @@ export class AppStore {
     this.session.clearCred();
     this.selfProfile = undefined;
     this.areas = [];
+    this.areaMemberIds.clear();
+    this.departedAreas.clear();
     this.channels = [];
     this.channelsByArea.clear();
     this.selectedChannelArea = '';
@@ -636,18 +643,111 @@ export class AppStore {
 
   async loadAreas(): Promise<OopzArea[]> {
     const cred = this.session.getCred();
+    const previous = this.areas;
     const areas = await this.session.areas();
     if (this.session.getCred() !== cred) return [];
-    this.areas = areas;
-    if (cred !== undefined) {
-      const areaIds = this.areas.map((a: OopzArea): string => a.areaId);
-      this.ws.start(cred, areaIds);
-    }
+    if (cred && previous === this.areas) this.setAreas(cred, areas);
     return this.areas;
   }
 
-  async loadChannels(areaId: string): Promise<OopzVoiceChannel[]> {
+  private setAreas(cred: OopzCred, areas: OopzArea[]): void {
+    this.areas = areas;
+    for (const area of areas) this.departedAreas.delete(area.areaId);
+    this.ws.start(cred, areas.map((area: OopzArea): string => area.areaId));
+  }
+
+  private checkMembershipSession(cred: OopzCred): void {
+    if (this.logoutWork || this.session.getCred() !== cred) throw new Error('Oopz 会话已切换');
+  }
+
+  async enterArea(area: DiscoveryArea): Promise<void> {
+    const cred = this.session.getCred();
+    if (!cred || this.logoutWork || this.membershipBusy) throw new Error('请稍后再试');
+    this.membershipBusy = true;
+    const id = area.areaId;
+    try {
+      await this.session.enterArea(id);
+      this.checkMembershipSession(cred);
+      this.departedAreas.delete(id);
+      // Enter has committed. A failed secondary read should not require a second join.
+      await this.readAreaChannels(id, false).catch(() => undefined);
+      this.checkMembershipSession(cred);
+      const detail = await this.loadAreaDetail(id, true).catch(() => undefined);
+      this.checkMembershipSession(cred);
+      const page = await this.admin.getAreaMembers(id, 0, 50).catch(() => undefined);
+      this.checkMembershipSession(cred);
+      const refreshed = await this.session.areas().catch(() => this.areas);
+      this.checkMembershipSession(cred);
+      const areas = refreshed.filter((item: OopzArea): boolean => !this.departedAreas.has(item.areaId));
+      if (!joinedArea(id, areas)) {
+        if (detail?.subscribed === false) throw new Error('尚未加入该域，请检查加入条件');
+        // Subscription list replication can lag behind enter. Preserve the exact target ID.
+        const fallback: OopzArea = { areaId: id, name: detail?.name || area.name, code: detail?.code || area.code,
+          avatar: detail?.avatar || area.avatar, banner: detail?.banner || area.banner, owner: '', level: 0 };
+        areas.push(joinedArea(id, this.areas) ?? fallback);
+      }
+      this.setAreas(cred, areas);
+      if (page) {
+        const ids = page.members.map((member): string => member.uid);
+        this.areaMemberIds.set(id, ids);
+        this.ensurePersons(ids).catch(() => {});
+      }
+    } finally {
+      this.membershipBusy = false;
+    }
+  }
+
+  async quitArea(id: string): Promise<void> {
+    const cred = this.session.getCred();
+    const area = joinedArea(id, this.areas);
+    if (!cred || !area || this.logoutWork || this.membershipBusy) throw new Error('请稍后再试');
+    if (area.owner === cred.personUid || this.getAreaDetail(id)?.isOwner) throw new Error('域主无法直接退出域');
+    this.membershipBusy = true;
+    try {
+      await this.session.quitArea(id);
+      if (this.session.getCred() !== cred) return;
+      this.departedAreas.add(id);
+      this.setAreas(cred, this.areas.filter((item: OopzArea): boolean => item.areaId !== id));
+      const channels = new Set<string>();
+      for (const channel of this.channelsByArea.get(id) ?? []) channels.add(channel.channelId);
+      this.messagesByChannel.forEach((messages: OopzChatMessage[], channel: string): void => {
+        if (messages.some((message: OopzChatMessage): boolean => message.areaId === id)) channels.add(channel);
+      });
+      this.latestChannelRead.delete(id);
+      this.channelsByArea.delete(id);
+      this.channelGroupsByArea.delete(id);
+      this.areaDetailById.delete(id);
+      this.areaMemberIds.delete(id);
+      if (this.selectedChannelArea === id) {
+        this.selectedChannelArea = '';
+        this.channels = [];
+      }
+      for (const channel of channels) {
+        this.membersByChannel.delete(channel);
+        this.messagesByChannel.delete(channel);
+        this.chatByIdentity.delete(channel);
+        this.unreadChatByChannel.delete(channel);
+        this.recalledIds.delete(channel);
+      }
+      if (this.unreadPersistence) {
+        const removed = await this.unreadPersistence.clearArea(cred.personUid, id, channels).catch((): string[] => []);
+        if (this.session.getCred() === cred) {
+          for (const channel of removed) this.unreadChatByChannel.delete(channel);
+        }
+      }
+    } finally {
+      this.membershipBusy = false;
+    }
+  }
+
+  async loadChannels(areaId: string, useCached: boolean = false): Promise<OopzVoiceChannel[]> {
     this.selectedChannelArea = areaId;
+    const cached = this.channelsByArea.get(areaId);
+    if (useCached && cached) {
+      this.channels = cached;
+      await this.loadAreaPresence(areaId, cached);
+      return cached;
+    }
     return (await this.readAreaChannels(areaId)).channels;
   }
 
@@ -661,7 +761,7 @@ export class AppStore {
     const cred = this.session.getCred();
     try {
       const map = await this.session.channelMembers(areaId, ids);
-      if (this.session.getCred() !== cred) return;
+      if (this.session.getCred() !== cred || this.departedAreas.has(areaId)) return;
       const uids = new Set<string>();
       for (const cid of ids) {
         const list = map.get(cid) ?? [];
@@ -686,7 +786,7 @@ export class AppStore {
     const cred = this.session.getCred();
     const previous = before ? undefined : new Set<OopzChatMessage>(this.messagesByChannel.get(channelId) ?? []);
     const fetched = await this.session.getChannelMessages(areaId, channelId, 30, before);
-    if (this.session.getCred() !== cred) return [];
+    if (this.session.getCred() !== cred || this.departedAreas.has(areaId)) return [];
     const current = this.messagesByChannel.get(channelId) ?? [];
     const fetchedIds = new Set<string>(fetched.map((msg: OopzChatMessage): string => msg.messageId));
     const existing = previous === undefined ? current : current.filter((msg: OopzChatMessage): boolean =>
@@ -695,7 +795,8 @@ export class AppStore {
     const senderUids: string[] = [];
     for (const msg of merged) {
       senderUids.push(msg.senderUid);
-      if (msg.reference) senderUids.push(msg.reference.senderUid);
+      if (msg.mentionList) senderUids.push(...msg.mentionList);
+      if (msg.reference) senderUids.push(msg.reference.senderUid, ...(msg.reference.mentionList ?? []));
     }
     await this.ensurePersons(senderUids);
     if (this.session.getCred() !== cred) return [];
@@ -711,11 +812,15 @@ export class AppStore {
       const acknowledged = this.chatByIdentity.get(channelId)?.get(clientKey);
       if (acknowledged?.messageId) return acknowledged;
     }
+    if (options?.mentions?.isMentionAll) {
+      await this.requireFreshPrivilege(areaId, OopzPrivilege.MENTION_ALL, '提及全体成员');
+    }
+    if (this.session.getCred() !== cred || this.departedAreas.has(areaId)) throw new Error('当前会话或域已变更');
     if (options?.reference && this.isChatMessageRecalled(channelId, options.reference.messageId)) {
       throw new Error('引用的消息已撤回，请取消引用后再发送');
     }
     const sent = await this.session.sendChannelMessage(areaId, channelId, text, options);
-    if (this.session.getCred() !== cred) return sent;
+    if (this.session.getCred() !== cred || this.departedAreas.has(areaId)) return sent;
     const result = this.appendMessage(channelId, sent);
     this.notifyChatAppend(channelId, sent, result);
     return sent;
@@ -834,10 +939,9 @@ export class AppStore {
 
   private async handleIncomingMessage(message: OopzChatMessage): Promise<void> {
     const cred = this.session.getCred();
-    if (message.senderUid.length > 0) {
-      await this.ensurePersons([message.senderUid]);
-    }
-    if (this.session.getCred() !== cred) return;
+    if (this.departedAreas.has(message.areaId)) return;
+    await this.ensurePersons([message.senderUid].concat(message.mentionList ?? []));
+    if (this.session.getCred() !== cred || this.departedAreas.has(message.areaId)) return;
     const channelId = message.channelId;
     const clientKey = chatClientMessageKey(message);
     const unreadKey = message.messageId || clientKey;
@@ -852,8 +956,8 @@ export class AppStore {
     this.notifyChatAppend(channelId, message, result);
   }
 
-  private handleMessageRecall(_areaId: string, channelId: string, messageId: string): void {
-    if (!channelId || !messageId) return;
+  private handleMessageRecall(areaId: string, channelId: string, messageId: string): void {
+    if (!channelId || !messageId || this.departedAreas.has(areaId)) return;
     const ids = this.recalledIds.get(channelId) ?? new Set<string>();
     if (ids.has(messageId)) return;
     ids.add(messageId);
@@ -894,6 +998,7 @@ export class AppStore {
   }
 
   private async handleVoicePresence(event: VoicePresenceChange): Promise<void> {
+    if (this.departedAreas.has(event.areaId)) return;
     const cred = this.session.getCred();
     const existing = (this.membersByChannel.get(event.channelId) ?? []).slice();
     if (event.entered) {
@@ -922,7 +1027,7 @@ export class AppStore {
 
     try {
       const map = await this.session.channelMembers(event.areaId, [event.channelId]);
-      if (this.session.getCred() !== cred) return;
+      if (this.session.getCred() !== cred || this.departedAreas.has(event.areaId)) return;
       const fresh = map.get(event.channelId);
       if (fresh !== undefined) {
         this.membersByChannel.set(event.channelId, fresh);
@@ -970,7 +1075,7 @@ export class AppStore {
     }
     const cred = this.session.getCred();
     const detail = await this.admin.getAreaDetail(areaId);
-    if (this.session.getCred() !== cred) {
+    if (this.session.getCred() !== cred || this.departedAreas.has(areaId) || detail.areaId !== areaId) {
       throw new Error('Oopz 会话已切换');
     }
     this.areaDetailById.set(areaId, detail);
@@ -981,7 +1086,7 @@ export class AppStore {
     return (await this.readAreaChannels(areaId)).groups;
   }
 
-  private async readAreaChannels(areaId: string): Promise<AreaChannels> {
+  private async readAreaChannels(areaId: string, presence: boolean = true): Promise<AreaChannels> {
     const sequence = ++this.channelReadSequence;
     this.latestChannelRead.set(areaId, sequence);
     const groups = await this.admin.getChannelGroups(areaId);
@@ -999,12 +1104,12 @@ export class AppStore {
       this.channelGroupsByArea.set(areaId, groups);
       this.channelsByArea.set(areaId, flat);
       if (areaId === this.selectedChannelArea) this.channels = flat;
-      await this.loadAreaPresence(areaId, flat);
+      if (presence) await this.loadAreaPresence(areaId, flat);
     }
     return { groups: groups, channels: flat };
   }
 
-  private async requireStructurePrivilege(areaId: string, privilege: string, label: string): Promise<void> {
+  private async requireFreshPrivilege(areaId: string, privilege: string, label: string): Promise<void> {
     const detail = await this.loadAreaDetail(areaId, true);
     if (detail.areaId !== areaId || !hasAreaPrivilege(detail, privilege)) {
       throw new Error('缺少域权限：' + label + '（' + privilege + '）');
@@ -1024,38 +1129,38 @@ export class AppStore {
   }
 
   async createChannelGroup(areaId: string, name: string): Promise<void> {
-    await this.requireStructurePrivilege(areaId, OopzPrivilege.MANAGE_GROUP, '管理分类');
+    await this.requireFreshPrivilege(areaId, OopzPrivilege.MANAGE_GROUP, '管理分类');
     await this.admin.createChannelGroup(areaId, name);
     await this.refreshAfterStructureChange(areaId, 'group_create');
   }
 
   async renameChannelGroup(areaId: string, groupId: string, name: string): Promise<void> {
-    await this.requireStructurePrivilege(areaId, OopzPrivilege.MANAGE_GROUP, '管理分类');
+    await this.requireFreshPrivilege(areaId, OopzPrivilege.MANAGE_GROUP, '管理分类');
     await this.admin.renameChannelGroup(areaId, groupId, name);
     await this.refreshAfterStructureChange(areaId, 'group_update');
   }
 
   async deleteChannelGroup(areaId: string, groupId: string): Promise<void> {
-    await this.requireStructurePrivilege(areaId, OopzPrivilege.MANAGE_GROUP, '管理分类');
+    await this.requireFreshPrivilege(areaId, OopzPrivilege.MANAGE_GROUP, '管理分类');
     await this.admin.deleteChannelGroup(areaId, groupId);
     await this.refreshAfterStructureChange(areaId, 'group_delete');
   }
 
   async createChannel(options: CreateChannelOptions): Promise<CreateChannelResult> {
-    await this.requireStructurePrivilege(options.areaId, OopzPrivilege.MANAGE_CHANNEL, '管理频道');
+    await this.requireFreshPrivilege(options.areaId, OopzPrivilege.MANAGE_CHANNEL, '管理频道');
     const created = await this.admin.createChannel(options);
     await this.refreshAfterStructureChange(options.areaId, 'channel_create');
     return created;
   }
 
   async editChannel(options: EditChannelOptions): Promise<void> {
-    await this.requireStructurePrivilege(options.areaId, OopzPrivilege.MANAGE_CHANNEL, '管理频道');
+    await this.requireFreshPrivilege(options.areaId, OopzPrivilege.MANAGE_CHANNEL, '管理频道');
     await this.admin.editChannel(options);
     await this.refreshAfterStructureChange(options.areaId, 'channel_update');
   }
 
   async deleteChannel(areaId: string, channelId: string): Promise<void> {
-    await this.requireStructurePrivilege(areaId, OopzPrivilege.MANAGE_CHANNEL, '管理频道');
+    await this.requireFreshPrivilege(areaId, OopzPrivilege.MANAGE_CHANNEL, '管理频道');
     await this.admin.deleteChannel(areaId, channelId);
     this.messagesByChannel.delete(channelId);
     this.chatByIdentity.delete(channelId);
@@ -1139,7 +1244,7 @@ export class AppStore {
   }
 
   private handleChannelStructureChange(event: ChannelStructureEvent): void {
-    if (event.areaId.length === 0) {
+    if (event.areaId.length === 0 || this.departedAreas.has(event.areaId)) {
       return;
     }
     this.loadChannelGroups(event.areaId).then(() => {
@@ -1150,7 +1255,7 @@ export class AppStore {
   }
 
   private handleAreaOrRoleChange(event: AreaOrRoleChangeEvent): void {
-    if (event.areaId.length === 0) {
+    if (event.areaId.length === 0 || this.departedAreas.has(event.areaId)) {
       return;
     }
     this.areaDetailById.delete(event.areaId);

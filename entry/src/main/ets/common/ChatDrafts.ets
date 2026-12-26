@@ -49,6 +49,13 @@ export class ChatDrafts {
     this.drafts.clear();
   }
 
+  clearArea(areaId: string): void {
+    const prefix = '[' + JSON.stringify(areaId) + ',';
+    for (const key of Array.from(this.drafts.keys())) {
+      if (key.startsWith(prefix)) this.drafts.delete(key);
+    }
+  }
+
   size(): number {
     return this.drafts.size;
   }

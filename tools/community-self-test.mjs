@@ -115,7 +115,17 @@ async function testDiscovery() {
   const subscriptions = [{ areaId: 'a1', code: '12345' }];
   assert.equal(D.joinedArea('a1', subscriptions), subscriptions[0]);
   assert.equal(D.joinedArea(search[0].areaId, subscriptions), undefined, 'matching code does not grant access');
-  await assert.rejects(() => new D.UnconfiguredAreaJoinAdapter().join(search[0]), /暂不支持直接入域/);
+  const found = D.parseFoundArea({ status: true, data: {
+    id: 'a1', code: '', name: '新域', avatar: lobby.areaAvatar, banner: 'file://hidden'
+  } });
+  assert.equal(found.areaId, 'a1');
+  assert.equal(found.code, '');
+  assert.equal(found.avatar, lobby.areaAvatar);
+  assert.equal(found.banner, '');
+  for (const data of [true, null, 'true', [], {}, { id: '' }, { id: ' ' }, { id: 123 }, { id: '../bad' }]) {
+    assert.throws(() => D.parseFoundArea({ status: true, data, code: '200' }), /未找到匹配/);
+  }
+  assert.throws(() => D.parseFoundArea({ status: false, data: { id: 'a1' } }));
   const ids = ['a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7', 'a8'];
   const counts = D.parseAreasMentionUnread({ data: {
     a1: 2, a2: -1, a3: '2', a4: false, a5: 0, a6: 1.2, a7: Infinity, a8: {}, stranger: 4
@@ -202,7 +212,7 @@ function testMentions() {
   assert.equal(M.splitMentionRuns('@全体成员123', [], true)[0].isMention, false);
   assert.equal(M.splitMentionRuns('@u-alice', ['u-alice'], false)[0].isMention, true);
   assert.equal(M.sanitizeMentionDraft({ text: '@u-alice', mentionList: ['u-alice'], isMentionAll: false }, Number.NaN).cursor, 8);
-  assert.equal(M.insertMention({ text: '@ali rest', mentionList: [], isMentionAll: false }, candidates[0], 4).text, '@u-alice rest');
+  assert.equal(M.insertMention({ text: '@ali rest', mentionList: [], isMentionAll: false }, candidates[0], 4).text, '@Alice rest');
   const everyone = M.filterMentionCandidates([], '', { canMentionAll: true })[0];
   assert.equal(M.filterMentionCandidates([], '', { canMentionAll: false }).length, 0);
   assert.equal(M.filterMentionCandidates([{ uid: '全体成员', name: '假全体' }, { uid: 'x', name: null },
@@ -213,8 +223,8 @@ function testMentions() {
   const trigger = M.startMention('abcXYZ', 3);
   assert.equal(trigger.text, 'abc @ XYZ');
   const inserted = M.pickMention(trigger, candidates[0], trigger.cursor, false, false);
-  assert.equal(inserted.text, 'abc @u-alice XYZ');
-  assert.equal(inserted.cursor, 12);
+  assert.equal(inserted.text, 'abc @Alice XYZ');
+  assert.equal(inserted.cursor, 10);
   assert.equal(M.sanitizeMentionDraft({ ...inserted, text: 'abc XYZ' }).mentionList.length, 0);
   const tooLong = { ...trigger, text: ' '.repeat(M.CHAT_INPUT_LIMIT - 1) + '@' };
   assert.equal(M.pickMention(tooLong, candidates[0], tooLong.text.length, false, false), undefined);
@@ -237,6 +247,76 @@ function testMentions() {
   assert.equal(highlighted(), '@two', 'metadata refresh updates the same row');
 }
 
+function testWireMentions() {
+  const members = M.parseMentionMembers({ status: true, data: {
+    members: [null, true, {}, { uid: 1 }, { uid: 'All' }, { uid: 'bad uid' },
+      { uid: 'u1', roleInfos: [{ roleID: 'r' }], highlights: [{ highlightString: '<b>A</b>' }] },
+      { uid: 'u1' }, { uid: 'u2' }], total: 2, totalPage: 1
+  } });
+  assert.deepEqual([...members], ['u1', 'u2']);
+  for (const raw of [null, {}, { data: true }, { data: { members: {} } }, { status: false, data: { members: [] } }]) {
+    assert.throws(() => M.parseMentionMembers(raw));
+  }
+  const pick = (draft, uid, name) => {
+    const text = draft.text + '@';
+    return M.pickMention(M.editMentionDraft(draft, text, text.length), { uid, name, isAll: uid === '*' },
+      text.length, true, true);
+  };
+  const encode = (draft) => M.encodeMentions(draft.text, draft);
+  const ids = (draft) => Array.from(encode(draft).mentionList, ({ person }) => person);
+  const empty = { text: '  ', mentionList: [], isMentionAll: false };
+  const alice = pick(empty, 'u1', 'A Li');
+  const both = pick(alice, 'u2', '小明');
+  const draft = M.trimMentionDraft(pick(pick(both, 'u1', 'A Li'), '*', '全体成员'));
+  assert.equal(draft.text, '@A Li @小明 @A Li @全体成员');
+  assert.equal(encode(draft).content, '(met)u1(met) (met)u2(met) (met)u1(met) (met)All(met)');
+  assert.deepEqual(ids(draft), ['u1', 'u2']);
+  assert.equal(encode(draft).isMentionAll, true);
+  const edited = M.editMentionDraft(draft, draft.text.replace('小明', '小王'), 9);
+  assert.equal(encode(edited).content, '(met)u1(met) @小王 (met)u1(met) (met)All(met)');
+  assert.deepEqual(ids(edited), ['u1']);
+  const noAll = M.editMentionDraft(edited, edited.text.slice(0, -5), edited.text.length - 5);
+  assert.equal(encode(noAll).isMentionAll, false);
+  assert.deepEqual(ids(M.editMentionDraft(noAll, noAll.text.slice(6), 0)), ['u1']);
+  const same = M.trimMentionDraft(pick(alice, 'u2', 'A Li'));
+  assert.deepEqual(ids(M.editMentionDraft(same, '@A Li', 0)), ['u2']);
+  assert.deepEqual(ids(M.editMentionDraft(same, '@A Li', 5)), ['u1']);
+  assert.deepEqual(ids(M.editMentionDraft(same, '👋 ' + same.text, 3)), ['u1', 'u2']);
+  assert.equal(encode({ ...empty, text: '@全体成员' }).isMentionAll, false);
+  assert.throws(() => M.encodeMentions('(met)All(met)'));
+  assert.equal(M.encodeMentions('other', draft).mentionList.length, 0);
+  const { ChatDrafts, channelDraftKey } = load('common/ChatDrafts');
+  const drafts = new ChatDrafts();
+  const key = channelDraftKey('a1', 'c');
+  drafts.saveDraft(key, draft);
+  drafts.saveDraft(channelDraftKey('a10', 'c'), draft);
+  assert.equal(encode(drafts.restoreDraft(key)).content, encode(draft).content);
+  drafts.clearArea('a1');
+  assert.equal(drafts.restore(key), '');
+  assert.equal(drafts.size(), 1);
+  const name = (uid) => uid === 'u1' ? 'A Li' : undefined;
+  const wire = '(met)u1(met)\u{103200}(met)All(met) (met)nobody(met) https://example.com';
+  const { chatTextRuns, ChatMessageDataSource, chatReferenceView } = load('components/ChatMessageDataSource');
+  const runs = chatTextRuns(wire, [], false, name);
+  assert.deepEqual(Array.from(runs.filter((r) => r.isMention), (r) => r.text), ['@A Li', '@全体成员', '@成员']);
+  assert.equal(runs.filter((r) => r.oopzEmoji).length, 1);
+  assert.equal(runs.map((r) => r.text).join(''), '@A Li\u{103200}@全体成员 @成员 https://example.com');
+  for (const raw of ['(met)x(met)', '(met)(met)', '(met)bad uid(met)', '(met)tail']) {
+    assert.doesNotMatch(M.readableMentions(raw), /\(met\)/);
+  }
+  const message = { messageId: 'wire', senderUid: 'other', timestampMs: 2, content: wire,
+    mentionList: ['u1'], isMentionAll: true, attachments: [] };
+  const context = { selfUid: 'u1', findPerson: () => undefined, isRecalled: () => false };
+  const source = new ChatMessageDataSource();
+  source.update([message], context);
+  assert.match(source.getData(0).content.cleanText, /^@成员/);
+  context.findPerson = (uid) => name(uid) ? { name: name(uid) } : undefined;
+  source.update([message], context);
+  assert.match(source.getData(0).content.cleanText, /^@A Li/);
+  assert.doesNotMatch(chatReferenceView(message, false, context.findPerson).excerpt, /\(met\)/);
+  assert.match(S.searchMessages([message], { keyword: 'A Li', onlyMentionMe: true }, 'u1', name)[0].content, /^@A Li/);
+}
+
 async function testSearch() {
   const messages = [
     { messageId: 'm1', clientMessageId: '', areaId: 'a', channelId: 'c', senderUid: 'u1', content: '关于@全体成员的说明 @全体成员', timestampMs: 10, attachments: [], referenceMessageId: undefined },
@@ -256,30 +336,28 @@ async function testSearch() {
   await assert.rejects(() => new S.UnconfiguredServerSearchAdapter().search({ channelId: 'c', query: {} }));
 }
 
-async function testInvites() {
+function testInvites() {
+  assert.equal(I.parseInvite('12345').invite.kind, 'code');
   assert.equal(I.parseInvite('AB_cd-12').invite.code, 'AB_cd-12');
-  assert.equal(I.parseInvite('https://oopz.cn/invite/AB12cd').invite.code, 'AB12cd');
-  assert.equal(I.parseInvite('https://oopz.cn/i?code=QwEr12').invite.code, 'QwEr12');
-  assert.equal(I.parseInvite('HTTPS://oopz.cn/invite/AB12cd').invite.code, 'AB12cd');
+  assert.equal(I.parseInvite('https://oopz.cn/i/AB12cd').invite.code, 'AB12cd');
+  assert.equal(I.parseInvite('HTTPS://OOPZ.CN/i/AB12cd').invite.kind, 'url');
   for (const input of [
-    'https://evil.com@oopz.cn/invite/AB12cd',
-    'https://evil.com\\foo.oopz.cn/invite/AB12cd',
-    'https://.oopz.cn/invite/AB12cd',
-    'https://a..oopz.cn/invite/AB12cd',
-    'https://oopz.cn/invite/AB12cd\u0000',
-    'https://oopz.cn/invite/AB12cd '
-  ]) assert.equal(I.parseInvite(input).invite, undefined);
-  assert.equal(I.parseInvite('oopz://invite/AB12cd').invite, undefined, 'deep link without oopz.cn host is rejected');
-  assert.equal(I.parseInvite('oopz://oopz.cn/invite/AB12cd').invite.code, 'AB12cd');
-  assert.equal(I.parseInvite('https://oopz.cn:443/invite/AB12cd').invite.code, 'AB12cd');
-  await assert.rejects(() => new I.UnconfiguredInviteJoinAdapter().join({ code: 'AB12' }));
+    '', 'a'.repeat(129), ' 12345', '12&code=abc', 'http://oopz.cn/i/AB12cd', 'oopz://oopz.cn/i/AB12cd',
+    'https://evil.com@oopz.cn/i/AB12cd', 'https://oopz.cn@evil.com/i/AB12cd', 'https://oopz.cn:443/i/AB12cd',
+    'https://evil.com\\foo.oopz.cn/i/AB12cd', 'https://oopz.cn\\@evil.net/i/AB12cd',
+    'https://.oopz.cn/i/AB12cd', 'https://fake.oopz.cn/i/AB12cd', 'https://oopz.cn.evil.com/i/AB12cd',
+    'https://oopz.cn/i/AB12cd\u0000', 'https://oopz.cn/i/AB12cd ', 'https://oopz.cn/i/AB12cd\n',
+    'https://oopz.cn/i/AB12cd?code=evil', 'https://oopz.cn/i/AB12cd#test', 'https://oopz.cn/i/AB12c',
+    'https://oopz.cn/i/AB12cdx', 'https://oopz.cn/i/%2F123', 'https://oopz.cn/invite/AB12cd'
+  ]) assert.equal(I.parseInvite(input).invite, undefined, input);
 }
 
 await testUnread();
 await testDiscovery();
 testMentions();
+testWireMentions();
 await testSearch();
-await testInvites();
+testInvites();
 
 const root = resolve(fileURLToPath(new URL('../', import.meta.url)));
 for (const relative of [
@@ -289,6 +367,5 @@ for (const relative of [
   'entry/src/main/ets/oopz/OopzInvite.ets'
 ]) assert.ok(existsSync(join(root, relative)), relative + ' exists');
 const inviteSource = readFileSync(join(root, 'entry/src/main/ets/oopz/OopzInvite.ets'), 'utf8');
-assert.match(inviteSource, /尚未核实/);
 assert.doesNotMatch(inviteSource, /fetch\(|http\.request|\/api\//);
 console.log('community modules: unread persistence, discovery, cross search, mention badges, mentions, search and invites passed');
