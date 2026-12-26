@@ -37,6 +37,7 @@ export interface OopzAreaDetail {
   avatar: string;
   banner: string;
   isPublic: boolean;
+  subscribed?: boolean;
   isOwner: boolean;
   maxRole: number;
   roles: number[];
@@ -172,6 +173,8 @@ interface RawAreaInfoData {
   avatar?: string;
   banner?: string;
   isPublic?: boolean;
+  subscribed?: boolean;
+  isOwner?: boolean;
   roleList?: RawAreaRole[];
   areaRoleInfos?: RawAreaRoleInfos;
   homePageChannelId?: string;
@@ -526,7 +529,8 @@ export class OopzAreaAdmin {
       avatar: asStr(data.avatar),
       banner: asStr(data.banner),
       isPublic: data.isPublic === true,
-      isOwner: roleInfos.isOwner === true,
+      subscribed: typeof data.subscribed === 'boolean' ? data.subscribed : undefined,
+      isOwner: data.isOwner === true || roleInfos.isOwner === true,
       maxRole: typeof roleInfos.maxRole === 'number' ? roleInfos.maxRole : 0,
       roles: copyNumberArray(roleInfos.roles),
       privilegeKeys: copyStringArray(roleInfos.privilegeKeys),

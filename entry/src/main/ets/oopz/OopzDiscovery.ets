@@ -1,7 +1,6 @@
 import type { OopzArea } from './OopzSession';
 
 export const AREA_KEYWORD_LIMIT = 64;
-export const JOIN_UNAVAILABLE = '首次加入域接口待核实，暂不支持直接入域';
 
 export interface DiscoveryArea {
   areaId: string;
@@ -25,16 +24,6 @@ export interface DiscoveryHome {
   games: DiscoveryGame[];
   lobby: DiscoveryArea[];
   hot: DiscoveryArea[];
-}
-
-export interface AreaJoinAdapter {
-  join(area: DiscoveryArea): Promise<void>;
-}
-
-export class UnconfiguredAreaJoinAdapter implements AreaJoinAdapter {
-  async join(_area: DiscoveryArea): Promise<void> {
-    throw new Error(JOIN_UNAVAILABLE);
-  }
 }
 
 // Only the current account's subscriptions establish membership. A public code is not an area ID.
@@ -126,6 +115,17 @@ export function parseCrossAreas(raw: Object): DiscoveryArea[] {
   const rows = dataOf(raw)?.['areas'];
   if (!Array.isArray(rows)) throw new Error('无法读取域搜索结果');
   return areas(rows, true);
+}
+
+export function parseFoundArea(raw: Object): DiscoveryArea {
+  // An invalid invitation can return HTTP 200, status:true and data:true.
+  const row = dataOf(raw);
+  if (!row || typeof row['id'] !== 'string' || !discoveryId(row['id'])) {
+    throw new Error('未找到匹配的域或邀请链接');
+  }
+  const area = areas([row], true)[0];
+  area.avatar = discoveryImage(row['avatar']);
+  return area;
 }
 
 // Response schema is not guaranteed. Accept only an exact requested ID -> integer map.

@@ -13,12 +13,10 @@ import { extractAppId } from './OopzToken';
 import { normalizeChatText } from './OopzChatText';
 import {
   AREA_KEYWORD_LIMIT, discoveryId, DiscoveryArea, DiscoveryHome, parseAreasMentionUnread, parseCrossAreas,
-  parseDiscoveryHome
+  parseDiscoveryHome, parseFoundArea
 } from './OopzDiscovery';
-import { MentionDraft, sanitizeMentionDraft } from './OopzMentions';
-
-// Remain text-only until a real web send confirms the wire format and permission semantics.
-const VERIFIED_MENTION_PAYLOAD = false;
+import { parseInvite } from './OopzInvite';
+import { cleanMentionUid, encodeMentions, MentionDraft, parseMentionMembers, wireMentionRuns, WireMention } from './OopzMentions';
 
 const LOGIN_PATH: string = '/client/v1/login/v2/login';
 const SMS_SEND_CODE_PATH: string = '/client/v1/sms/v2/sendSmsCode';
@@ -104,6 +102,7 @@ export interface OopzUploadedChatImage extends OopzChatAttachment {
 }
 
 export interface OopzChatReference {
+  mentionList?: string[];
   messageId: string;
   senderUid: string;
   content: string;
@@ -449,7 +448,7 @@ interface SendMessagePayload {
   clientMessageId: string;
   timestamp: string;
   isMentionAll: boolean;
-  mentionList: string[];
+  mentionList: WireMention[];
   styleTags: string[];
   referenceMessageId: string | null;
   animated: boolean;
@@ -513,6 +512,7 @@ function parseTimestampMs(raw: string | number | undefined | null): number {
 
 export function toChatReference(message: OopzChatMessage): OopzChatReference {
   return {
+    mentionList: message.mentionList,
     messageId: message.messageId,
     senderUid: message.senderUid,
     content: message.content,
@@ -566,15 +566,23 @@ export function parseChatMessageRaw(item: ChatMessageRaw, areaFallback: string =
     });
   }
   const referenceId = asString(item.referenceMessageId);
-  const ids: string[] = [];
+  const ids = new Set<string>();
   if (Array.isArray(item.mentionList)) {
     for (const value of item.mentionList.slice(0, 100)) {
-      if (typeof value === 'string' && value.length <= 128) ids.push(value);
+      const uid = cleanMentionUid(typeof value === 'string' ? value : (value as WireMention)?.person);
+      if (uid) ids.add(uid);
+    }
+  }
+  let all = item.isMentionAll === true;
+  if (content.includes('(met)')) {
+    for (const run of wireMentionRuns(content)) {
+      if (run.mentionUid && ids.size < 100) ids.add(run.mentionUid);
+      if (run.isMentionAll) all = true;
     }
   }
   return {
-    mentionList: ids,
-    isMentionAll: item.isMentionAll === true,
+    mentionList: Array.from(ids),
+    isMentionAll: all,
     messageId: messageId,
     clientMessageId: asString(item.clientMessageId),
     areaId: asString(item.area) || asString(item.areaId) || areaFallback,
@@ -750,7 +758,7 @@ export class OopzSession {
   private async requestJson(path: string, method: string, body?: string,
     gateway: string = OOPZ_API_BASE): Promise<Object> {
     const result = await this.send(path, method, body, gateway);
-    hilog.info(0x0, TAG, 'api %{public}s %{public}s -> %{public}d', method, path, result.status);
+    hilog.info(0x0, TAG, 'api %{public}s %{public}s -> %{public}d', method, path.split('?')[0], result.status);
     let parsed: Object | undefined = undefined;
     if (result.text.length > 0) {
       try {
@@ -770,13 +778,12 @@ export class OopzSession {
       }
       throw new Error('Oopz 请求失败：' + detail);
     }
-    if (parsed === undefined) {
+    if (parsed === undefined || parsed === null) {
       throw new Error('Oopz 返回了无效数据');
     }
     const envelope = parsed as OopzEnvelope;
     if (envelope.status === false) {
-      const msg = envelope.message !== undefined ? envelope.message : envelope.msg;
-      throw new Error(msg !== undefined && msg.length > 0 ? msg : 'Oopz 拒绝了请求');
+      throw new Error(this.responseMessage(envelope) || 'Oopz 拒绝了请求');
     }
     return parsed;
   }
@@ -1016,6 +1023,56 @@ export class OopzSession {
     const raw = await this.requestJson('/uni/search/v1/cross', 'POST', body, OOPZ_LEGACY_GATEWAY);
     if (this.getCred() !== cred) throw new Error('Oopz 会话已切换');
     return parseCrossAreas(raw);
+  }
+
+  private async communityRequest(path: string, method: string, body?: string): Promise<Object> {
+    const cred = this.requireCred();
+    const raw = await this.requestJson(path, method, body, OOPZ_LEGACY_GATEWAY);
+    if (this.getCred() !== cred) throw new Error('Oopz 会话已切换');
+    return raw;
+  }
+
+  async generateInvite(areaId: string): Promise<string> {
+    if (!discoveryId(areaId)) throw new Error('无效的域 ID');
+    const path = '/uni/invite/v1/generate?area=' + encodeURIComponent(areaId) + '&channel=&talkRoomId=';
+    const raw = await this.communityRequest(path, 'POST', JSON.stringify({ area: areaId, channel: '', talkRoomId: '' }));
+    const data = (raw as Record<string, Object>)['data'] as Record<string, Object>;
+    const link = data?.['url'];
+    if (typeof link !== 'string' || parseInvite(link).invite?.kind !== 'url') throw new Error('未获取到有效邀请链接');
+    return link;
+  }
+
+  async findArea(input: string): Promise<DiscoveryArea> {
+    const result = parseInvite(input);
+    if (!result.invite) throw new Error(result.error);
+    const path = '/client/v1/area/v1/find?code=' + encodeURIComponent(result.invite.code) +
+      '&isInviteCode=' + String(result.invite.kind === 'url');
+    return parseFoundArea(await this.communityRequest(path, 'GET'));
+  }
+
+  async enterArea(areaId: string): Promise<boolean> {
+    if (!discoveryId(areaId)) throw new Error('无效的域 ID');
+    const path = '/client/v1/area/v1/enter?area=' + encodeURIComponent(areaId) + '&recover=false';
+    const raw = await this.communityRequest(path, 'POST', JSON.stringify({ area: areaId, recover: false }));
+    const env = raw as Record<string, Object>;
+    const joined = (env['data'] as Record<string, Object>)?.['joined'];
+    if (env['status'] !== true || typeof joined !== 'boolean') throw new Error('未能确认入域结果，请刷新域列表');
+    // false means the caller was not a member before this successful request.
+    return joined;
+  }
+
+  async quitArea(areaId: string): Promise<void> {
+    if (!discoveryId(areaId)) throw new Error('无效的域 ID');
+    const raw = await this.communityRequest('/client/v1/area/v1/quit?area=' + encodeURIComponent(areaId), 'DELETE');
+    const env = raw as Record<string, Object>;
+    if (env['status'] !== true || env['data'] !== true) throw new Error('未能确认退域结果，请刷新域列表');
+  }
+
+  async mentionMembers(areaId: string, channelId: string, keyword: string): Promise<string[]> {
+    if (!discoveryId(areaId) || !discoveryId(channelId) || keyword.length > 64) throw new Error('无效的成员搜索条件');
+    const path = '/area/v3/search/mentionMembers?area=' + encodeURIComponent(areaId) +
+      '&channel=' + encodeURIComponent(channelId) + '&keyword=' + encodeURIComponent(keyword) + '&page=1';
+    return parseMentionMembers(await this.communityRequest(path, 'GET'));
   }
 
   async areasMentionUnread(areaIds: string[]): Promise<Map<string, number>> {
@@ -1337,13 +1394,12 @@ export class OopzSession {
     const clientMessageId = options?.clientMessageId ?? newChatClientMessageId();
     const reference = options?.reference;
     const image = options?.image;
-    let content = text;
+    const mentions = encodeMentions(text, options?.mentions);
+    let content = mentions.content;
     if (image !== undefined) {
       const marker = '![IMAGEw' + image.width + 'h' + image.height + '](' + image.fileKey + ')';
-      content = text ? text + '\n' + marker : marker;
+      content = content ? content + '\n' + marker : marker;
     }
-    const mentions = options?.mentions && options.mentions.text === text
-      ? sanitizeMentionDraft(options.mentions) : undefined;
     const body: SendMessageBody = {
       message: {
         area: areaId,
@@ -1353,8 +1409,8 @@ export class OopzSession {
         content: content,
         clientMessageId: clientMessageId,
         timestamp: String(nowUs),
-        isMentionAll: VERIFIED_MENTION_PAYLOAD && mentions?.isMentionAll === true,
-        mentionList: VERIFIED_MENTION_PAYLOAD && mentions ? mentions.mentionList : [],
+        isMentionAll: mentions.isMentionAll,
+        mentionList: mentions.mentionList,
         styleTags: [],
         referenceMessageId: reference?.messageId ?? null,
         animated: false,
@@ -1363,10 +1419,7 @@ export class OopzSession {
         attachments: image ? [image] : []
       }
     };
-    let path = '/im/session/v2/sendGimMessage';
-    if (image) {
-      path += '?a=' + encodeURIComponent(areaId) + '&c=' + encodeURIComponent(channelId);
-    }
+    const path = '/im/session/v2/sendGimMessage?a=' + encodeURIComponent(areaId) + '&c=' + encodeURIComponent(channelId);
     let raw: Object;
     try {
       raw = await this.requestJson(path, 'POST', JSON.stringify(body));
@@ -1390,8 +1443,8 @@ export class OopzSession {
       channelId: channelId,
       senderUid: cred.personUid,
       content: content,
-      mentionList: mentions?.mentionList,
-      isMentionAll: mentions?.isMentionAll,
+      mentionList: mentions.mentionList.map((member: WireMention): string => member.person),
+      isMentionAll: mentions.isMentionAll,
       timestampMs: tsRaw !== undefined ? parseTimestampMs(tsRaw) : nowMs,
       attachments: image ? [image] : [],
       referenceMessageId: reference?.messageId,
