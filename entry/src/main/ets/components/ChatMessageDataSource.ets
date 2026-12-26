@@ -42,9 +42,23 @@ export interface ChatMessageContext {
   isRecalled: (messageId: string) => boolean;
 }
 
+const IMAGE_EXTENSION = /\.(jpe?g|png|webp|gif|bmp|heic|heif|svg)$/i;
+const NON_IMAGE_EXTENSION = /\.(pdf|zip|rar|7z|tar|gz|txt|log|json|xml|csv|md|docx?|xlsx?|pptx?|mp4|mov|mkv|avi|mp3|wav|flac|apk|hap|exe|dmg)$/i;
+
+function bareAttachmentPath(value: string): string {
+  return value.trim().split('?')[0].split('#')[0].trim();
+}
+
 export function isChatImage(attachment: OopzChatAttachment): boolean {
-  const kind = attachment.attachmentType.toUpperCase();
-  return attachment.url.trim().length > 0 && (kind === 'IMAGE' || kind === 'RAWIMAGE' || kind.startsWith('IMAGE/'));
+  const url = attachment.url.trim();
+  if (url.length === 0) return false;
+  const kind = attachment.attachmentType.trim().toUpperCase();
+  const explicitImage = kind === 'IMAGE' || kind === 'RAWIMAGE' || kind.startsWith('IMAGE/');
+  const declaration = bareAttachmentPath(attachment.displayName);
+  const path = bareAttachmentPath(url);
+  if (NON_IMAGE_EXTENSION.test(declaration) || NON_IMAGE_EXTENSION.test(path)) return false;
+  if (kind.length > 0) return explicitImage;
+  return IMAGE_EXTENSION.test(declaration) || IMAGE_EXTENSION.test(path);
 }
 
 export function chatMessageExcerpt(text: string, attachments: OopzChatAttachment[]): string {

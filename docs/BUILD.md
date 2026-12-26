@@ -1,6 +1,6 @@
 # OopzHM 构建与联调
 
-OopzHM 是鸿蒙原生客户端，启动后可直接登录 Oopz、浏览域和频道，并用声网鸿蒙 SDK 收发语音。`tools/` 下的 Node 服务用于本地协议联调和授权登录评估；需要使用官方网页时，点 **Oopz 网页登录与通话**。
+OopzHM 是鸿蒙原生客户端，启动后可在原生登录页使用官方扫码、短信验证码或手机号密码三种方式登录 Oopz，浏览域和频道，并用声网鸿蒙 SDK 收发语音。`tools/` 下的 Node 脚本用于逻辑自检、本地语音实验室和历史联调工具；旧网页入口只在 `mate90Emulator` 语音实验室与兼容路径保留，不再是主登录流程。
 
 ## 从 Git 新检出后准备构建
 
@@ -42,7 +42,7 @@ if (-not (Test-Path -LiteralPath 'entry/src/main/ets/oopz/OopzKeyMaterial.ets'))
 
 ## Oopz 原频道联调
 
-应用首页是原生选房。原生联调使用电脑端 Node 的会话，设备填写 Node 显示的配对码。**Oopz 网页登录与通话** 提供官方网页入口，网页会话由 ArkWeb 管理。
+应用首页是原生页面。当前客户端已内置原生登录、选域、文字聊天和语音能力，不再要求设备输入电脑端 Node 的配对码；下列 Node 桥接工具与说明仅作为历史联调方式保留，用于对照旧协议行为或排查兼容问题。旧网页页面 `pages/Index` 仅在 mate90Emulator 语音实验室（`oopzAudioLab index-local`）等兼容路径加载。
 
 ### 原生授权登录评估
 
@@ -98,12 +98,12 @@ HiLog 的 `OopzVoiceTest` 和 `OopzNativeWebMic` 标签记录通话任务与采�
 
 关闭进站活动弹窗后，点左下角加号上方的头像进入域，显示频道列表后双击语音频道。后续优先在目标区域截取图标并匹配。仅在唯一匹配时点击，并截取同一区域确认状态变化。频道名用局部文字识别。
 
-## 原生账号直登（v0.4.0）
+## 原生账号直登（v0.4.0 起，v0.6.0 扩展至三种登录方式）
 
-原生首页现在由鸿蒙应用自己完成 Oopz 登录，不再需要电脑上的 Node 联调服务。手机号 + 密码由鸿蒙原生加密后直接提交给 Oopz，登录成功后自动列出该账号已加入的域和语音频道，进房参数交给声网原生 SDK 收发语音。
+原生首页由鸿蒙应用自己完成 Oopz 登录，不再需要电脑上的 Node 联调服务。当前登录页支持 **官方扫码登录**、**短信验证码登录** 和 **手机号 + 密码登录**，全部由应用原生接口完成；登录成功后自动列出该账号已加入的域和语音频道，进房参数交给声网原生 SDK 收发语音。退出登录后回到 `pages/Login`。
 
-- 登录加密：`@kit.CryptoArchitectureKit`。密码用 RSA-OAEP(SHA256) 加密；请求头 `Oopz-Sign = RSA-SHA256(MD5(path+body)+时间)`，与原插件 `tools/login.mjs` 一致。相关实现见 `entry/src/main/ets/oopz/`（`OopzCrypto`、`Md5`、`OopzSession`、`OopzToken`、`Inflate`）。
-- 会话保存：优先用 `@kit.AssetStoreKit`（Asset Store，加密存储）保存会话，回退到 `@kit.ArkData` preferences；设备 ID 存 preferences。UI 可「退出 Oopz 账号」清除。
+- 登录加密：`@kit.CryptoArchitectureKit`。密码用 RSA-OAEP(SHA256) 加密；请求头 `Oopz-Sign = RSA-SHA256(MD5(path+body)+时间)`，与原插件 `tools/login.mjs` 一致。扫码与短信登录的接口封装在同一 `OopzSession` 中。相关实现见 `entry/src/main/ets/oopz/`（`OopzCrypto`、`Md5`、`OopzSession`、`OopzToken`、`Inflate`）和 `entry/src/main/ets/components/` 下的 `LoginForm` / `QrLoginPanel` / `SmsLoginPanel`。
+- 会话保存：优先用 `@kit.AssetStoreKit`（Asset Store，加密存储）保存会话，回退到 `@kit.ArkData` preferences；设备 ID 存 preferences。UI 可「退出 Oopz 账号」清除会话和内存聊天草稿。
 - `mate90Emulator` 产品可用 `hdc shell aa start -a EntryAbility -b com.leoneast.oopzhm --ps oopzSelfTest yes` 自检，在日志中查看签名和加密长度及令牌 App ID 解析结果。
 - 入房与保活：原生调用 `userSubscribeArea/v1/list`、`area/v1/detail/v1/channels`、`person/v1/selfDetail`、`area/v2/channel/enter`（每 20 秒续期）、`member/v1/removeFromChannel`。声网 App ID 从进房返回的 `supplierSign`（Agora AccessToken2）里解出。
 

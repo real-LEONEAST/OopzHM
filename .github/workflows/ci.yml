@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Whitespace and conflict marker check
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            base="${{ github.event.pull_request.base.sha }}"
+          else
+            base="${{ github.event.before }}"
+          fi
+          if [ -z "$base" ] || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            base="$(git rev-parse HEAD^ 2>/dev/null || git rev-parse HEAD)"
+          fi
+          git diff --check "$base...HEAD"
+
+      - name: Sensitive file and secret scan
+        shell: bash
+        run: |
+          set -euo pipefail
+          fail=0
+          if git ls-files --error-unmatch build-profile.json5 >/dev/null 2>&1; then
+            echo "::error::root build-profile.json5 must not be tracked"
+            fail=1
+          fi
+          if git ls-files --error-unmatch entry/src/main/ets/oopz/OopzKeyMaterial.ets >/dev/null 2>&1; then
+            echo "::error::OopzKeyMaterial.ets must not be tracked"
+            fail=1
+          fi
+          if git ls-files | grep -E '(^|/)build-profile\.json5$' | grep -v '^entry/build-profile\.json5$'; then
+            echo "::error::unexpected build-profile.json5 tracked"
+            fail=1
+          fi
+          if git ls-files | grep -Ei '\.(p12|p7b|cer|pem|key|jks|keystore|pfx|hap|app|csr)$|OopzKeyMaterial\.ets$'; then
+            echo "::error::sensitive file or build artifact tracked"
+            fail=1
+          fi
+          if git grep -nE -- '-----BEGIN (RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----' -- . \
+            ':!.github/workflows/ci.yml' ':!*.md' ':!*.example'; then
+            echo "::error::private key header found"
+            fail=1
+          fi
+          exit "$fail"
+
+      - name: Self test
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --prefix tools --no-save --no-package-lock --ignore-scripts typescript@5.4.5
+          node tools/p2-self-test.mjs

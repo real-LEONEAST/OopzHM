@@ -7,9 +7,20 @@ import { createContext, Script } from 'node:vm';
 import { deflateRawSync, deflateSync } from 'node:zlib';
 
 const sdk = process.env.DEVECO_SDK_HOME;
-assert.ok(sdk, '请将 DEVECO_SDK_HOME 指向 DevEco Studio 的 sdk 目录');
-const ts = createRequire(import.meta.url)(join(sdk, 'default', 'openharmony', 'ets', 'build-tools', 'ets-loader',
-  'node_modules', 'typescript', 'lib', 'typescript.js'));
+const requireFromHere = createRequire(import.meta.url);
+function loadTypeScript() {
+  if (sdk && existsSync(join(sdk, 'default', 'openharmony', 'ets', 'build-tools', 'ets-loader',
+    'node_modules', 'typescript', 'lib', 'typescript.js'))) {
+    return requireFromHere(join(sdk, 'default', 'openharmony', 'ets', 'build-tools', 'ets-loader',
+      'node_modules', 'typescript', 'lib', 'typescript.js'));
+  }
+  try {
+    return requireFromHere('typescript');
+  } catch {
+    assert.fail('请将 DEVECO_SDK_HOME 指向 DevEco Studio 的 sdk 目录，或在 tools 目录安装 typescript（npm install --prefix tools --no-save typescript）');
+  }
+}
+const ts = loadTypeScript();
 const sources = fileURLToPath(new URL('../entry/src/main/ets/', import.meta.url));
 const nothing = () => {};
 const logger = { hilog: { debug: nothing, info: nothing, warn: nothing, error: nothing } };
@@ -439,6 +450,77 @@ async function testVoiceRoute() {
   console.log('VoiceAudioRoute: focus/deactivation isolation, registration and disposal at API 13/20/26 passed');
 }
 
+function testChatPolish() {
+  const { load: loadDrafts } = runtime({});
+  const { ChatDrafts } = loadDrafts('common/ChatDrafts');
+  const drafts = new ChatDrafts();
+  drafts.save('channel-a', '草稿 A');
+  drafts.save('channel-b', '草稿 B');
+  assert.equal(drafts.restore('channel-a'), '草稿 A');
+  assert.equal(drafts.restore('channel-b'), '草稿 B');
+  assert.equal(drafts.restore('channel-c'), '');
+  drafts.save('channel-a', '新草稿 A');
+  assert.equal(drafts.restore('channel-b'), '草稿 B', 'saving one channel does not touch another');
+  drafts.clear('channel-b', '旧草稿 B');
+  assert.equal(drafts.restore('channel-b'), '草稿 B', 'stale send result does not clear a newer draft');
+  drafts.clear('channel-b', '草稿 B');
+  assert.equal(drafts.restore('channel-b'), '');
+  drafts.save('channel-a', '');
+  assert.equal(drafts.restore('channel-a'), '');
+  drafts.save('channel-c', 'C');
+  drafts.clearAll();
+  assert.equal(drafts.size(), 0);
+
+  const protocolMocks = {
+    '@kit.ArkTS': {}, '@kit.PerformanceAnalysisKit': logger,
+    'oopz/OopzKeyMaterial': {}, 'oopz/OopzCrypto': {}, 'oopz/Md5': {}, 'oopz/OopzHttp': {}, 'oopz/OopzToken': {}
+  };
+  const protocol = runtime(protocolMocks).load('oopz/OopzSession');
+  const message = {
+    messageId: 'm1', clientMessageId: '', areaId: 'area', channelId: 'channel', senderUid: 'other',
+    content: 'hello', timestampMs: 1, attachments: []
+  };
+  assert.equal(protocol.chatReplyReference(undefined), undefined);
+  assert.equal(protocol.chatReplyReference({ ...message, messageId: '' }), undefined);
+  assert.equal(protocol.chatReplyReference(message).senderUid, 'other', 'reply target is not limited to own messages');
+
+  const { load } = runtime({ ...protocolMocks, 'oopz/OopzSession': protocol });
+  const { isChatImage } = load('components/ChatMessageDataSource');
+  const attachment = (attachmentType, url, displayName = '') => ({
+    attachmentType, url, fileKey: '', width: 0, height: 0, displayName
+  });
+  assert.equal(isChatImage(attachment('IMAGE', 'https://cdn.example/a.webp')), true);
+  assert.equal(isChatImage(attachment('IMAGE', 'https://cdn.example/opaque?id=1')), true);
+  assert.equal(isChatImage(attachment('IMAGE/PNG', 'https://cdn.example/pic')), true);
+  assert.equal(isChatImage(attachment('IMAGE', 'https://cdn.example/file.pdf')), false);
+  assert.equal(isChatImage(attachment('IMAGE', 'https://cdn.example/a.png', '报告.pdf')), false);
+  assert.equal(isChatImage(attachment('', 'https://cdn.example/a.png')), true);
+  assert.equal(isChatImage(attachment('', 'https://cdn.example/file.pdf')), false);
+  assert.equal(isChatImage(attachment('FILE', 'https://cdn.example/a.png')), false);
+  assert.equal(isChatImage(attachment('IMAGE', '')), false);
+
+  const native = readFileSync(join(sources, 'pages/NativeVoice.ets'), 'utf8');
+  assert.match(native, /chatDrafts\.save\(previousChannel, this\.chatInput\)/);
+  assert.match(native, /chatDrafts\.restore\(nextChannel/);
+  assert.match(native, /chatDrafts\.clear\(ch\.channelId, draft\)/);
+  assert.match(native, /chatDrafts\.clearAll\(\)/);
+  assert.match(native, /subscribeBeforeLogout\(async \(\) => \{/);
+  const replyStart = native.indexOf('private chooseChatReply');
+  const replyEnd = native.indexOf('private async copyChatMessage');
+  assert.ok(replyStart >= 0 && replyEnd > replyStart);
+  const replyBlock = native.slice(replyStart, replyEnd);
+  assert.ok(replyBlock.indexOf('actionSelfUid') < 0, 'reply menu no longer blocks other members');
+  assert.match(replyBlock, /actionArea !== this\.selectedAreaId \|\| this\.actionChannel !== this\.selectedChannelId/);
+  assert.match(replyBlock, /chatReplyReference\(original\)/);
+
+  const row = readFileSync(join(sources, 'components/ChatMessageRow.ets'), 'utf8');
+  assert.match(row, /\.enableDataDetector\(true\)/);
+  assert.match(row, /\.dataDetectorConfig\(\{ types: \[TextDataDetectorType\.URL\]/);
+  assert.match(row, /markAttachmentFailed/);
+  assert.match(row, /attachmentPlaceholder/);
+  console.log('Chat polish: per-channel drafts, reply target, attachment classification and row safeguards passed');
+}
+
 async function testChatTimeline() {
   const protocol = runtime({
     '@kit.ArkTS': {}, '@kit.PerformanceAnalysisKit': logger,
@@ -740,6 +822,7 @@ await testPrivacyPolicy();
 await testVoiceSession();
 await testAppStore();
 await testVoiceRoute();
+testChatPolish();
 await testChatTimeline();
 testWindowLayout();
 testWorkspaceShortcuts();
