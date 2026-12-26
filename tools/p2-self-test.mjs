@@ -1545,14 +1545,15 @@ function testWindowLayout() {
   assert.equal((mobileRailWidth - mobileSlotSize) / 2 + mobileSlotSize / 2, mobileRailWidth / 2);
   assert.ok(mobileSlotSize > mobileAvatarSize);
   const desktopRail = page.slice(page.indexOf('private desktopDomainRail()'), page.indexOf('private domainMenu()'));
-  assert.match(desktopRail, /\.alignItems\(HorizontalAlign\.Center\)/);
+  assert.match(desktopRail, /\.scrollBar\(BarState\.Off\)\s*this\.desktopUserButton\(false\)\s*this\.desktopUserButton\(true\)/);
   assert.match(desktopRail, /Stack\(\{ alignContent: Alignment\.Center \}\)/);
   assert.match(desktopRail, /\.position\(\{\s*x: 0,\s*y: \(DESKTOP_DOMAIN_RAIL_SLOT_HEIGHT - DESKTOP_DOMAIN_INDICATOR_HEIGHT\) \/ 2\s*\}\)/);
   const mobileRail = page.slice(page.indexOf('private mobileDomainRail()'), page.indexOf('private toggleChannelMembers('));
-  assert.match(mobileRail, /\.alignItems\(HorizontalAlign\.Center\)/);
   for (const rail of [desktopRail, mobileRail]) {
-    assert.equal(rail.match(/this\.discoveryEntry\(\)/g)?.length, 1);
-    assert.match(rail, /ForEach\(this\.areas,[\s\S]*?\.layoutWeight\(1\)[\s\S]*?this\.discoveryEntry\(\)/);
+    assert.match(rail, /this\.discoveryEntry\(\)\s*\}\s*\.width\('100%'\)\s*\.alignItems\(HorizontalAlign\.Center\)/,
+      'the discovery button shares the full-width centered avatar column');
+    assert.match(rail, /Scroll\(\)[\s\S]*?ForEach\(this\.areas,[\s\S]*?this\.discoveryEntry\(\)[\s\S]*?\.layoutWeight\(1\)\s*\.align\(Alignment\.Top\)/,
+      'avatars and discovery scroll together from the top');
   }
   assert.match(page, /if \(result === PasteButtonOnClickResult\.SUCCESS\) \{\s*this\.pasteChatImageFromClipboard\(\);/);
   assert.match(mobile, /Stack\(\{ alignContent: Alignment.Bottom \}\)[\s\S]*PageNotice\([\s\S]*\.layoutWeight\(1\)[\s\S]*BottomBar\(/);
