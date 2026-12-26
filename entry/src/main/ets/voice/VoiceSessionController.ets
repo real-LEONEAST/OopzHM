@@ -5,7 +5,7 @@ import type { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { IS_MATE90_EMULATOR } from '../common/BuildFlags';
 import { supportsApi, supportsHarmonyVersion } from '../common/PlatformCompat';
-import type { VoiceMode } from '../common/VoiceMode';
+import { DEFAULT_VOICE_MODE, resolveVoiceMode, VoiceMode } from '../common/VoiceMode';
 import { PcTrayManager, TrayCallAction } from '../desktop/PcTrayManager';
 import type { OopzArea, OopzCred, OopzRoom, OopzVoiceChannel } from '../oopz/OopzSession';
 import { AppStore, DEFAULT_MIC_GAIN } from '../store/AppStore';
@@ -95,7 +95,7 @@ export class VoiceSessionController {
   private call?: VoiceAttempt;
   private notice: string = '';
   private rates: string = '';
-  private mode: VoiceMode = 'standard';
+  private mode: VoiceMode = DEFAULT_VOICE_MODE;
   private routes = new VoiceRouteStatus();
   private peers: number = 0;
   private memberRevision: number = 0;
@@ -254,7 +254,7 @@ export class VoiceSessionController {
     try {
       await this.store.loadUiPrefs(context);
       if (!this.isCurrent(call)) return;
-      const mode = AppStorage.get<VoiceMode>('oopzVoiceMode') ?? 'standard';
+      const mode = resolveVoiceMode(AppStorage.get<VoiceMode>('oopzVoiceMode'));
       const auth = await abilityAccessCtrl.createAtManager().requestPermissionsFromUser(context, [MIC_PERMISSION]);
       if (!this.isCurrent(call)) return;
       if (auth.authResults[0] !== abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED) {

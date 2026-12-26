@@ -8,7 +8,7 @@ import { motion } from '@kit.MultimodalAwarenessKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { supportsApi } from '../common/PlatformCompat';
 import { resolveIsDark } from '../common/Theme';
-import type { VoiceMode } from '../common/VoiceMode';
+import { DEFAULT_VOICE_MODE, resolveVoiceMode, VoiceMode } from '../common/VoiceMode';
 import { chatClientMessageKey, OopzSession } from '../oopz/OopzSession';
 import { OopzCredStore } from '../oopz/OopzCredStore';
 import { UnreadPersistence } from './UnreadPersistence';
@@ -210,7 +210,7 @@ export class AppStore {
     if (!AppStorage.has('oopzThemeMode')) {
       AppStorage.setOrCreate<string>('oopzThemeMode', 'system');
     }
-    AppStorage.setOrCreate<VoiceMode>('oopzVoiceMode', 'standard');
+    AppStorage.setOrCreate<VoiceMode>('oopzVoiceMode', DEFAULT_VOICE_MODE);
     AppStorage.setOrCreate<boolean>('oopzPeerCue', true);
     if (!AppStorage.has('oopzSystemIsDark')) {
       AppStorage.setOrCreate<boolean>('oopzSystemIsDark', true);
@@ -253,13 +253,13 @@ export class AppStore {
       const trayOnClose = Boolean(await pref.get('trayOnClose', true));
       const micCue = Boolean(await pref.get('micCue', false));
       const peerCue = Boolean(await pref.get('peerCue', true));
-      const voiceMode = String(await pref.get('voiceMode', 'standard'));
+      const voiceMode = String(await pref.get('voiceMode', DEFAULT_VOICE_MODE));
       AppStorage.setOrCreate<boolean>('oopzGripEnabled', gripEnabled);
       this.setMicGain(undefined, micGain, false);
       AppStorage.setOrCreate<boolean>('oopzTrayOnClose', trayOnClose);
       AppStorage.setOrCreate<boolean>('oopzMicCue', micCue);
       AppStorage.setOrCreate<boolean>('oopzPeerCue', peerCue);
-      AppStorage.setOrCreate<VoiceMode>('oopzVoiceMode', voiceMode === 'native-voip' ? 'native-voip' : 'standard');
+      AppStorage.setOrCreate<VoiceMode>('oopzVoiceMode', resolveVoiceMode(voiceMode));
       if (await pref.has('immersiveLight')) {
         await pref.delete('immersiveLight');
         await pref.flush();

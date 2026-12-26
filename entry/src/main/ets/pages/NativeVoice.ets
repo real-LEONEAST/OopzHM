@@ -146,6 +146,7 @@ struct NativeVoice {
   @State private channelCards: ChannelCard[] = [];
   @State private expandedChannels: string[] = [];
   @State private emojiPickerOpen: boolean = false;
+  @State private chatToolsOpen: boolean = false;
   @State private domainMenuOpen: boolean = false;
   @State private channelMenuId: string = '';
   @State @Watch('onMediaInputMenuChange') private mediaInputMenuOpen: boolean = false;
@@ -372,7 +373,7 @@ struct NativeVoice {
 
   private workspaceLayerOpen(): boolean {
     return this.hasChatAction() || this.channelMenuId.length > 0 || this.domainMenuOpen || this.emojiPickerOpen ||
-      this.mediaInputMenuOpen || this.areaAdminOpen;
+      this.chatToolsOpen || this.mediaInputMenuOpen || this.areaAdminOpen;
   }
 
   private micGainVisible(): boolean {
@@ -405,6 +406,10 @@ struct NativeVoice {
     }
     if (this.emojiPickerOpen) {
       this.emojiPickerOpen = false;
+      return true;
+    }
+    if (this.chatToolsOpen) {
+      this.chatToolsOpen = false;
       return true;
     }
     if (this.mediaInputMenuOpen) {
@@ -477,6 +482,7 @@ struct NativeVoice {
   }
 
   private setMobilePane(pane: MobilePane, animate: boolean = true): void {
+    if (pane !== 'room') this.chatToolsOpen = false;
     this.mobilePane = pane;
     this.syncMobileNavigation(animate);
   }
@@ -540,6 +546,10 @@ struct NativeVoice {
       next.compactChat === previous.compactChat &&
       next.hideChatNavigation === previous.hideChatNavigation) return;
     const restoreComposer = splitChanged && !this.isPc && this.chatComposerFocused;
+    if (next.compactComposer !== previous.compactComposer) {
+      this.chatToolsOpen = false;
+      this.emojiPickerOpen = false;
+    }
     if (splitChanged) {
       this.domainMenuOpen = false;
       this.channelMenuId = '';
@@ -914,6 +924,7 @@ struct NativeVoice {
 
   private resetChatAttachments(): void {
     this.chatComposerVersion++;
+    this.chatToolsOpen = false;
     this.chatReply = undefined;
     this.chatSendAttempt = undefined;
     this.clearChatImage();
@@ -2638,6 +2649,51 @@ struct NativeVoice {
   }
 
   @Builder
+  private chatImageTools() {
+    PasteButton({ icon: PasteIconStyle.LINES, buttonType: ButtonType.Normal })
+      .width(this.layout.compactChat ? 38 : 46).height(42).padding(0).borderRadius(12)
+      .backgroundColor(getTheme(this.isDark).surfaceAlt)
+      .iconColor(getTheme(this.isDark).text)
+      .iconSize(this.layout.compactChat ? 20 : 21)
+      .onClick((_event: ClickEvent, result: PasteButtonOnClickResult) => {
+        if (result === PasteButtonOnClickResult.SUCCESS) {
+          this.pasteChatImageFromClipboard();
+        } else {
+          this.notice = '无法读取剪贴板，请使用图片按钮选择图片';
+        }
+      })
+
+    Button({ type: ButtonType.Normal }) {
+      if (this.pickingChatImage) {
+        LoadingProgress().width(20).height(20).color(getTheme(this.isDark).accent)
+      } else {
+        SymbolGlyph($r('sys.symbol.picture')).fontSize(21).fontColor([getTheme(this.isDark).text])
+      }
+    }
+    .width(this.layout.compactChat ? 36 : 46).height(42).padding(0).borderRadius(12)
+    .backgroundColor(getTheme(this.isDark).surfaceAlt)
+    .accessibilityText(this.pickingChatImage ? '正在选择图片' : '选择图片')
+    .enabled(!this.sendingChat && !this.pickingChatImage)
+    .onClick(() => { this.chooseChatImage(); })
+  }
+
+  @Builder
+  private chatEmojiTool() {
+    ChatEmojiPicker({
+      isDark: this.isDark,
+      isOpen: $emojiPickerOpen,
+      fontReady: this.oopzEmojiFontReady,
+      fontLoading: this.oopzEmojiFontLoading,
+      compactPalette: this.layout.compactChat,
+      onPick: (emoji: string) => { this.chatInput += emoji; },
+      onOpenChange: (open: boolean) => {
+        this.store.setGripInteractionActive('voice-emoji', open);
+        if (open) this.loadOopzEmojiFont();
+      }
+    })
+  }
+
+  @Builder
   private textChatPane() {
     Column({ space: this.layout.compactChat ? 4 : 10 }) {
       if (!this.layout.compactChat || (this.isPc && !this.layout.hideChatNavigation)) {
@@ -2692,35 +2748,31 @@ struct NativeVoice {
         this.chatImageDraft()
       }
 
-      Row({ space: this.layout.compactChat ? 4 : 8 }) {
-        PasteButton({ icon: PasteIconStyle.LINES, buttonType: ButtonType.Normal })
-          .width(this.layout.compactChat ? 38 : 46).height(42).padding(0).borderRadius(12)
-          .backgroundColor(getTheme(this.isDark).surfaceAlt)
-          .iconColor(getTheme(this.isDark).text)
-          .iconSize(this.layout.compactChat ? 20 : 21)
-          .onClick((_event: ClickEvent, result: PasteButtonOnClickResult) => {
-            if (result === PasteButtonOnClickResult.SUCCESS) {
-              this.pasteChatImageFromClipboard();
-            } else {
-              this.notice = '无法读取剪贴板，请使用图片按钮选择图片';
-            }
-          })
-
-        Button({ type: ButtonType.Normal }) {
-          if (this.pickingChatImage) {
-            LoadingProgress().width(20).height(20).color(getTheme(this.isDark).accent)
-          } else {
-            SymbolGlyph($r('sys.symbol.picture')).fontSize(21).fontColor([getTheme(this.isDark).text])
-          }
+      if (this.layout.compactComposer && this.chatToolsOpen) {
+        Row({ space: 8 }) {
+          this.chatImageTools()
+          this.chatEmojiTool()
         }
-        .width(this.layout.compactChat ? 36 : 46).height(42).padding(0).borderRadius(12)
-        .backgroundColor(getTheme(this.isDark).surfaceAlt)
-        .accessibilityText(this.pickingChatImage ? '正在选择图片' : '选择图片')
-        .enabled(!this.sendingChat && !this.pickingChatImage)
-        .onClick(() => { this.chooseChatImage(); })
+        .width('100%')
+        .padding({ left: 6, right: 6 })
+      }
+
+      Row({ space: this.layout.compactComposer || this.layout.compactChat ? 4 : 8 }) {
+        if (this.layout.compactComposer) {
+          Button({ type: ButtonType.Normal }) {
+            SymbolGlyph(this.chatToolsOpen ? $r('sys.symbol.xmark') : $r('sys.symbol.plus'))
+              .fontSize(20).fontColor([getTheme(this.isDark).text])
+          }
+          .width(42).height(42).padding(0).borderRadius(14)
+          .backgroundColor(this.chatToolsOpen ? getTheme(this.isDark).accentSoft : getTheme(this.isDark).surfaceAlt)
+          .accessibilityText(this.chatToolsOpen ? '收起聊天工具' : '展开聊天工具，粘贴图片、选图和表情')
+          .onClick(() => { this.chatToolsOpen = !this.chatToolsOpen; })
+        } else {
+          this.chatImageTools()
+        }
 
         TextInput({
-          placeholder: `发消息到 #${this.selectedChannelObj?.name ?? '频道'}`,
+          placeholder: this.layout.compactComposer ? '发消息…' : `发消息到 #${this.selectedChannelObj?.name ?? '频道'}`,
           text: this.chatInput
         })
           .id(CHAT_COMPOSER_ID)
@@ -2733,7 +2785,10 @@ struct NativeVoice {
           .placeholderColor(getTheme(this.isDark).textMuted)
           .backgroundColor(getTheme(this.isDark).surfaceAlt)
           .enterKeyType(EnterKeyType.Send)
-          .onFocus(() => { this.chatComposerFocused = true; })
+          .onFocus(() => {
+            this.chatComposerFocused = true;
+            this.chatToolsOpen = false;
+          })
           .onBlur(() => { this.chatComposerFocused = false; })
           .onDisAppear(() => { this.chatComposerFocused = false; })
           .onKeyPreIme((event: KeyEvent): boolean => {
@@ -2744,18 +2799,9 @@ struct NativeVoice {
           .onChange((val: string) => { this.chatInput = val; })
           .onSubmit(() => { this.sendChatMessage(); })
 
-        ChatEmojiPicker({
-          isDark: this.isDark,
-          isOpen: $emojiPickerOpen,
-          fontReady: this.oopzEmojiFontReady,
-          fontLoading: this.oopzEmojiFontLoading,
-          compactPalette: this.layout.compactChat,
-          onPick: (emoji: string) => { this.chatInput += emoji; },
-          onOpenChange: (open: boolean) => {
-            this.store.setGripInteractionActive('voice-emoji', open);
-            if (open) this.loadOopzEmojiFont();
-          }
-        })
+        if (!this.layout.compactComposer) {
+          this.chatEmojiTool()
+        }
 
         Button({ type: ButtonType.Normal }) {
           if (this.sendingChat) {
@@ -2765,7 +2811,7 @@ struct NativeVoice {
               .fontColor([getTheme(this.isDark).accentText])
           }
         }
-        .width(this.layout.compactChat ? 44 : 60).height(42).padding(0).borderRadius(14)
+        .width(this.layout.compactComposer || this.layout.compactChat ? 44 : 60).height(42).padding(0).borderRadius(14)
         .backgroundColor(getTheme(this.isDark).accent)
         .accessibilityText(this.sendingChat ? '正在发送' : '发送消息')
         .enabled(!this.sendingChat && !this.pickingChatImage &&
@@ -2773,7 +2819,7 @@ struct NativeVoice {
         .onClick(() => { this.sendChatMessage(); })
       }
       .width('100%')
-      .padding(this.layout.compactChat ? 4 : 8)
+      .padding(this.layout.compactComposer || this.layout.compactChat ? 4 : 8)
       .borderRadius(18)
       .backgroundColor(getTheme(this.isDark).surface)
       .border({ width: 1, color: getTheme(this.isDark).borderSubtle })

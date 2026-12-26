@@ -4,7 +4,7 @@ import { AppStore, DEFAULT_MIC_GAIN, MAX_MIC_GAIN } from '../store/AppStore';
 import { AppSpacing, getTheme } from '../common/Theme';
 import { openLegalPage } from '../common/LegalLinks';
 import { CONTACT_EMAIL, PRIVACY_POLICY_URL, USER_AGREEMENT_URL } from '../common/PrivacyPolicy';
-import { VoiceMode, voiceModeLabel } from '../common/VoiceMode';
+import { DEFAULT_VOICE_MODE, VoiceMode, voiceModeLabel } from '../common/VoiceMode';
 import { CHANNELS_SHORTCUT, MICROPHONE_SHORTCUT, SPEAKER_SHORTCUT } from '../common/WorkspaceShortcuts';
 import { PcTrayManager } from '../desktop/PcTrayManager';
 import { VoiceGainSlider } from './VoiceGainSlider';
@@ -19,7 +19,7 @@ export struct AccountPanel {
   onClose: () => void = () => {};
   @StorageProp('oopzIsDark') private isDark: boolean = true;
   @StorageProp('oopzThemeMode') private themeMode: string = 'system';
-  @StorageProp('oopzVoiceMode') private voiceMode: VoiceMode = 'standard';
+  @StorageProp('oopzVoiceMode') private voiceMode: VoiceMode = DEFAULT_VOICE_MODE;
   @StorageProp('oopzIsPc') private isPc: boolean = false;
   @StorageProp('oopzTrayOnClose') private trayOnClose: boolean = true;
 
@@ -225,7 +225,8 @@ export struct AccountPanel {
           this.voiceModeOption('standard')
           this.voiceModeOption('native-voip')
         }
-        Text('本机保存，下次进入语音生效').fontSize(11).fontColor(getTheme(this.isDark).textMuted)
+        Text('选择保存在本机，下次进入语音生效。原生 VoIP 初始化失败时，本次通话自动使用标准语音。')
+          .fontSize(11).fontColor(getTheme(this.isDark).textMuted)
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start)

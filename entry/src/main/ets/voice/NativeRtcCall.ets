@@ -3,7 +3,7 @@ import type { audio } from '@kit.AudioKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { DEFAULT_MIC_GAIN } from '../store/AppStore';
-import type { VoiceMode } from '../common/VoiceMode';
+import { DEFAULT_VOICE_MODE, VoiceMode } from '../common/VoiceMode';
 import { CppVoipTrial } from './CppVoipTrial';
 import {
   AudioVolumeInfo, ChannelMediaOptions, Constants, IRtcEngineEventHandler, LogConfig, RtcEngine, RtcEngineConfig,
@@ -48,7 +48,7 @@ export class NativeRtcCall {
   }
 
   async start(context: common.UIAbilityContext, room: RtcRoom, events: RtcCallEvents, liveRoom: boolean = false,
-    micGain: number = DEFAULT_MIC_GAIN, mode: VoiceMode = 'standard'): Promise<boolean> {
+    micGain: number = DEFAULT_MIC_GAIN, mode: VoiceMode = DEFAULT_VOICE_MODE): Promise<boolean> {
     if (mode === 'native-voip') {
       const call = new CppVoipTrial(context, events, micGain);
       this.cpp = call;
