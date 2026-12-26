@@ -153,38 +153,51 @@ export class MemoryAudioPrefsStorage implements AudioPrefsStorage {
   }
 }
 
+class PreferencesAudioStorage implements AudioPrefsStorage {
+  private readonly context: common.UIAbilityContext;
+  private cached?: Promise<preferences.Preferences>;
+
+  constructor(context: common.UIAbilityContext) {
+    this.context = context;
+  }
+
+  private open(): Promise<preferences.Preferences> {
+    if (this.cached === undefined) {
+      this.cached = preferences.getPreferences(this.context, VOICE_AUDIO_PREF_STORE);
+    }
+    return this.cached;
+  }
+
+  async getString(key: string, fallback: string): Promise<string> {
+    const store = await this.open();
+    const val = await store.get(key, fallback);
+    return typeof val === 'string' ? val : fallback;
+  }
+
+  async getBoolean(key: string, fallback: boolean): Promise<boolean> {
+    const store = await this.open();
+    const val = await store.get(key, fallback);
+    return typeof val === 'boolean' ? val : fallback;
+  }
+
+  async putString(key: string, value: string): Promise<void> {
+    const store = await this.open();
+    await store.put(key, value);
+  }
+
+  async putBoolean(key: string, value: boolean): Promise<void> {
+    const store = await this.open();
+    await store.put(key, value);
+  }
+
+  async flush(): Promise<void> {
+    const store = await this.open();
+    await store.flush();
+  }
+}
+
 export function createPreferencesAudioStorage(context: common.UIAbilityContext): AudioPrefsStorage {
-  let cached: Promise<preferences.Preferences> | undefined = undefined;
-  const open = (): Promise<preferences.Preferences> => {
-    if (cached === undefined) {
-      cached = preferences.getPreferences(context, VOICE_AUDIO_PREF_STORE);
-    }
-    return cached;
-  };
-  return {
-    getString: async (key: string, fallback: string): Promise<string> => {
-      const store = await open();
-      const val = await store.get(key, fallback);
-      return typeof val === 'string' ? val : fallback;
-    },
-    getBoolean: async (key: string, fallback: boolean): Promise<boolean> => {
-      const store = await open();
-      const val = await store.get(key, fallback);
-      return typeof val === 'boolean' ? val : fallback;
-    },
-    putString: async (key: string, value: string): Promise<void> => {
-      const store = await open();
-      await store.put(key, value);
-    },
-    putBoolean: async (key: string, value: boolean): Promise<void> => {
-      const store = await open();
-      await store.put(key, value);
-    },
-    flush: async (): Promise<void> => {
-      const store = await open();
-      await store.flush();
-    }
-  };
+  return new PreferencesAudioStorage(context);
 }
 
 export class VoiceAudioPrefs {

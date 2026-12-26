@@ -9,6 +9,7 @@ import type { VoiceMode } from '../common/VoiceMode';
 import { PcTrayManager, TrayCallAction } from '../desktop/PcTrayManager';
 import type { OopzArea, OopzCred, OopzRoom, OopzVoiceChannel } from '../oopz/OopzSession';
 import { AppStore, DEFAULT_MIC_GAIN } from '../store/AppStore';
+import { CallLiveView } from './CallLiveView';
 import type { AudioVolumeInfo, NativeRtcCall, RtcCallEvents, RtcRoom } from './NativeRtcCall';
 import { VoiceAudioRoute, VoiceFocusChange, VoiceRouteStatus, volumeLabel } from './VoiceAudioRoute';
 import { VoiceBackgroundTest, VoiceTaskState } from './VoiceBackgroundTest';
@@ -101,6 +102,8 @@ export class VoiceSessionController {
   private capturing: boolean = false;
   private muted: boolean = false;
   private speakerMuted: boolean = false;
+  private liveViewSpeakingName: string = '';
+  private lastLiveViewUpdateAt: number = 0;
   private foreground: boolean = false;
   private audioInterrupted: boolean = false;
   private audioResumePending: boolean = false;
@@ -394,6 +397,9 @@ export class VoiceSessionController {
     this.capturing = false;
     this.muted = false;
     this.speakerMuted = false;
+    this.liveViewSpeakingName = '';
+    this.lastLiveViewUpdateAt = 0;
+    CallLiveView.get().stop().catch(() => {});
     this.rates = '';
     this.routes = new VoiceRouteStatus();
     this.audioInterrupted = false;
@@ -460,6 +466,9 @@ export class VoiceSessionController {
         this.startSystemCallSession(call);
         this.route.refresh();
         this.syncCallStore();
+        this.liveViewSpeakingName = '';
+        this.lastLiveViewUpdateAt = Date.now();
+        CallLiveView.get().start(call.channel.name, this.muted).catch(() => {});
         this.publish();
         this.maybeStartTask();
         this.refreshPresence(call);
@@ -622,6 +631,10 @@ export class VoiceSessionController {
     }
     this.route.updateMute(next);
     if (!next && !this.audioInterrupted) this.applyMicGain(this.micGain());
+    if (this.call !== undefined && this.state === CallState.CONNECTED) {
+      this.lastLiveViewUpdateAt = Date.now();
+      CallLiveView.get().update(this.call.channel.name, next, next ? '' : this.liveViewSpeakingName).catch(() => {});
+    }
     this.syncCallStore();
     this.publishMembers();
     this.maybeStartTask();
@@ -632,6 +645,7 @@ export class VoiceSessionController {
     const next = !this.speakerMuted;
     if (this.rtc?.setSpeakerMuted(next) === 0) {
       this.speakerMuted = next;
+      this.syncCallStore();
       this.publish();
     } else {
       this.setNotice('切换扬声器静音失败');
@@ -822,6 +836,7 @@ export class VoiceSessionController {
     const channelName = call?.channel.name ?? '';
     this.store.updateCallStorage(inCall, call?.area.areaId ?? '', call?.channel.channelId ?? '',
       call?.area.name ?? '', channelName, this.muted, this.peers, this.rates);
+    AppStorage.setOrCreate<boolean>('oopzCallSpeakerMuted', this.speakerMuted);
     this.syncCallAudioStatus();
     PcTrayManager.get().updateTrayState(inCall, channelName, this.muted);
   }
@@ -873,5 +888,16 @@ export class VoiceSessionController {
 
   private notifySpeaking(pid: number, speaking: boolean): void {
     this.speakingListeners.forEach((listener: SpeakingListener): void => listener(pid, speaking));
+    const call = this.call;
+    if (call === undefined || this.state !== CallState.CONNECTED) return;
+    const name = speaking
+      ? (pid === 0 ? (this.store.selfProfile?.name || '我') : (this.store.getPersonByPid(pid)?.name || ''))
+      : '';
+    if (name === this.liveViewSpeakingName) return;
+    const now = Date.now();
+    if (name.length > 0 && now - this.lastLiveViewUpdateAt < 1000) return;
+    this.liveViewSpeakingName = name;
+    this.lastLiveViewUpdateAt = now;
+    CallLiveView.get().update(call.channel.name, this.muted, name).catch(() => {});
   }
 }

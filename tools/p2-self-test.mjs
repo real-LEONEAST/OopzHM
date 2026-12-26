@@ -226,6 +226,7 @@ async function testVoiceSession() {
     '@kit.BackgroundTasksKit': {},
     'common/BuildFlags': { IS_MATE90_EMULATOR: false },
     'desktop/PcTrayManager': { PcTrayManager: { get: () => ({ setCallActionHandler: nothing, updateTrayState: nothing }) } },
+    'voice/CallLiveView': { CallLiveView: { get: () => ({ start: async () => false, update: async () => false, stop: async () => false }) } },
     'voice/NativeRtcCall': { NativeRtcCall: FakeRtc },
     'voice/VoiceAudioRoute': {
       VoiceAudioRoute: class {

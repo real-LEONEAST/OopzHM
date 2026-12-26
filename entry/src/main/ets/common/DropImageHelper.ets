@@ -4,6 +4,8 @@ import { unifiedDataChannel, uniformTypeDescriptor } from '@kit.ArkData';
 
 export const MAX_DROP_IMAGE_BYTES = 32 * 1024 * 1024;
 export const MAX_DROP_FILES_PER_EVENT = 4;
+// String literal avoids referencing UniformDataType.FILE_URI (@since 15) directly on API 13 builds.
+export const FILE_URI_UTD = 'general.file-uri';
 
 export const ALLOWED_IMAGE_EXTENSIONS: string[] = [
   '.jpg', '.jpeg', '.png', '.webp', '.heic', '.heif', '.bmp', '.gif'
@@ -246,7 +248,7 @@ export function extractDroppedImageCandidates(event: DragEvent): DropImageCandid
           mimeType: img.details?.['mimeType']
         });
       } else if (belongsToUtd(recordType, uniformTypeDescriptor.UniformDataType.FILE) ||
-        belongsToUtd(recordType, uniformTypeDescriptor.UniformDataType.FILE_URI)) {
+        belongsToUtd(recordType, FILE_URI_UTD)) {
         const file = record as unifiedDataChannel.File;
         out.push({
           uri: file.uri ?? '',

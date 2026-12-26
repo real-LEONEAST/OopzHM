@@ -138,29 +138,56 @@ export class MemoryWindowPrefsStorage implements WindowPrefsStorage {
   }
 }
 
-export function createPreferencesWindowStorage(context: common.UIAbilityContext): WindowPrefsStorage {
-  let cached: Promise<preferences.Preferences> | undefined = undefined;
-  const open = (): Promise<preferences.Preferences> => {
-    if (cached === undefined) {
-      cached = preferences.getPreferences(context, WINDOW_PREF_STORE);
+class PreferencesWindowStorage implements WindowPrefsStorage {
+  private readonly context: common.UIAbilityContext;
+  private cached?: Promise<preferences.Preferences>;
+
+  constructor(context: common.UIAbilityContext) {
+    this.context = context;
+  }
+
+  private open(): Promise<preferences.Preferences> {
+    if (this.cached === undefined) {
+      try {
+        this.cached = preferences.getPreferences(this.context, WINDOW_PREF_STORE);
+      } catch (error) {
+        return Promise.reject(error as Error);
+      }
     }
-    return cached;
-  };
-  return {
-    getNumber: async (key: string, fallback: number): Promise<number> => {
-      const store = await open();
+    return this.cached;
+  }
+
+  async getNumber(key: string, fallback: number): Promise<number> {
+    try {
+      const store = await this.open();
       const val = await store.get(key, fallback);
       return typeof val === 'number' && Number.isFinite(val) ? val : fallback;
-    },
-    putNumber: async (key: string, value: number): Promise<void> => {
-      const store = await open();
-      await store.put(key, value);
-    },
-    flush: async (): Promise<void> => {
-      const store = await open();
-      await store.flush();
+    } catch {
+      return fallback;
     }
-  };
+  }
+
+  async putNumber(key: string, value: number): Promise<void> {
+    try {
+      const store = await this.open();
+      await store.put(key, value);
+    } catch {
+      hilog.warn(0x0, TAG, 'Unable to save window pref key=%{public}s', key);
+    }
+  }
+
+  async flush(): Promise<void> {
+    try {
+      const store = await this.open();
+      await store.flush();
+    } catch {
+      hilog.warn(0x0, TAG, 'Unable to flush window prefs');
+    }
+  }
+}
+
+export function createPreferencesWindowStorage(context: common.UIAbilityContext): WindowPrefsStorage {
+  return new PreferencesWindowStorage(context);
 }
 
 export class WindowPrefsManager {
