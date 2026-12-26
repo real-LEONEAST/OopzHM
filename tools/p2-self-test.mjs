@@ -756,7 +756,7 @@ function testWindowLayout() {
     '@kit.BasicServicesKit': { deviceInfo: { deviceType: 'tablet' } },
     '@kit.PerformanceAnalysisKit': logger
   });
-  const { resolveWindowLayout: layout } = load('common/LayoutBreakpoints');
+  const { MOBILE_DOMAIN_RAIL_WIDTH, resolveWindowLayout: layout } = load('common/LayoutBreakpoints');
   const { WindowSafeAreaState, windowSafeArea } = load('common/WindowSafeArea');
   const edges = { top: 0, right: 0, bottom: 0, left: 0 };
   const viewport = new WindowSafeAreaState(880, 600, { ...edges, top: 18 },
@@ -873,6 +873,54 @@ function testWindowLayout() {
   assert.match(page, /private mobileDomainRail\(\)[\s\S]*?this\.discoveryEntry\(\)/);
   assert.match(page, /private desktopDomainRail\(\)[\s\S]*?this\.discoveryEntry\(\)/);
   assert.match(page, /this\.layout\.splitChannels && this\.layout\.domainRailWidth === 0\) \{ this\.discoveryEntry\(true\)/);
+  const discovery = readFileSync(join(sources, 'components/DiscoveryPanel.ets'), 'utf8');
+  const discoveryBuild = discovery.slice(discovery.indexOf('build() {'));
+  const discoveryMain = discoveryBuild.slice(0, discoveryBuild.indexOf('if (this.preview)'));
+  assert.doesNotMatch(discovery, /onClose/, 'discovery is a peer rail view rather than a modal');
+  assert.doesNotMatch(discoveryMain, /closeButton/, 'wide discovery has no top-right close x');
+  assert.match(discovery, /private closeButton\(\)[\s\S]*?accessibilityText\('关闭域预览'\)/);
+  assert.match(page, /private discoveryEntry[\s\S]*?this\.toggleDiscovery\(\)/);
+  assert.match(page, /private toggleDiscovery\(\): void \{\s*if \(this\.mobilePane === 'discover'\) \{\s*this\.closeDiscovery\(\);\s*return;\s*\}\s*this\.openDiscovery\(\);\s*\}/);
+  const closeDiscovery = page.slice(page.indexOf('private closeDiscovery()'), page.indexOf('private setAreaAdminOpen('));
+  assert.doesNotMatch(closeDiscovery, /areas\[0\]|selectArea\(/, 'closing discovery preserves the last selected area');
+  assert.match(page, /private discoveryPanel\(\)[\s\S]*?if \(!joinedArea\(id, this\.store\.areas\)\) return;[\s\S]*?this\.selectArea\(id\);/);
+  assert.match(page, /showBack: !this\.layout\.splitChannels && this\.desktopPane === 'room' &&\s*\(this\.mobilePane === 'room' \|\| this\.mobilePane === 'discover'\)/);
+  assert.match(page, /if \(\(\$\$\.pane === 'room' \|\| \$\$\.pane === 'discover'\) && !this\.layout\.splitChannels\)/);
+  const railGeometry = page.match(new RegExp(
+    'const DISCOVERY_ENTRY_SIZE = (\\d+);\\s*' +
+    'const DESKTOP_DOMAIN_RAIL_SLOT_WIDTH = (\\d+);\\s*' +
+    'const DESKTOP_DOMAIN_RAIL_SLOT_HEIGHT = (\\d+);\\s*' +
+    'const DESKTOP_DOMAIN_AVATAR_SIZE = (\\d+);\\s*' +
+    'const DESKTOP_DOMAIN_INDICATOR_WIDTH = (\\d+);\\s*' +
+    'const DESKTOP_DOMAIN_INDICATOR_HEIGHT = (\\d+);\\s*' +
+    'const MOBILE_DOMAIN_RAIL_SLOT_SIZE = (\\d+);\\s*' +
+    'const MOBILE_DOMAIN_AVATAR_SIZE = (\\d+);'
+  ));
+  assert.ok(railGeometry, 'domain rail geometry constants exist');
+  const discoverSize = Number(railGeometry[1]);
+  const desktopSlotWidth = Number(railGeometry[2]);
+  const desktopAvatarSize = Number(railGeometry[4]);
+  const desktopIndicatorWidth = Number(railGeometry[5]);
+  const mobileSlotSize = Number(railGeometry[7]);
+  const mobileAvatarSize = Number(railGeometry[8]);
+  const desktopRailWidth = layout('2in1', 1100, 700).domainRailWidth;
+  const desktopDiscoverCenter = (desktopRailWidth - discoverSize) / 2 + discoverSize / 2;
+  const desktopSlotCenter = (desktopRailWidth - desktopSlotWidth) / 2 + desktopSlotWidth / 2;
+  assert.equal(desktopRailWidth, 64);
+  assert.equal(desktopDiscoverCenter, desktopSlotCenter, 'desktop discover and domain slot centers match');
+  assert.equal(desktopSlotCenter, desktopRailWidth / 2);
+  assert.equal((desktopSlotWidth - desktopAvatarSize) / 2 + desktopAvatarSize / 2, desktopSlotWidth / 2);
+  assert.ok(desktopSlotWidth - desktopIndicatorWidth > desktopAvatarSize, 'indicator does not shift the avatar');
+  const mobileRailWidth = MOBILE_DOMAIN_RAIL_WIDTH;
+  assert.equal((mobileRailWidth - discoverSize) / 2 + discoverSize / 2, mobileRailWidth / 2);
+  assert.equal((mobileRailWidth - mobileSlotSize) / 2 + mobileSlotSize / 2, mobileRailWidth / 2);
+  assert.ok(mobileSlotSize > mobileAvatarSize);
+  const desktopRail = page.slice(page.indexOf('private desktopDomainRail()'), page.indexOf('private domainMenu()'));
+  assert.match(desktopRail, /\.alignItems\(HorizontalAlign\.Center\)/);
+  assert.match(desktopRail, /Stack\(\{ alignContent: Alignment\.Center \}\)/);
+  assert.match(desktopRail, /\.position\(\{\s*x: 0,\s*y: \(DESKTOP_DOMAIN_RAIL_SLOT_HEIGHT - DESKTOP_DOMAIN_INDICATOR_HEIGHT\) \/ 2\s*\}\)/);
+  const mobileRail = page.slice(page.indexOf('private mobileDomainRail()'), page.indexOf('private toggleChannelMembers('));
+  assert.match(mobileRail, /\.alignItems\(HorizontalAlign\.Center\)/);
   assert.match(page, /if \(result === PasteButtonOnClickResult\.SUCCESS\) \{\s*this\.pasteChatImageFromClipboard\(\);/);
   assert.match(mobile, /Stack\(\{ alignContent: Alignment.Bottom \}\)[\s\S]*PageNotice\([\s\S]*\.layoutWeight\(1\)[\s\S]*BottomBar\(/);
   assert.doesNotMatch(mobile.slice(mobile.indexOf('BottomBar({')), /[Nn]otice|[Tt]oast|[Bb]anner/,
