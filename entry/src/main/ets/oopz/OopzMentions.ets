@@ -72,16 +72,46 @@ function validMember(member: MentionMember): MentionMember | undefined {
   };
 }
 
-function isBoundary(character: string): boolean {
-  return character.length === 0 || /[\s([{"'“‘，。！？、；：：]/u.test(character);
+/** A mention may follow Chinese, emoji, and punctuation, but never an e-mail/user-name character. */
+export function isMentionBoundaryCharacter(character: string): boolean {
+  return character.length === 0 || !/[A-Za-z0-9._%+\-]/u.test(character);
+}
+
+function characterBefore(text: string, index: number): string {
+  if (index <= 0) return '';
+  let start = index - 1;
+  const tail = text.charCodeAt(start);
+  if (tail >= 0xdc00 && tail <= 0xdfff && start > 0) {
+    const head = text.charCodeAt(start - 1);
+    if (head >= 0xd800 && head <= 0xdbff) start--;
+  }
+  return text.slice(start, index);
+}
+
+function characterAfter(text: string, index: number): string {
+  if (index >= text.length) return '';
+  const codepoint = text.codePointAt(index);
+  if (codepoint === undefined) return '';
+  const size = codepoint > 0xffff ? 2 : 1;
+  return text.slice(index, Math.min(text.length, index + size));
+}
+
+export function isMentionTokenBoundary(text: string, start: number, end: number): boolean {
+  return isMentionBoundaryCharacter(characterBefore(text, start)) &&
+    isMentionBoundaryCharacter(characterAfter(text, end));
+}
+
+function safeCursor(cursor: number, textLength: number): number {
+  if (!Number.isFinite(cursor)) return textLength;
+  return Math.max(0, Math.min(Math.floor(cursor), textLength));
 }
 
 /** Returns the @ query immediately before the cursor, if it is a mention trigger. */
 export function detectMentionTrigger(text: string, cursor: number = text.length): MentionTrigger | undefined {
-  const end = Math.max(0, Math.min(cursor, text.length));
+  const end = safeCursor(cursor, text.length);
   const before = text.slice(0, end);
   const at = before.lastIndexOf('@');
-  if (at < 0 || !isBoundary(at === 0 ? '' : before.charAt(at - 1))) return undefined;
+  if (at < 0 || !isMentionTokenBoundary(text, at, end)) return undefined;
   const query = before.slice(at + 1);
   if (query.length > MAX_MENTION_QUERY_LENGTH || /[\s@]/u.test(query)) return undefined;
   return { start: at, end: end, query: query };
@@ -114,27 +144,30 @@ function mentionToken(candidate: MentionCandidate): string {
 
 /** Replaces the active @ query with a canonical @uid or @全体成员 token. */
 export function insertMention(draft: MentionDraft, candidate: MentionCandidate, cursor: number = draft.text.length): MentionInsertion {
-  const trigger = detectMentionTrigger(draft.text, cursor);
-  if (trigger === undefined) return { ...sanitizeMentionDraft(draft), cursor: cursor };
-  const token = mentionToken(candidate);
+  const safe = safeCursor(cursor, draft.text.length);
+  const trigger = detectMentionTrigger(draft.text, safe);
+  const existing = sanitizeMentionDraft(draft, safe);
+  const uid = cleanUid(candidate.uid);
+  if (trigger === undefined || (!candidate.isAll && uid.length === 0)) return existing;
+  const safeCandidate: MentionCandidate = candidate.isAll ? candidate : { ...candidate, uid: uid };
+  const token = mentionToken(safeCandidate);
   const before = draft.text.slice(0, trigger.start);
   const after = draft.text.slice(trigger.end);
-  const text = before + token + ' ' + after;
-  const list = draft.mentionList.map((uid: string): string => cleanUid(uid)).filter((uid: string): boolean => uid.length > 0);
-  if (candidate.isAll) {
-    return { text: text, mentionList: [], isMentionAll: true, cursor: before.length + token.length + 1 };
-  }
-  if (!list.includes(candidate.uid)) list.push(candidate.uid);
-  return sanitizeMentionDraft({ text: text, mentionList: list, isMentionAll: false }, before.length + token.length + 1);
+  const separator = after.length > 0 && /^\s/u.test(after) ? '' : ' ';
+  const text = before + token + separator + after;
+  const list = existing.mentionList.slice();
+  if (!safeCandidate.isAll && !list.includes(safeCandidate.uid)) list.push(safeCandidate.uid);
+  return sanitizeMentionDraft({
+    text: text,
+    mentionList: list,
+    isMentionAll: existing.isMentionAll || safeCandidate.isAll
+  }, before.length + token.length + separator.length);
 }
 
-function tokenPresent(text: string, uid: string): boolean {
-  const token = '@' + uid;
+function tokenPresent(text: string, token: string): boolean {
   let offset = text.indexOf(token);
   while (offset >= 0) {
-    const before = offset === 0 ? '' : text.charAt(offset - 1);
-    const after = text.charAt(offset + token.length);
-    if (isBoundary(before) && (after.length === 0 || !/[\p{L}\p{N}_.:-]/u.test(after))) return true;
+    if (isMentionTokenBoundary(text, offset, offset + token.length)) return true;
     offset = text.indexOf(token, offset + token.length);
   }
   return false;
@@ -147,13 +180,13 @@ export function sanitizeMentionDraft(draft: MentionDraft, cursor: number = draft
   const seen = new Set<string>();
   for (const raw of draft.mentionList) {
     const uid = cleanUid(raw);
-    if (uid.length > 0 && !seen.has(uid) && tokenPresent(text, uid)) {
+    if (uid.length > 0 && !seen.has(uid) && tokenPresent(text, '@' + uid)) {
       list.push(uid);
       seen.add(uid);
     }
   }
-  const hasAll = draft.isMentionAll && text.includes('@' + ALL_MENTION_LABEL);
-  return { text: text, mentionList: list, isMentionAll: hasAll, cursor: Math.max(0, Math.min(cursor, text.length)) };
+  const hasAll = draft.isMentionAll && tokenPresent(text, '@' + ALL_MENTION_LABEL);
+  return { text: text, mentionList: list, isMentionAll: hasAll, cursor: safeCursor(cursor, text.length) };
 }
 
 /** Splits text into runs that can be rendered with a mention highlight style. */
@@ -174,8 +207,7 @@ export function splitMentionRuns(text: string, mentionList: string[], isMentionA
     const token = match[0];
     const all = token === '@' + ALL_MENTION_LABEL;
     const uid = all ? '' : token.slice(1);
-    const before = match.index === 0 ? '' : text.charAt(match.index - 1);
-    const tokenBoundary = isBoundary(before);
+    const tokenBoundary = isMentionTokenBoundary(text, match.index, match.index + token.length);
     const highlighted = tokenBoundary && (all ? isMentionAll : allowed.has(uid));
     runs.push({ text: token, oopzEmoji: false, isMention: highlighted, mentionUid: highlighted ? uid : '', isMentionAll: highlighted && all });
     cursor = match.index + token.length;

@@ -83,10 +83,23 @@ function pathCode(path: string): string {
   return '';
 }
 
+function validHost(host: string): boolean {
+  return /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/u.test(host);
+}
+
 function parseUrl(input: string): InviteParseResult {
-  const match = /^(https?|oopz):\/\/([^/?#]+)([^?#]*)(?:\?([^#]*))?(?:#.*)?$/u.exec(input);
+  // oopz:// is a supported deep-link scheme, but it still requires an explicit oopz.cn host.
+  const match = /^(https?|oopz):\/\/([^/?#]+)([^?#]*)(?:\?([^#]*))?(?:#.*)?$/iu.exec(input);
   if (match === null) return failure('invalid_url', '邀请链接格式无效');
-  const host = match[2].toLocaleLowerCase();
+  const authority = match[2];
+  if (authority.includes('@') || authority.includes('\\')) return failure('invalid_url', '邀请链接 authority 不允许 userinfo 或反斜杠');
+  const hostPort = /^([^:]+)(?::([0-9]{1,5}))?$/u.exec(authority);
+  if (hostPort === null) return failure('invalid_url', '邀请链接主机或端口格式无效');
+  const host = hostPort[1].toLocaleLowerCase();
+  const port = hostPort[2] === undefined ? 0 : Number(hostPort[2]);
+  if (!validHost(host) || (hostPort[2] !== undefined && (port < 1 || port > 65535))) {
+    return failure('invalid_url', '邀请链接主机或端口格式无效');
+  }
   if (host !== OOPZ_HOST && !host.endsWith('.' + OOPZ_HOST)) return failure('unsupported_host', '邀请链接域名不是 Oopz 官方域名');
   const query = match[4] ?? '';
   let code = queryValue(query, ['code', 'invite', 'invitecode', 'invitationcode']);
@@ -97,12 +110,10 @@ function parseUrl(input: string): InviteParseResult {
 }
 
 export function parseInvite(input: string): InviteParseResult {
+  if (/[\u0000-\u001f\u007f\s]/u.test(input)) return failure('invalid_url', '邀请内容不能包含空白或控制字符');
   const source = input.trim();
   if (source.length === 0) return failure('empty', '请输入邀请码或邀请链接');
   if (source.length > MAX_INVITE_INPUT_LENGTH) return failure('too_long', '邀请内容过长');
-  if (/\s/u.test(source)) {
-    if (!/^https?:\/\//iu.test(source) && !/^oopz:\/\//iu.test(source)) return failure('invalid_code', '邀请码不能包含空白或控制字符');
-  }
   if (/^(?:https?|oopz):\/\//iu.test(source)) return parseUrl(source);
   const code = validateInviteCode(source);
   return code === undefined ? failure('invalid_code', '邀请码只能包含字母、数字、下划线或短横线') :

@@ -100,6 +100,7 @@ function emptyState(channelId: string, now: number): UnreadChannelState {
 
 export class UnreadPersistence {
   private readonly storage: UnreadStorage;
+  private readonly operations: Map<string, Promise<void>> = new Map<string, Promise<void>>();
 
   constructor(storage: UnreadStorage) {
     this.storage = storage;
@@ -111,11 +112,18 @@ export class UnreadPersistence {
   }
 
   private key(personUid: string): string {
-    return KEY_PREFIX + encodeURIComponent(personUid);
+    try {
+      return KEY_PREFIX + encodeURIComponent(personUid);
+    } catch {
+      return '';
+    }
   }
 
   private validPersonUid(personUid: string): string {
-    return cleanId(personUid, MAX_PERSON_UID_LENGTH);
+    const uid = cleanId(personUid, MAX_PERSON_UID_LENGTH);
+    if (uid.length === 0) return '';
+    const key = this.key(uid);
+    return key.length > 0 && key.length <= 1024 ? uid : '';
   }
 
   private validChannelId(channelId: string): string {
@@ -129,7 +137,7 @@ export class UnreadPersistence {
       if (!Array.isArray(parsed.channels)) return [];
       const result: UnreadChannelState[] = [];
       for (const item of parsed.channels) {
-        if (item === undefined || typeof item.channelId !== 'string') continue;
+        if (item === null || item === undefined || typeof item.channelId !== 'string') continue;
         const channelId = this.validChannelId(item.channelId);
         if (channelId.length === 0 || result.some((entry: UnreadChannelState): boolean => entry.channelId === channelId)) {
           continue;
@@ -152,6 +160,9 @@ export class UnreadPersistence {
 
   private limit(channels: UnreadChannelState[]): UnreadChannelState[] {
     channels.sort((left: UnreadChannelState, right: UnreadChannelState): number => {
+      const leftRead = left.unreadCount === 0 ? 1 : 0;
+      const rightRead = right.unreadCount === 0 ? 1 : 0;
+      if (leftRead !== rightRead) return leftRead - rightRead;
       if (right.updatedAtMs !== left.updatedAtMs) return right.updatedAtMs - left.updatedAtMs;
       return left.channelId.localeCompare(right.channelId);
     });
@@ -178,66 +189,93 @@ export class UnreadPersistence {
     await this.storage.commit();
   }
 
+  private serialize<T>(personUid: string, operation: () => Promise<T>): Promise<T> {
+    const uid = this.validPersonUid(personUid);
+    if (uid.length === 0) return operation();
+    const previous = this.operations.get(uid) ?? Promise.resolve();
+    const current = previous.then(operation);
+    const settled = current.then((): void => {}, (): void => {});
+    this.operations.set(uid, settled);
+    settled.then((): void => {
+      if (this.operations.get(uid) === settled) this.operations.delete(uid);
+    }, (): void => {});
+    return current;
+  }
+
   async list(personUid: string): Promise<UnreadChannelState[]> {
-    return (await this.loadValid(personUid)).map((state: UnreadChannelState): UnreadChannelState => ({ ...state }));
+    return this.serialize(personUid, async (): Promise<UnreadChannelState[]> =>
+      (await this.loadValid(personUid)).map((state: UnreadChannelState): UnreadChannelState => ({ ...state })));
   }
 
   async get(personUid: string, channelId: string): Promise<UnreadChannelState | undefined> {
-    const id = this.validChannelId(channelId);
-    if (id.length === 0) return undefined;
-    const state = (await this.loadValid(personUid)).find((entry: UnreadChannelState): boolean => entry.channelId === id);
-    return state === undefined ? undefined : { ...state };
+    return this.serialize(personUid, async (): Promise<UnreadChannelState | undefined> => {
+      const id = this.validChannelId(channelId);
+      if (id.length === 0) return undefined;
+      const state = (await this.loadValid(personUid)).find((entry: UnreadChannelState): boolean => entry.channelId === id);
+      return state === undefined ? undefined : { ...state };
+    });
   }
 
   async recordUnread(personUid: string, channelId: string, messageId: string, timestampMs: number): Promise<boolean> {
-    const id = this.validChannelId(channelId);
-    const message = cleanId(messageId, MAX_MESSAGE_ID_LENGTH);
-    if (this.validPersonUid(personUid).length === 0 || id.length === 0 || message.length === 0) return false;
-    const now = Date.now();
-    const channels = await this.loadValid(personUid);
-    const state = channels.find((entry: UnreadChannelState): boolean => entry.channelId === id);
-    const target = state ?? emptyState(id, now);
-    if (state === undefined) channels.push(target);
-    if (target.latestMessageId === message) return false;
-    target.unreadCount = Math.min(Number.MAX_SAFE_INTEGER, target.unreadCount + 1);
-    target.latestMessageId = message;
-    target.latestMessageTimestampMs = cleanTimestamp(timestampMs);
-    target.updatedAtMs = now;
-    await this.saveValid(personUid, channels);
-    return true;
+    return this.serialize(personUid, async (): Promise<boolean> => {
+      const id = this.validChannelId(channelId);
+      const message = cleanId(messageId, MAX_MESSAGE_ID_LENGTH);
+      if (this.validPersonUid(personUid).length === 0 || id.length === 0 || message.length === 0) return false;
+      const now = Date.now();
+      const channels = await this.loadValid(personUid);
+      const state = channels.find((entry: UnreadChannelState): boolean => entry.channelId === id);
+      const target = state ?? emptyState(id, now);
+      if (state === undefined) channels.push(target);
+      if (message === target.lastReadMessageId || target.latestMessageId === message) return false;
+      target.unreadCount = Math.min(Number.MAX_SAFE_INTEGER, target.unreadCount + 1);
+      target.latestMessageId = message;
+      target.latestMessageTimestampMs = cleanTimestamp(timestampMs);
+      target.updatedAtMs = now;
+      await this.saveValid(personUid, channels);
+      return true;
+    });
   }
 
   async markRead(personUid: string, channelId: string, timestampMs: number, messageId: string): Promise<boolean> {
-    const id = this.validChannelId(channelId);
-    if (this.validPersonUid(personUid).length === 0 || id.length === 0) return false;
-    const channels = await this.loadValid(personUid);
-    const state = channels.find((entry: UnreadChannelState): boolean => entry.channelId === id);
-    const target = state ?? emptyState(id, Date.now());
-    if (state === undefined) channels.push(target);
-    const changed = target.unreadCount !== 0 || target.lastReadTimestampMs !== cleanTimestamp(timestampMs) ||
-      target.lastReadMessageId !== cleanId(messageId, MAX_MESSAGE_ID_LENGTH);
-    target.unreadCount = 0;
-    target.lastReadTimestampMs = cleanTimestamp(timestampMs);
-    target.lastReadMessageId = cleanId(messageId, MAX_MESSAGE_ID_LENGTH);
-    target.updatedAtMs = Date.now();
-    await this.saveValid(personUid, channels);
-    return changed;
+    return this.serialize(personUid, async (): Promise<boolean> => {
+      const id = this.validChannelId(channelId);
+      if (this.validPersonUid(personUid).length === 0 || id.length === 0) return false;
+      const channels = await this.loadValid(personUid);
+      const state = channels.find((entry: UnreadChannelState): boolean => entry.channelId === id);
+      const readTimestamp = cleanTimestamp(timestampMs);
+      const readMessage = cleanId(messageId, MAX_MESSAGE_ID_LENGTH);
+      const target = state ?? emptyState(id, Date.now());
+      const changed = target.unreadCount !== 0 || target.lastReadTimestampMs !== readTimestamp ||
+        target.lastReadMessageId !== readMessage;
+      if (!changed) return false;
+      if (state === undefined) channels.push(target);
+      target.unreadCount = 0;
+      target.lastReadTimestampMs = readTimestamp;
+      target.lastReadMessageId = readMessage;
+      target.updatedAtMs = Date.now();
+      await this.saveValid(personUid, channels);
+      return true;
+    });
   }
 
   async clearChannel(personUid: string, channelId: string): Promise<boolean> {
-    const id = this.validChannelId(channelId);
-    if (this.validPersonUid(personUid).length === 0 || id.length === 0) return false;
-    const channels = await this.loadValid(personUid);
-    const next = channels.filter((entry: UnreadChannelState): boolean => entry.channelId !== id);
-    if (next.length === channels.length) return false;
-    await this.saveValid(personUid, next);
-    return true;
+    return this.serialize(personUid, async (): Promise<boolean> => {
+      const id = this.validChannelId(channelId);
+      if (this.validPersonUid(personUid).length === 0 || id.length === 0) return false;
+      const channels = await this.loadValid(personUid);
+      const next = channels.filter((entry: UnreadChannelState): boolean => entry.channelId !== id);
+      if (next.length === channels.length) return false;
+      await this.saveValid(personUid, next);
+      return true;
+    });
   }
 
   async clearPerson(personUid: string): Promise<void> {
-    const uid = this.validPersonUid(personUid);
-    if (uid.length === 0) return;
-    await this.storage.remove(this.key(uid));
-    await this.storage.commit();
+    await this.serialize(personUid, async (): Promise<void> => {
+      const uid = this.validPersonUid(personUid);
+      if (uid.length === 0) return;
+      await this.storage.remove(this.key(uid));
+      await this.storage.commit();
+    });
   }
 }
