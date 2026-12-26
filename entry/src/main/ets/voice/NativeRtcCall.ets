@@ -17,6 +17,8 @@ export interface RtcRoom {
   channel: string;
   uid: number;
   token: string;
+  muted?: boolean;
+  speakerMuted?: boolean;
 }
 
 export interface RtcCallEvents {
@@ -72,7 +74,9 @@ export class NativeRtcCall {
         if (!isCurrent()) {
           return;
         }
-        if (state === Constants.ConnectionState.RECONNECTING) {
+        if (reason === Constants.ConnectionChangedReason.SAME_UID_LOGIN) {
+          events.connectionFailed(reason);
+        } else if (state === Constants.ConnectionState.RECONNECTING) {
           events.reconnecting();
         } else if (state === Constants.ConnectionState.FAILED) {
           events.connectionFailed(reason);
@@ -151,6 +155,11 @@ export class NativeRtcCall {
     engine.setAudioProfile(Constants.AudioProfileType.SPEECH_STANDARD);
     engine.setAudioScenario(Constants.AudioScenarioType.CHATROOM);
     engine.adjustRecordingSignalVolume(micGain);
+    // Apply the source's privacy choices before publishing or playing the first frame.
+    if ((room.muted && engine.enableLocalAudio(false) !== 0) ||
+      (room.speakerMuted && engine.adjustPlaybackSignalVolume(0) !== 0)) {
+      throw new Error('语音静音设置失败');
+    }
     this.joinedCue = this.copyCue(context, 'voice-join.wav');
     this.leftCue = this.copyCue(context, 'voice-leave.wav');
 

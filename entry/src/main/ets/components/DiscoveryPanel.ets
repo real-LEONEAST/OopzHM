@@ -4,13 +4,13 @@ import {
   AREA_KEYWORD_LIMIT, DiscoveryArea, DiscoveryGame, joinedArea
 } from '../oopz/OopzDiscovery';
 import { OopzArea, OopzCred } from '../oopz/OopzSession';
+import { parseInvite } from '../oopz/OopzInvite';
 import { AppStore } from '../store/AppStore';
 
 @Component
 export struct DiscoveryPanel {
   @Prop subscriptions: OopzArea[] = [];
   @Prop showTitle: boolean = true;
-  @Link findAreaOpen: boolean;
   @StorageProp('oopzIsDark') private isDark: boolean = true;
   onEnter: (area: DiscoveryArea) => Promise<void> = async () => {};
   onBackHandler: (handler: () => boolean) => void = () => {};
@@ -19,10 +19,8 @@ export struct DiscoveryPanel {
   private revision: number = 0;
   private timer: number = -1;
   @State private entering: boolean = false;
-  @State private lookup: string = '';
   @State private finding: boolean = false;
   @State private actionError: string = '';
-  private lookupRevision: number = 0;
   @State private input: string = '';
   @State private gameId: string = '0';
   @State private games: DiscoveryGame[] = [];
@@ -42,9 +40,7 @@ export struct DiscoveryPanel {
         this.dismissPreview();
         return true;
       }
-      if (!this.findAreaOpen) return false;
-      this.toggleLookup();
-      return true;
+      return false;
     });
     this.schedule();
   }
@@ -52,7 +48,6 @@ export struct DiscoveryPanel {
   aboutToDisappear(): void {
     this.account = undefined;
     this.revision++;
-    this.lookupRevision++;
     clearTimeout(this.timer);
   }
 
@@ -95,11 +90,27 @@ export struct DiscoveryPanel {
   private edit(value: string): void {
     const previous = this.input.trim();
     this.input = value;
-    if (value.trim() !== previous) this.schedule(value.trim() ? 320 : 0);
+    const keyword = value.trim();
+    if (keyword === previous) return;
+    this.finding = false;
+    this.actionError = '';
+    // Invite URLs go only through parseInvite/findArea. Never send the link to keyword search.
+    if (this.directLookupOnly()) {
+      clearTimeout(this.timer);
+      this.revision++;
+      this.loading = false;
+      this.actionError = parseInvite(keyword).error ?? '';
+      return;
+    }
+    this.schedule(keyword ? 320 : 0);
+  }
+
+  private directLookupOnly(): boolean {
+    return this.input.includes('/') || this.input.trim().length > AREA_KEYWORD_LIMIT;
   }
 
   private open(area: DiscoveryArea): void {
-    if (!this.current() || this.entering || this.preview || this.loading) return;
+    if (!this.current() || this.entering || this.preview || this.loading || this.finding) return;
     this.actionError = '';
     this.copyStatus = '';
     if (joinedArea(area.areaId, this.store.areas)) {
@@ -109,13 +120,6 @@ export struct DiscoveryPanel {
     this.preview = area;
   }
 
-  private toggleLookup(): void {
-    this.lookupRevision++;
-    this.finding = false;
-    this.actionError = '';
-    this.findAreaOpen = !this.findAreaOpen;
-  }
-
   private dismissPreview(): void {
     if (this.entering) return;
     this.preview = undefined;
@@ -123,21 +127,25 @@ export struct DiscoveryPanel {
   }
 
   private async find(): Promise<void> {
-    if (!this.current() || this.finding || this.entering || !this.lookup) return;
-    const revision = ++this.lookupRevision;
+    if (!this.current() || this.finding || this.entering || this.preview || !this.input.trim()) return;
+    const revision = this.revision;
     this.finding = true;
     this.actionError = '';
     try {
-      const area = await this.store.session.findArea(this.lookup);
-      if (!this.current() || revision !== this.lookupRevision) return;
+      const area = await this.store.session.findArea(this.input.trim());
+      if (!this.current() || revision !== this.revision) return;
+      if (joinedArea(area.areaId, this.store.areas)) {
+        await this.enter(area);
+        return;
+      }
       this.copyStatus = '';
       this.preview = area;
     } catch (error) {
-      if (this.current() && revision === this.lookupRevision) {
+      if (this.current() && revision === this.revision) {
         this.actionError = (error as Error).message || '查找失败，请重试';
       }
     } finally {
-      if (this.current() && revision === this.lookupRevision) this.finding = false;
+      if (this.current() && revision === this.revision) this.finding = false;
     }
   }
 
@@ -288,53 +296,25 @@ export struct DiscoveryPanel {
   }
 
   @Builder
-  private lookupForm() {
-    Scroll() {
-      Column({ space: 12 }) {
-        Text('通过域 ID 或邀请链接加入域').fontWeight(FontWeight.Medium).fontSize(16)
-          .fontColor(getTheme(this.isDark).text)
-        TextInput({ text: this.lookup, placeholder: '域 ID 或 https://oopz.cn/i/…' })
-          .height(44).width('100%').backgroundColor(getTheme(this.isDark).surfaceAlt)
-          .fontColor(getTheme(this.isDark).text).enterKeyType(EnterKeyType.Search)
-          .onChange((value: string) => {
-            this.lookup = value;
-            this.lookupRevision++;
-            this.finding = false;
-            this.actionError = '';
-          })
-          .onSubmit(() => { this.find(); })
-        if (this.actionError && !this.preview) {
-          Text(this.actionError).fontSize(13).fontColor(getTheme(this.isDark).dangerForeground)
-        }
-        Row({ space: 10 }) {
-          Button('取消').backgroundColor(getTheme(this.isDark).surfaceAlt)
-            .fontColor(getTheme(this.isDark).text).onClick(() => { this.toggleLookup(); })
-          Button(this.finding ? '查找中…' : '查找域').layoutWeight(1).enabled(!!this.lookup && !this.finding)
-            .backgroundColor(getTheme(this.isDark).accent).fontColor(getTheme(this.isDark).accentText)
-            .onClick(() => { this.find(); })
-        }.width('100%')
-      }.width('100%').constraintSize({ maxWidth: 440 }).padding({ top: 12, bottom: 16 })
-    }.layoutWeight(1).width('100%').align(Alignment.Top)
-  }
-
-  @Builder
   private browse() {
-    Search({ value: this.input, placeholder: '搜索域名称或 ID' })
-      .maxLength(AREA_KEYWORD_LIMIT).height(42).width('100%')
+    Search({ value: this.input, placeholder: '搜索域名称、域 ID 或粘贴邀请链接' })
+      .height(42).width('100%')
       .fontColor(getTheme(this.isDark).text).backgroundColor(getTheme(this.isDark).surfaceAlt)
       .onChange((value: string) => { this.edit(value); })
-      .onSubmit(() => { if (this.timer !== -1 || this.failed) this.schedule(); })
-    Button({ type: ButtonType.Normal }) {
-      Row({ space: 6 }) {
-        SymbolGlyph($r('sys.symbol.plus')).fontSize(15).fontColor([getTheme(this.isDark).accent])
-        Text('通过域 ID 或邀请链接加入域').fontSize(14).fontColor(getTheme(this.isDark).accent)
-      }
-    }.width('100%').height(38).borderRadius(10).backgroundColor(getTheme(this.isDark).accentSoft)
-      .accessibilityText('通过域 ID 或邀请链接加入域').onClick(() => { this.toggleLookup(); })
+      .onSubmit(() => {
+        if (this.directLookupOnly() || /^\d+$/.test(this.input.trim())) this.find();
+        else if (!this.finding) this.schedule();
+      })
+    if (parseInvite(this.input.trim()).invite) {
+      Button(this.finding ? '查找中…' : this.directLookupOnly() ? '查看邀请的域' : '按域 ID 查找')
+        .width('100%').height(38).enabled(!this.finding).borderRadius(10)
+        .backgroundColor(getTheme(this.isDark).accentSoft).fontColor(getTheme(this.isDark).accent)
+        .onClick(() => { this.find(); })
+    }
     if (this.actionError && !this.preview) {
       Text(this.actionError).fontSize(13).fontColor(getTheme(this.isDark).dangerForeground)
     }
-    this.resultsList()
+    if (!this.directLookupOnly()) { this.resultsList() }
   }
 
   @Builder
@@ -381,11 +361,7 @@ export struct DiscoveryPanel {
             Text('发现域').fontSize(19).fontWeight(FontWeight.Bold).fontColor(getTheme(this.isDark).text).layoutWeight(1)
           }.width('100%')
         }
-        if (this.findAreaOpen) {
-          this.lookupForm()
-        } else {
-          this.browse()
-        }
+        this.browse()
       }.width('100%').height('100%').padding({ left: 14, right: 14, top: 10 })
         .constraintSize({ maxWidth: 740 }).enabled(!this.preview && !this.entering)
         .accessibilityLevel(this.preview ? 'no-hide-descendants' : 'auto')

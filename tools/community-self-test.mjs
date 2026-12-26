@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { dirname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createContext, Script } from 'node:vm';
+import { pageMethods } from './native-page-test.mjs';
 
 const requireFromHere = createRequire(import.meta.url);
 function loadTypeScript() {
@@ -353,7 +354,87 @@ function testInvites() {
 }
 
 await testUnread();
+async function testDiscoveryNavigation() {
+  const current = { areaId: 'current' }, fresh = { areaId: 'new' }, first = { areaId: 'first' };
+  const account = {};
+  for (const [isPc, splitChannels] of [[false, false], [false, true], [true, false], [true, true]]) {
+    const paths = [];
+    const entered = [];
+    const page = pageMethods(ts, 'pages/NativeVoice', [
+      'setMobilePane', 'syncMobileNavigation', 'openDiscovery', 'toggleDiscovery', 'closeDiscovery',
+      'enterDiscoveredArea', 'backToParent', 'switchMobileTab'
+    ], D);
+    Object.assign(page, {
+      activePage: true, isPc, layout: { splitChannels }, discoveryVisit: 0, desktopPane: 'room', navigationRevision: 0,
+      mobilePane: 'room', selectedAreaId: current.areaId, selectedChannelId: 'chosen',
+      areas: [first, current], rememberChannelPosition() {}, setAreaAdminOpen() {},
+      dismissTopLayer: () => page.mobilePane === 'discover' && page.closeDiscovery(),
+      mobilePaths: {
+        getAllPathName: () => [...paths], clear: () => paths.splice(0),
+        pushPath: ({ name }) => paths.push(name), popToIndex: (index) => paths.splice(index + 1)
+      },
+      store: {
+        areas: [first, current], session: { getCred: () => account },
+        enterArea: async (area) => {
+          entered.push(area.areaId);
+          page.store.areas.push(area);
+          page.discoveryBack = () => false; // panel remount during a successful request
+        }
+      },
+      selectArea: async (id) => {
+        assert.equal(page.mobilePane, 'channels');
+        assert.deepEqual(paths, []);
+        page.selectedAreaId = id;
+      }
+    });
+    page.toggleDiscovery();
+    assert.equal(page.mobilePane, 'discover');
+    if (!isPc && !splitChannels) assert.deepEqual(paths, ['discover']);
+    page.toggleDiscovery();
+    assert.equal(page.mobilePane, 'room');
+    assert.equal(page.selectedAreaId, 'current');
+    assert.equal(page.selectedChannelId, 'chosen');
+    page.openDiscovery();
+    await page.enterDiscoveredArea(fresh);
+    assert.equal(page.selectedAreaId, 'new');
+    assert.equal(page.backToParent(), false);
+    assert.equal(page.mobilePane, 'channels');
+    page.openDiscovery();
+    await page.enterDiscoveredArea(current);
+    assert.equal(page.selectedAreaId, 'current');
+    assert.deepEqual(entered, ['new'], 'already subscribed areas never re-enter');
+    page.areas = [];
+    page.openDiscovery();
+    assert.equal(page.closeDiscovery(), false);
+    page.switchMobileTab('account');
+    page.switchMobileTab('voice');
+    assert.equal(page.mobilePane, 'discover');
+    assert.deepEqual(paths, [], 'without subscriptions discovery is the root');
+  }
+  const panel = pageMethods(ts, 'components/DiscoveryPanel', ['edit', 'find', 'directLookupOnly', 'open', 'enter'],
+    { ...D, ...I, clearTimeout });
+  const lookups = [], searches = [], entries = [];
+  Object.assign(panel, {
+    current: () => true, revision: 0, input: '', schedule: () => searches.push(panel.input),
+    store: { areas: [current], session: {
+      findArea: async (value) => { lookups.push(value); return value.includes('/') ? fresh : current; }
+    } },
+    onEnter: async (area) => entries.push(area.areaId)
+  });
+  panel.edit('语音');
+  panel.edit('123456');
+  await panel.find();
+  panel.edit('https://oopz.cn/i/Ab12Cd');
+  await panel.find();
+  assert.equal(panel.preview, fresh);
+  await panel.enter(panel.preview);
+  assert.deepEqual(searches, ['语音', '123456'], 'never keyword-search a pasted invite URL');
+  assert.deepEqual(lookups, ['123456', 'https://oopz.cn/i/Ab12Cd']);
+  assert.deepEqual(entries, ['current', 'new']);
+}
+
 await testDiscovery();
+await testDiscoveryNavigation();
 testMentions();
 testWireMentions();
 await testSearch();

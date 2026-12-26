@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { dirname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createContext, Script } from 'node:vm';
+import { pageMethods } from './native-page-test.mjs';
 
 const require = createRequire(import.meta.url);
 function loadTypeScript() {
@@ -106,7 +107,7 @@ function testContinuationSecurityAndParsing() {
   assert.equal(Object.hasOwn(wantParam, 'phone'), false);
   assert.equal(Object.hasOwn(wantParam, 'password'), false);
   assert.equal(wantParam[cc.CONTINUATION_PAGE_STACK_KEY], false);
-  assert.equal(wantParam[cc.CONTINUATION_SOURCE_EXIT_KEY], true);
+  assert.equal(wantParam[cc.CONTINUATION_SOURCE_EXIT_KEY], false);
 
   const parsed = cc.parseContinuationWantParam(wantParam, now + 5_000);
   assert.equal(parsed.ok, true);
@@ -225,11 +226,17 @@ function testContinuationCoordinatorLifecycle() {
   storage.set('oopzCallChannelId', 'call_ch');
   storage.set('oopzCallChannelName', '通话房');
   storage.set('oopzInCall', true);
-  cc.syncActiveContinuationContext('browse_area', 'browse_ch', '浏览房', 't1', true, true, false);
+  storage.set('oopzCallMuted', true);
+  storage.set('oopzCallSpeakerMuted', true);
+  cc.syncActiveContinuationContext('browse_area', 'browse_ch', '浏览房', 't1');
   const callSnap = source.captureSnapshot(now);
   assert.equal(callSnap.areaId, 'call_area');
   assert.equal(callSnap.channelId, 'call_ch');
   assert.equal(callSnap.channelName, '通话房');
+  assert.equal(callSnap.textChannelId, '');
+  storage.set('oopzCallChannelId', '');
+  assert.equal(source.captureSnapshot(now), undefined, 'missing call ID cannot fall back to browsing');
+  storage.set('oopzCallChannelId', 'call_ch');
 
   // Target app versionCode check: 600/601 pass, 500 returns MISMATCH.
   assert.equal(source.handleSourceContinue({ version: 500 }), cc.CONTINUATION_RESULT_MISMATCH);
@@ -265,7 +272,8 @@ function testContinuationCoordinatorLifecycle() {
   let tNow = now;
   const restored = [];
   const target = new tcc.CallContinuationCoordinator({ now: () => tNow, deviceType: 'phone' });
-  target.setRestoreHandler((payload) => restored.push(payload));
+  const handler = (payload) => restored.push(payload);
+  target.setRestoreHandler(handler);
 
   const incoming = tcc.parseContinuationWantParam(retryWant, tNow);
   assert.equal(incoming.ok, true);
@@ -273,13 +281,20 @@ function testContinuationCoordinatorLifecycle() {
   target.setLoggedIn(true);
   assert.equal(restored.length, 0, '空 oopzAccountUid 时不得触发恢复');
 
-  // Once real UID exists, restore fires and consumes handoffId.
+  // Once real UID exists, the page can prepare. Only the mounted page may consume.
   targetEnv.storage.set('oopzAccountUid', 'user_1');
   target.setLoggedIn(true);
   assert.equal(restored.length, 1);
   assert.equal(restored[0].areaId, 'call_area');
   assert.equal(restored[0].channelId, 'call_ch');
   assert.equal(restored[0].muted, true);
+  assert.equal(restored[0].speakerMuted, true);
+  assert.equal(target.peekPendingContinuation().handoffId, incoming.payload.handoffId);
+  target.setLoggedIn(true);
+  assert.equal(restored.length, 1, 'repeat readiness notifications must not start duplicate preparation');
+  assert.equal(target.storePendingContinuation(incoming.payload), false);
+  assert.equal(target.consumePendingContinuation(incoming.payload.handoffId, nothing), false);
+  assert.equal(target.consumePendingContinuation(incoming.payload.handoffId, handler), true);
   assert.equal(target.peekPendingContinuation(), undefined);
 
   // Replay of the exact same handoffId within TTL is rejected/deduplicated.
@@ -297,6 +312,7 @@ function testContinuationCoordinatorLifecycle() {
   targetEnv.storage.set('oopzAccountUid', 'user_1');
   target.setLoggedIn(false);
   assert.equal(target.storePendingContinuation({ ...freshPayload, handoffId: 'h_fresh_003' }), true);
+  assert.equal(target.storePendingContinuation(freshPayload), false, 'replaced handoff must not return');
   assert.equal(restored.length, 1);
 
   // Expired pending payload is discarded automatically on read/login.
@@ -304,6 +320,146 @@ function testContinuationCoordinatorLifecycle() {
   target.setLoggedIn(true);
   assert.equal(restored.length, 1);
   assert.equal(target.peekPendingContinuation(), undefined);
+}
+
+async function testContinuationLaunch() {
+  const reason = { launchReason: 1 };
+  const callState = { IDLE: 0, JOINING: 1, CONNECTED: 2, RECONNECTING: 3 };
+  const { load, storage } = runtime({
+    '@kit.AbilityKit': { UIAbility: class {}, AbilityConstant: {
+      LaunchReason: { CONTINUATION: 1 }, OnContinueResult: { AGREE: 0, REJECT: 1 }
+    } },
+    '@kit.ArkUI': {}, '@kit.BasicServicesKit': { deviceInfo: { deviceType: 'phone' } },
+    '@kit.PerformanceAnalysisKit': logger, 'common/BuildFlags': { IS_MATE90_EMULATOR: false },
+    'common/Theme': {}, 'common/WindowSafeArea': { windowSafeArea: { refresh: nothing } },
+    'desktop/PcTrayManager': { PcTrayManager: { get: () => ({ showMainWindow: async () => {}, init: async () => {} }) } },
+    'desktop/WindowPrefs': { WindowPrefsManager: class {} },
+    'store/AppStore': { AppStore: { get: () => ({ subscribeTheme: nothing }) } },
+    'voice/CallLiveView': {}, 'voice/VoiceSessionController': {
+      VoiceSessionController: { get: () => ({ isTransitioning: () => false }) }
+    }
+  });
+  const cc = load('common/CallContinuation');
+  const coordinator = cc.CallContinuationCoordinator.get();
+  const Ability = load('entryability/EntryAbility').default;
+  const ability = new Ability();
+  ability.context = { config: {} };
+  ability.syncThemeColors = nothing;
+  storage.set('oopzAccountUid', 'self');
+  storage.set('oopzInCall', true);
+  storage.set('oopzCallAreaId', 'target');
+  storage.set('oopzCallChannelId', 'audio');
+  storage.set('oopzCallChannelName', '语音');
+  storage.set('oopzCallMuted', true);
+  storage.set('oopzCallSpeakerMuted', true);
+  cc.syncActiveContinuationContext('other', 'browse', '浏览', '');
+  const params = { version: 700 };
+  assert.equal(ability.onContinue(params), cc.CONTINUATION_RESULT_AGREE);
+  assert.equal(params[cc.CONTINUATION_SOURCE_EXIT_KEY], false);
+  const payload = cc.parseContinuationWantParam(params).payload;
+  assert.deepEqual(plain(payload), {
+    version: 1, handoffId: payload.handoffId, timestamp: payload.timestamp, areaId: 'target',
+    channelId: 'audio', channelName: '语音', textChannelId: '', inCall: true,
+    muted: true, speakerMuted: true, sourceDeviceType: 'phone'
+  });
+  storage.clear();
+  const want = { parameters: { ...params, deviceId: 'platform-only' } };
+  ability.onCreate(want, { launchReason: 0 });
+  assert.equal(coordinator.peekPendingContinuation(), undefined);
+  ability.onCreate(want, reason);
+  assert.deepEqual(plain(coordinator.peekPendingContinuation()), plain(payload));
+  assert.equal(storage.get(cc.KEY_CONTINUATION_PENDING).includes('platform-only'), false);
+  const stage = { on: nothing, off: nothing };
+  let mounts = 0;
+  ability.loadWindowContent = async () => { mounts++; };
+  ability.onWindowStageCreate(stage);
+  ability.onWindowStageRestore(stage);
+  assert.equal(mounts, 1);
+  assert.equal(coordinator.peekPendingContinuation().handoffId, payload.handoffId);
+
+  const areas = deferred(), channels = deferred(), engine = deferred();
+  const joins = [], notices = [], trace = [];
+  const cred = { personUid: 'self' };
+  const area = { areaId: 'target' };
+  const channel = { channelId: 'audio', type: 'AUDIO' };
+  const page = pageMethods(ts, 'pages/NativeVoice', [
+    'applyLaunch', 'loadAreas', 'selectArea', 'pickDefaultChannel', 'selectChannel',
+    'restoreFromContinuation', 'failContinuation', 'isInCall'
+  ], { joinedArea: load('oopz/OopzDiscovery').joinedArea, CallState: callState, TAG: '', ...logger });
+  Object.assign(page, {
+    activePage: true, signedIn: true, state: callState.IDLE, continuation: coordinator, navigationRevision: 0,
+    areaRead: 0, selectedAreaId: '', selectedChannelId: '',
+    store: {
+      session: { getCred: () => cred, areasMentionUnread: async () => new Map() },
+      selfProfile: {}, isLoggingOut: () => false, channelsByArea: new Map(),
+      loadAreas: async () => { await areas.promise; return [{ areaId: 'default' }, area]; },
+      loadChannels: async (id) => {
+        trace.push('loading:' + id);
+        await channels.promise;
+        const result = [{ type: 'VOICE', channelId: 'default' }, channel];
+        page.store.channelsByArea.set(id, result);
+        return result;
+      },
+      loadAreaPresence: async () => {}
+    },
+    rememberChannelPosition: nothing, restoreChannelPosition: nothing, refreshAdminPermission: nothing,
+    closeChatAction: nothing, setAreaAdminOpen: nothing, syncViewModels: nothing,
+    setMobilePane: (pane) => { page.navigationRevision++; trace.push(pane + ':' + page.selectedChannelId); },
+    voice: {
+      isTransitioning: () => false,
+      readyForContinuation: async () => { await engine.promise; return true; },
+      join: async (...args) => { joins.push(args); }
+    },
+    autoPickAndJoin: () => assert.fail('must not race normal auto-join'),
+    showChatError: (message) => notices.push(message),
+    handleContinuation: (data) => { page.work = page.restoreFromContinuation(data); }
+  });
+  storage.set('oopzAccountUid', 'self');
+  const launch = page.applyLaunch();
+  assert.deepEqual(trace, []);
+  areas.resolve();
+  await launch;
+  assert.deepEqual(trace, ['loading:target']);
+  ability.onNewWant(want, reason);
+  assert.equal(coordinator.peekPendingContinuation().handoffId, payload.handoffId);
+  channels.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(trace, ['loading:target', 'room:audio']);
+  assert.equal(joins.length, 0);
+  assert.ok(coordinator.peekPendingContinuation());
+  const oldHandler = page.handleContinuation;
+  ability.onWindowStageRestore({ on: nothing, off: nothing });
+  assert.equal(mounts, 2);
+  engine.resolve();
+  await page.work;
+  assert.equal(joins.length, 0, 'detached window may not consume or join');
+  page.handleContinuation = (data) => { page.work = page.restoreFromContinuation(data); };
+  coordinator.setRestoreHandler(page.handleContinuation);
+  coordinator.removeRestoreHandler(oldHandler);
+  await page.work;
+  assert.deepEqual(plain(joins), [[area, channel, plain(payload)]]);
+  assert.equal(coordinator.peekPendingContinuation(), undefined);
+  const warm = (extra) => ability.onNewWant({ parameters: {
+    [cc.CONTINUATION_WANT_KEY]: JSON.stringify({ ...payload, ...extra })
+  } }, reason);
+  warm({ handoffId: 'warm' });
+  await page.work;
+  warm({ handoffId: 'warm' });
+  assert.equal(joins.length, 2);
+  warm({ handoffId: 'missing', channelId: 'unknown' });
+  await page.work;
+  assert.equal(notices.length, 1);
+  warm({ handoffId: 'navigated' });
+  page.navigationRevision++;
+  await page.work;
+  assert.equal(notices.length, 2);
+  page.voice.readyForContinuation = async () => false;
+  warm({ handoffId: 'unavailable' });
+  await page.work;
+  assert.match(notices.at(-1), /语音引擎/);
+  warm({ handoffId: 'invalid', deviceId: 'forbidden' });
+  assert.equal(coordinator.peekPendingContinuation(), undefined);
+  assert.equal(joins.length, 2);
 }
 
 async function testVoiceAudioPrefs() {
@@ -666,6 +822,7 @@ async function testCallLiveViewCompilesDegradesAndRaces() {
 
 await testContinuationSecurityAndParsing();
 testContinuationCoordinatorLifecycle();
+await testContinuationLaunch();
 await testVoiceAudioPrefs();
 await testWindowPrefs();
 testDropImageHelper();

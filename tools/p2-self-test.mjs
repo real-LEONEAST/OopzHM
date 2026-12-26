@@ -235,6 +235,11 @@ async function testVoiceSession() {
   let rtcEvents;
   let onFocus;
   let micStarts = 0;
+  let permission = 0;
+  const mocks = storeMocks();
+  mocks['@kit.AbilityKit'].abilityAccessCtrl.createAtManager = () => ({
+    requestPermissionsFromUser: async () => ({ authResults: [permission] })
+  });
   class FakeRtc {
     static sdkVersion() { return 'test'; }
     async start(_context, room, events, _live, _gain, mode) {
@@ -242,6 +247,10 @@ async function testVoiceSession() {
       trace.push(`mode:${mode}`);
       if (room.channel === 'one' && mode === 'native-voip') return false;
       rtcEvents = events;
+      if (room.channel === 'handoff') {
+        assert.ok(room.muted && room.speakerMuted, 'mute before the first RTC frame');
+        return true;
+      }
       events.connected();
       events.microphoneChanged(true, 0);
       return true;
@@ -254,7 +263,7 @@ async function testVoiceSession() {
   }
 
   const { load, storage } = runtime({
-    ...storeMocks(),
+    ...mocks,
     '@kit.BackgroundTasksKit': {},
     'common/BuildFlags': { IS_MATE90_EMULATOR: false },
     'desktop/PcTrayManager': { PcTrayManager: { get: () => ({ setCallActionHandler: nothing, updateTrayState: nothing }) } },
@@ -305,7 +314,57 @@ async function testVoiceSession() {
   controller.attach(context);
   controller.setForeground(true);
   let state;
-  const unsubscribe = controller.subscribe((snapshot) => { state = snapshot.state; });
+  let notice;
+  const unsubscribe = controller.subscribe((snapshot) => { state = snapshot.state; notice = snapshot.notice; });
+  assert.equal(await controller.readyForContinuation(), true);
+  const handoff = { timestamp: 100000, muted: true, speakerMuted: true };
+  const target = channel('handoff');
+  store.membersByChannel.set('handoff', [{ uid: 'self' }, { uid: 'peer' }]);
+  store.session.channelMembers = async () => new Map(store.membersByChannel);
+  const visible = () => [...store.visibleVoiceMembers('handoff', storage.get('oopzInCall'))].map((m) => m.uid);
+  assert.deepEqual(visible(), ['peer'], 'presence from another device is not a local call');
+  assert.equal(store.membersByChannel.get('handoff').length, 2);
+  permission = -1;
+  await controller.join(area, target, handoff);
+  assert.equal(state, CallState.IDLE);
+  assert.equal(storage.get('oopzInCall'), false);
+  assert.match(notice, /麦克风权限/);
+  assert.ok(!trace.includes('enter:handoff'));
+  permission = 0;
+  await controller.join(area, target, { ...handoff, timestamp: 1 });
+  assert.equal(state, CallState.IDLE);
+  assert.match(notice, /过期/);
+  assert.ok(!trace.includes('enter:handoff'));
+  await controller.join(area, target, handoff);
+  assert.equal(state, CallState.JOINING);
+  rtcEvents.reconnecting();
+  rtcEvents.peerCountChanged(1);
+  assert.equal(state, CallState.JOINING);
+  assert.equal(storage.get('oopzInCall'), false);
+  assert.equal(storage.get('oopzCallChannelId'), '');
+  assert.deepEqual(visible(), ['peer']);
+  rtcEvents.connectionFailed(10);
+  time.advance(0);
+  await flush();
+  assert.equal(state, CallState.IDLE);
+  assert.equal(storage.get('oopzInCall'), false);
+  assert.match(notice, /连接中断/);
+  rtcEvents.connected();
+  assert.equal(state, CallState.IDLE, 'late success must not resurrect a failed attempt');
+  await controller.join(area, target, handoff);
+  rtcEvents.connected();
+  assert.equal(state, CallState.CONNECTED);
+  assert.equal(storage.get('oopzInCall'), true);
+  assert.equal(storage.get('oopzCallMuted'), true);
+  assert.equal(storage.get('oopzCallSpeakerMuted'), true);
+  assert.deepEqual(visible(), ['self', 'peer']);
+  rtcEvents.connectionFailed(19);
+  await flush();
+  assert.equal(state, CallState.IDLE);
+  assert.equal(storage.get('oopzInCall'), false);
+  assert.deepEqual(visible(), ['peer']);
+  assert.ok(!trace.includes('leave:handoff'), 'never delete account membership owned by the other device');
+  trace.length = 0;
   await flush();
   const late = controller.join(area, channel('late'));
   await flush();
@@ -1016,29 +1075,26 @@ function testWindowLayout() {
   assert.doesNotMatch(composer, /this\.mentionTool\(\)/, 'the phone input row keeps its full width');
   assert.match(composer, /\.onTextSelectionChange\(/);
   assert.match(page, /desired\.push\('discover'\)/);
-  assert.match(page, /private mobileDomainRail\(\)[\s\S]*?this\.discoveryEntry\(\)/);
-  assert.match(page, /private desktopDomainRail\(\)[\s\S]*?this\.discoveryEntry\(\)/);
-  assert.match(page, /this\.layout\.splitChannels && this\.layout\.domainRailWidth === 0\) \{ this\.discoveryEntry\(true\)/);
+  assert.doesNotMatch(page, /sys\.symbol\.discover|joinAreaEntry|findAreaOpen/);
+  assert.match(page, /private discoveryEntry[\s\S]*?sys\.symbol\.plus[\s\S]*?this\.toggleDiscovery\(\)/);
+  assert.match(mobile, /this\.mobileChannelBrowser\(\)\s*if \(this\.layout\.domainRailWidth === 0\) \{ this\.discoveryEntry\(true\)/);
+  assert.match(desktopShell, /this\.discoveryEntry\(true\)\s*this\.desktopUserButton/);
+  assert.match(page, /private desktopChannelPane[\s\S]*?if \(!this\.layout\.splitChannels\) \{[^]*?this\.discoveryEntry\(true\)/);
   const discovery = readFileSync(join(sources, 'components/DiscoveryPanel.ets'), 'utf8');
   const discoveryBuild = discovery.slice(discovery.indexOf('build() {'));
   const discoveryMain = discoveryBuild.slice(0, discoveryBuild.indexOf('if (this.preview)'));
   assert.doesNotMatch(discovery, /onClose/, 'discovery is a peer rail view rather than a modal');
   assert.doesNotMatch(discoveryMain, /closeButton/, 'wide discovery has no top-right close x');
   assert.match(discovery, /private closeButton\(\)[\s\S]*?accessibilityText\('关闭域预览'\)/);
-  assert.match(page, /private discoveryEntry[\s\S]*?this\.toggleDiscovery\(\)/);
-  assert.match(page, /private toggleDiscovery\(\): void \{\s*if \(this\.mobilePane === 'discover'\) \{\s*this\.closeDiscovery\(\);\s*return;\s*\}\s*this\.openDiscovery\(\);\s*\}/);
-  const closeDiscovery = page.slice(page.indexOf('private closeDiscovery()'), page.indexOf('private setAreaAdminOpen('));
-  assert.doesNotMatch(closeDiscovery, /areas\[0\]|selectArea\(/, 'closing discovery preserves the last selected area');
-  const fromDiscovery = page.slice(page.indexOf('private discoveryPanel()'), page.indexOf('private mentionBadge('));
-  assert.match(fromDiscovery, /await this\.store\.enterArea\(area\);[\s\S]*?this\.areas = this\.store\.areas;/);
-  assert.match(fromDiscovery, /const id = area\.areaId;\s*if \(!joinedArea\(id, this\.store\.areas\)\) return;\s*this\.selectArea\(id, true, true\);/);
-  assert.doesNotMatch(fromDiscovery, /areas\[0\]|this\.loadAreas\(/);
+  assert.doesNotMatch(discovery, /sys\.symbol\.plus|findAreaOpen|toggleLookup/);
+  assert.match(page, /onEnter: .*this\.enterDiscoveredArea\(area\)/);
+  assert.match(page, /if \(areas\.length === 0\) \{[\s\S]*?this\.openDiscovery\(\);/);
   assert.match(page, /private confirmQuit\(\)[\s\S]*?showAlertDialog\([\s\S]*?secondaryButton:[\s\S]*?this\.quitArea\(area\.areaId\)/);
   assert.match(page, /await this\.store\.quitArea\(id\);[\s\S]*?this\.chatDrafts\.clearArea\(id\);[\s\S]*?this\.openDiscovery\(\);/);
-  assert.match(discovery, /await this\.store\.session\.findArea\(this\.lookup\)[\s\S]*?this\.preview = area/);
+  assert.match(discovery, /搜索域名称、域 ID 或粘贴邀请链接/);
   assert.match(discovery, /'加入该域'[\s\S]*?this\.enter\(area\)/);
-  assert.match(page, /showBack: !this\.layout\.splitChannels && this\.desktopPane === 'room' &&\s*\(this\.mobilePane === 'room' \|\| this\.mobilePane === 'discover'\)/);
-  assert.match(page, /if \(\(\$\$\.pane === 'room' \|\| \$\$\.pane === 'discover'\) && !this\.layout\.splitChannels\)/);
+  assert.match(page, /showBack: !this\.layout\.splitChannels && this\.desktopPane === 'room' &&\s*\(this\.mobilePane === 'room' \|\| \(this\.mobilePane === 'discover' && this\.areas\.length > 0\)\)/);
+  assert.match(page, /if \(\(\$\$\.pane === 'room' \|\| \(\$\$\.pane === 'discover' && this\.areas\.length > 0\)\) && !this\.layout\.splitChannels\)/);
   const railGeometry = page.match(new RegExp(
     'const DISCOVERY_ENTRY_SIZE = (\\d+);\\s*' +
     'const DESKTOP_DOMAIN_RAIL_SLOT_WIDTH = (\\d+);\\s*' +
@@ -1074,6 +1130,10 @@ function testWindowLayout() {
   assert.match(desktopRail, /\.position\(\{\s*x: 0,\s*y: \(DESKTOP_DOMAIN_RAIL_SLOT_HEIGHT - DESKTOP_DOMAIN_INDICATOR_HEIGHT\) \/ 2\s*\}\)/);
   const mobileRail = page.slice(page.indexOf('private mobileDomainRail()'), page.indexOf('private toggleChannelMembers('));
   assert.match(mobileRail, /\.alignItems\(HorizontalAlign\.Center\)/);
+  for (const rail of [desktopRail, mobileRail]) {
+    assert.equal(rail.match(/this\.discoveryEntry\(\)/g)?.length, 1);
+    assert.match(rail, /ForEach\(this\.areas,[\s\S]*?\.layoutWeight\(1\)[\s\S]*?this\.discoveryEntry\(\)/);
+  }
   assert.match(page, /if \(result === PasteButtonOnClickResult\.SUCCESS\) \{\s*this\.pasteChatImageFromClipboard\(\);/);
   assert.match(mobile, /Stack\(\{ alignContent: Alignment.Bottom \}\)[\s\S]*PageNotice\([\s\S]*\.layoutWeight\(1\)[\s\S]*BottomBar\(/);
   assert.doesNotMatch(mobile.slice(mobile.indexOf('BottomBar({')), /[Nn]otice|[Tt]oast|[Bb]anner/,
