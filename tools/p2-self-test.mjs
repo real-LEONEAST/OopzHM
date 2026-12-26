@@ -792,6 +792,184 @@ async function testVoiceRoute() {
   console.log('VoiceAudioRoute: focus/deactivation isolation, registration and disposal at API 13/20/26 passed');
 }
 
+async function testNativeCallOutput() {
+  const time = clock();
+  const deviceInfo = { deviceType: 'phone' };
+  const manager = monitor(), streams = monitor(), routing = monitor();
+  const earpiece = { deviceType: 1 }, speaker = { deviceType: 2 };
+  const bluetooth = { deviceType: 7, name: 'private name', address: 'private address' };
+  const wired = { deviceType: 3, name: bluetooth.name };
+  let available = [earpiece, speaker], current = earpiece;
+  let renderer;
+  let status;
+  const requests = [], logs = [], sessions = [], mutes = [];
+  const log = (...args) => logs.push(args.join(' '));
+  const observe = routing.on;
+  routing.on = (event, usage, cb) => { assert.equal(usage, 4); observe(event, cb); };
+  routing.getAvailableDevices = usage => { assert.equal(usage, 4); return available; };
+  streams.getCurrentAudioRendererInfoArraySync = () => [];
+  streams.getCurrentAudioCapturerInfoArraySync = () => [];
+  const change = device => {
+    current = device;
+    renderer.emit('outputDeviceChange', [device]);
+  };
+  const makeRenderer = () => ({
+    ...monitor(), start: async () => {}, release: async () => {},
+    getAudioStreamId: async () => 12,
+    getCurrentOutputDevicesSync: () => [current],
+    setDefaultOutputDevice: async type => {
+      requests.push(type);
+      change(available.find(device => device.deviceType === type));
+    }
+  });
+  const audio = {
+    AudioSamplingRate: {}, AudioChannel: {}, AudioSampleFormat: {}, AudioEncodingType: {},
+    StreamUsage: { STREAM_USAGE_VOICE_COMMUNICATION: 2, STREAM_USAGE_VIDEO_COMMUNICATION: 17 },
+    SourceType: { SOURCE_TYPE_VOICE_COMMUNICATION: 7 }, AudioDataCallbackResult: { VALID: 0 },
+    DeviceUsage: { CALL_OUTPUT_DEVICES: 4 },
+    DeviceType: { EARPIECE: 1, SPEAKER: 2, BLUETOOTH_SCO: 7, WIRED_HEADSET: 3 },
+    getAudioManager: () => ({
+      getSessionManager: () => manager, getRoutingManager: () => routing, getStreamManager: () => streams
+    }),
+    createAudioRenderer: async options => {
+      assert.equal(options.rendererInfo.usage, audio.StreamUsage.STREAM_USAGE_VOICE_COMMUNICATION);
+      renderer = makeRenderer();
+      return renderer;
+    },
+    createAudioCapturer: async () => ({ ...monitor(), release: async () => {}, getAudioStreamId: async () => 13 })
+  };
+  const avSession = {
+    CallState: { CALL_STATE_ACTIVE: 1 },
+    createAVSession: async (_ctx, _tag, type) => {
+      sessions.push(type);
+      return { on: nothing, activate: async () => {}, destroy: async () => {},
+        setAVCallState: async state => { mutes.push(state.muted); } };
+    }
+  };
+  const bridge = { join: () => [0, 0, 0, 0, 0, 0], close: nothing, stats: () => [2, 0, 0, 0, 0, 0, 0],
+    pull: buffer => { new Uint8Array(buffer).fill(9); return 9; } };
+  const { load } = runtime({
+    '@kit.AudioKit': { audio }, '@kit.AVSessionKit': { avSession }, '@kit.ImageKit': {}, '@kit.NetworkKit': {},
+    '@kit.BasicServicesKit': { deviceInfo }, '@kit.PerformanceAnalysisKit': { hilog: { debug: log, info: log, warn: log } },
+    '@shengwang/rtc-voice': { Constants: { ErrorCode: {}, ConnectionState: {}, ConnectionChangedReason: {} } },
+    'liboopz_voip_trial.so': { default: bridge }, 'common/PlatformCompat': { supportsApi: () => true }
+  }, time.platform);
+  const route = new (load('voice/VoiceAudioRoute').VoiceAudioRoute)();
+  const start = async () => {
+    route.begin({}, next => { status = next; }, 'native-voip');
+    const trial = new (load('voice/CppVoipTrial').CppVoipTrial)({}, {
+      systemAudio: (...args) => route.observeCallStreams(...args),
+      systemStreams: (...args) => route.identifySystemStreams(...args),
+      microphoneChanged: nothing, peerCountChanged: nothing, audioStats: nothing
+    }, 100);
+    assert.equal(await trial.start({ muted: true, speakerMuted: true }, true), true);
+    route.activate(true, nothing);
+    await flush();
+    return trial;
+  };
+  const trial = await start();
+  assert.deepEqual(sessions, ['voice_call'], 'renderer needs no global stream records or running microphone');
+  assert.equal(status.phoneOutput, '听筒');
+  assert.equal(status.quickSwitch, true);
+  assert.equal(await route.switchBuiltInOutput(), '');
+  assert.equal(status.phoneOutput, '扬声器');
+  assert.equal(await route.switchBuiltInOutput(), '');
+  assert.deepEqual(requests, [2, 1]);
+  available = [earpiece, speaker, bluetooth, wired];
+  routing.emit('availableDeviceChange');
+  assert.equal(status.quickSwitch, false, 'select external devices with the system call picker');
+  assert.equal(status.pickerType, 'voice_call');
+  change(bluetooth);
+  assert.equal(status.phoneOutput, '蓝牙设备');
+  assert.equal(status.output, bluetooth.name);
+  change(wired);
+  assert.equal(status.phoneOutput, '有线耳机', 'same display name, different active route');
+  assert.deepEqual(requests, [2, 1], 'no headset forced via setDefaultOutputDevice');
+  const buffer = new ArrayBuffer(4);
+  renderer.emit('writeData', buffer);
+  assert.deepEqual([...new Uint8Array(buffer)], [0, 0, 0, 0], 'switching does not clear continuation mute');
+  assert.ok(mutes.length && mutes.every(Boolean));
+  trial.setSpeakerMuted(false);
+  renderer.emit('writeData', buffer);
+  assert.deepEqual([...new Uint8Array(buffer)], [9, 9, 9, 9]);
+  available = [speaker, earpiece];
+  routing.emit('availableDeviceChange');
+  current = earpiece;
+  manager.emit('currentOutputDeviceChanged');
+  assert.equal(status.quickSwitch, true);
+  renderer.setDefaultOutputDevice = async type => { requests.push(type); };
+  const delayed = route.switchBuiltInOutput();
+  await flush();
+  assert.equal(status.phoneOutput, '听筒', 'API acceptance alone cannot flip the icon');
+  await route.switchBuiltInOutput();
+  change(speaker);
+  assert.equal(status.phoneOutput, '扬声器');
+  time.advance(1000);
+  assert.equal(await delayed, '');
+  assert.deepEqual(requests, [2, 1, 2], 'collapse repeated taps while confirming');
+  const ignored = route.switchBuiltInOutput();
+  await flush();
+  time.advance(1000);
+  assert.match(await ignored, /未能切换/);
+  assert.deepEqual(requests.slice(-2), [1, 2], 'undo a deferred default when audio did not move');
+  assert.equal(status.phoneOutput, '扬声器');
+  assert.equal(status.quickSwitch, false);
+  const stale = renderer.callbacks.get('outputDeviceChange');
+  await route.close();
+  await trial.close();
+  assert.ok([manager, streams, routing].every(source => source.callbacks.size === 0));
+  assert.equal(renderer.callbacks.has('outputDeviceChange'), false);
+  current = earpiece;
+  const nextTrial = await start();
+  stale([bluetooth]);
+  assert.equal(status.phoneOutput, '听筒', 'a previous renderer cannot change the new call');
+  renderer.setDefaultOutputDevice = async () => { throw { code: 6800103 }; };
+  assert.match(await route.switchBuiltInOutput(), /未能切换/);
+  assert.equal(status.phoneOutput, '听筒');
+  assert.equal(status.quickSwitch, false);
+  assert.ok(logs.some(line => line.includes('6800103')));
+  assert.doesNotMatch(logs.join('\n'), /private name|private address/);
+  await route.close();
+  await nextTrial.close();
+  const normalSession = avSession.createAVSession;
+  avSession.createAVSession = async () => { throw { code: 6600101 }; };
+  const unavailable = await start();
+  assert.equal(status.pickerType, undefined);
+  assert.equal(await route.switchBuiltInOutput(), '', 'built-in switching works without AVSession');
+  assert.equal(status.phoneOutput, '扬声器');
+  available = [earpiece, speaker, bluetooth];
+  routing.emit('availableDeviceChange');
+  change(bluetooth);
+  renderer.getCurrentOutputDevicesSync = () => { throw { code: 6800301 }; };
+  assert.match(await route.switchBuiltInOutput(), /系统声音面板/);
+  assert.equal(status.phoneOutput, '蓝牙设备', 'retain last confirmed route while the renderer query is unavailable');
+  await route.close();
+  await unavailable.close();
+  avSession.createAVSession = normalSession;
+  current = earpiece;
+  available = [earpiece, speaker];
+  const closing = await start();
+  const pending = deferred();
+  renderer.setDefaultOutputDevice = () => pending.promise;
+  const request = route.switchBuiltInOutput();
+  await route.close();
+  await closing.close();
+  pending.resolve();
+  assert.equal(await request, '', 'a late reply cannot show a toast or roll back a later call');
+  for (const type of ['tablet', '2in1']) {
+    deviceInfo.deviceType = type;
+    const other = await start();
+    assert.equal(status.phoneOutput, undefined);
+    assert.equal(status.pickerType, 'voice_call');
+    await route.close();
+    await other.close();
+  }
+  const controls = readFileSync(join(sources, 'components/VoiceCallControls.ets'), 'utf8');
+  assert.match(controls, /!this\.routes\.quickSwitch[\s\S]*?AVCastPicker\(\{\s*sessionType: 'voice_call'/);
+  assert.match(controls, /this\.voice\.switchBuiltInOutput\(\)[\s\S]*?showToast/);
+  console.log('Native VoIP: renderer routing, headset picker, mute, rollback, stale callbacks and restart passed');
+}
+
 function testChatPolish() {
   const { load: loadDrafts } = runtime({});
   const { ChatDrafts, channelDraftKey } = loadDrafts('common/ChatDrafts');
@@ -1549,6 +1727,7 @@ await testRtcOwnershipEvents();
 await testVoiceSession();
 await testAppStore();
 await testVoiceRoute();
+await testNativeCallOutput();
 testChatPolish();
 await testCommunityRequests();
 await testMembership();

@@ -1119,6 +1119,7 @@ struct NativeVoice {
     if (this.isInCall() && this.callAreaId === areaId && this.callChannelId === channelId) {
       if (this.muted !== payload.muted) this.voice.toggleMicrophone();
       if (this.speakerMuted !== payload.speakerMuted) this.voice.toggleSpeaker();
+      this.voice.refreshRoute();
       hilog.info(0x0, TAG, 'Continuation joined (existing RTC)');
     } else if (this.state === CallState.IDLE) {
       await this.voice.join(area, channel, payload);

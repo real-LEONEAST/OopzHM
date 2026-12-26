@@ -255,6 +255,11 @@ export class VoiceSessionController {
     this.route.refresh();
   }
 
+  async switchBuiltInOutput(): Promise<string> {
+    if (!this.canControlAudio() || this.mode !== 'native-voip') return '';
+    return this.route.switchBuiltInOutput();
+  }
+
   getMediaInputs(): audio.AudioDeviceDescriptors {
     return this.route.getMediaInputs();
   }
