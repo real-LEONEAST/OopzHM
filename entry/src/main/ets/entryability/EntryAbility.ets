@@ -3,10 +3,24 @@ import { KeyboardAvoidMode, window } from '@kit.ArkUI';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { IS_MATE90_EMULATOR } from '../common/BuildFlags';
+import {
+  CallContinuationCoordinator,
+  CONTINUATION_RESULT_AGREE,
+  CONTINUATION_RESULT_MISMATCH,
+  KEY_ACTIVE_AREA_ID,
+  KEY_ACTIVE_CHANNEL_ID,
+  KEY_ACTIVE_CHANNEL_NAME,
+  KEY_ACTIVE_TEXT_CHANNEL_ID,
+  KEY_CALL_ACTIVE,
+  KEY_CALL_MUTED,
+  KEY_CALL_SPEAKER_MUTED,
+  parseContinuationWantParam
+} from '../common/CallContinuation';
 import { getTheme } from '../common/Theme';
 import { windowSafeArea } from '../common/WindowSafeArea';
 import { PcTrayManager } from '../desktop/PcTrayManager';
 import { AppStore } from '../store/AppStore';
+import { CallLiveView } from '../voice/CallLiveView';
 import { VoiceSessionController } from '../voice/VoiceSessionController';
 
 const LOG_TAG = 'OopzVoiceTest';
@@ -61,8 +75,34 @@ export default class EntryAbility extends UIAbility {
     }
   }
 
-  onCreate(want: Want): void {
+  private initContinuationDefaults(): void {
+    CallContinuationCoordinator.get().setDeviceType(deviceInfo.deviceType);
+    if (!AppStorage.has(KEY_ACTIVE_AREA_ID)) AppStorage.setOrCreate<string>(KEY_ACTIVE_AREA_ID, '');
+    if (!AppStorage.has(KEY_ACTIVE_CHANNEL_ID)) AppStorage.setOrCreate<string>(KEY_ACTIVE_CHANNEL_ID, '');
+    if (!AppStorage.has(KEY_ACTIVE_CHANNEL_NAME)) AppStorage.setOrCreate<string>(KEY_ACTIVE_CHANNEL_NAME, '');
+    if (!AppStorage.has(KEY_ACTIVE_TEXT_CHANNEL_ID)) AppStorage.setOrCreate<string>(KEY_ACTIVE_TEXT_CHANNEL_ID, '');
+    if (!AppStorage.has(KEY_CALL_ACTIVE)) AppStorage.setOrCreate<boolean>(KEY_CALL_ACTIVE, false);
+    if (!AppStorage.has(KEY_CALL_MUTED)) AppStorage.setOrCreate<boolean>(KEY_CALL_MUTED, false);
+    if (!AppStorage.has(KEY_CALL_SPEAKER_MUTED)) AppStorage.setOrCreate<boolean>(KEY_CALL_SPEAKER_MUTED, false);
+  }
+
+  private handleContinuationLaunch(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    if (launchParam.launchReason !== AbilityConstant.LaunchReason.CONTINUATION) return;
+    const parsed = parseContinuationWantParam(want.parameters as Record<string, Object> | undefined);
+    if (!parsed.ok || parsed.payload === undefined) {
+      hilog.warn(0x0, LOG_TAG, 'Rejected continuation launch payload, reason=%{public}s',
+        parsed.reason ?? 'unknown');
+      return;
+    }
+    const stored = CallContinuationCoordinator.get().storePendingContinuation(parsed.payload);
+    hilog.info(0x0, LOG_TAG, 'Received continuation payload inCall=%{public}d stored=%{public}d',
+      parsed.payload.inCall ? 1 : 0, stored ? 1 : 0);
+  }
+
+  onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     this.syncThemeColors(this.context.config.colorMode);
+    this.initContinuationDefaults();
+    this.handleContinuationLaunch(want, launchParam);
     if (!IS_MATE90_EMULATOR) return;
     const params = want.parameters;
     AppStorage.setOrCreate<boolean>('oopzNativeSelfTest', params?.['oopzSelfTest'] === 'yes');
@@ -104,8 +144,29 @@ export default class EntryAbility extends UIAbility {
     VoiceSessionController.get().setForeground(foreground);
   }
 
-  onNewWant(_want: Want, _launchParam: AbilityConstant.LaunchParam): void {
+  onContinue(wantParam: Record<string, Object>): AbilityConstant.OnContinueResult {
+    CallContinuationCoordinator.get().setDeviceType(deviceInfo.deviceType);
+    const code = CallContinuationCoordinator.get().handleSourceContinue(wantParam);
+    if (code === CONTINUATION_RESULT_AGREE) {
+      hilog.info(0x0, LOG_TAG, 'Continuation agreed');
+      return AbilityConstant.OnContinueResult.AGREE;
+    }
+    if (code === CONTINUATION_RESULT_MISMATCH) {
+      hilog.warn(0x0, LOG_TAG, 'Continuation rejected: version mismatch');
+      return AbilityConstant.OnContinueResult.MISMATCH;
+    }
+    hilog.info(0x0, LOG_TAG, 'Continuation rejected: no eligible active context');
+    return AbilityConstant.OnContinueResult.REJECT;
+  }
+
+  onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    this.handleContinuationLaunch(want, launchParam);
     PcTrayManager.get().showMainWindow().catch(() => {});
+  }
+
+  onWindowStageRestore(windowStage: window.WindowStage): void {
+    // SUPPORT_CONTINUE_PAGE_STACK_KEY is set to false, so restore by mounting NativeVoice cleanly.
+    this.onWindowStageCreate(windowStage);
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
@@ -180,6 +241,7 @@ export default class EntryAbility extends UIAbility {
     this.setForeground(false);
     const callCleanup = VoiceSessionController.get().destroy(this.context);
     AppStore.get().ws.stop();
+    CallLiveView.get().stop().catch(() => {});
     PcTrayManager.get().cleanup();
     await callCleanup;
   }

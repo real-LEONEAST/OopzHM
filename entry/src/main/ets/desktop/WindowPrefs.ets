@@ -1,0 +1,206 @@
+// PC/2in1 window size and position persistence with strict boundary clamping.
+
+import { common } from '@kit.AbilityKit';
+import { preferences } from '@kit.ArkData';
+import { window } from '@kit.ArkUI';
+import { deviceInfo } from '@kit.BasicServicesKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+
+const TAG = 'OopzWindowPrefs';
+export const WINDOW_PREF_STORE = 'oopz_window_prefs';
+
+export const DEFAULT_WINDOW_WIDTH = 1280;
+export const DEFAULT_WINDOW_HEIGHT = 800;
+export const DEFAULT_WINDOW_X = 80;
+export const DEFAULT_WINDOW_Y = 60;
+export const MIN_WINDOW_WIDTH = 720;
+export const MIN_WINDOW_HEIGHT = 520;
+export const MAX_WINDOW_WIDTH = 3840;
+export const MAX_WINDOW_HEIGHT = 2160;
+const MAX_UNKNOWN_SCREEN_COORD = 16384;
+
+export interface WindowBounds {
+  width: number;
+  height: number;
+  x: number;
+  y: number;
+}
+
+export interface WindowLimitsConfig {
+  minWidth?: number;
+  minHeight?: number;
+  maxWidth?: number;
+  maxHeight?: number;
+  screenWidth?: number;
+  screenHeight?: number;
+}
+
+export interface WindowPrefsStorage {
+  getNumber(key: string, fallback: number): Promise<number>;
+  putNumber(key: string, value: number): Promise<void>;
+  flush(): Promise<void>;
+}
+
+const KEY_WIDTH = 'win_width';
+const KEY_HEIGHT = 'win_height';
+const KEY_X = 'win_x';
+const KEY_Y = 'win_y';
+
+function clampInt(value: number, min: number, max: number, fallback: number): number {
+  if (!Number.isFinite(value)) return fallback;
+  const rounded = Math.round(value);
+  if (rounded < min) return min;
+  if (rounded > max) return max;
+  return rounded;
+}
+
+export function createDefaultWindowBounds(): WindowBounds {
+  return {
+    width: DEFAULT_WINDOW_WIDTH,
+    height: DEFAULT_WINDOW_HEIGHT,
+    x: DEFAULT_WINDOW_X,
+    y: DEFAULT_WINDOW_Y
+  };
+}
+
+export function clampWindowBounds(
+  raw: Partial<WindowBounds>,
+  limits?: WindowLimitsConfig
+): WindowBounds {
+  const minW = Math.max(320, Math.round(limits?.minWidth ?? MIN_WINDOW_WIDTH));
+  const minH = Math.max(240, Math.round(limits?.minHeight ?? MIN_WINDOW_HEIGHT));
+  const rawScreenW = limits?.screenWidth;
+  const rawScreenH = limits?.screenHeight;
+  const hasScreenW = rawScreenW !== undefined && Number.isFinite(rawScreenW) && rawScreenW > 0;
+  const hasScreenH = rawScreenH !== undefined && Number.isFinite(rawScreenH) && rawScreenH > 0;
+
+  const baseMaxW = Math.max(minW, Math.round(limits?.maxWidth ?? MAX_WINDOW_WIDTH));
+  const baseMaxH = Math.max(minH, Math.round(limits?.maxHeight ?? MAX_WINDOW_HEIGHT));
+  const maxW = hasScreenW ? Math.max(minW, Math.min(baseMaxW, Math.round(rawScreenW as number))) : baseMaxW;
+  const maxH = hasScreenH ? Math.max(minH, Math.min(baseMaxH, Math.round(rawScreenH as number))) : baseMaxH;
+
+  const defaultW = clampInt(DEFAULT_WINDOW_WIDTH, minW, maxW, minW);
+  const defaultH = clampInt(DEFAULT_WINDOW_HEIGHT, minH, maxH, minH);
+  const width = clampInt(raw.width ?? defaultW, minW, maxW, defaultW);
+  const height = clampInt(raw.height ?? defaultH, minH, maxH, defaultH);
+
+  const maxX = hasScreenW ? Math.max(0, Math.round(rawScreenW as number) - width) : MAX_UNKNOWN_SCREEN_COORD;
+  const maxY = hasScreenH ? Math.max(0, Math.round(rawScreenH as number) - height) : MAX_UNKNOWN_SCREEN_COORD;
+
+  const defaultX = clampInt(DEFAULT_WINDOW_X, 0, maxX, 0);
+  const defaultY = clampInt(DEFAULT_WINDOW_Y, 0, maxY, 0);
+  const x = clampInt(raw.x ?? defaultX, 0, maxX, defaultX);
+  const y = clampInt(raw.y ?? defaultY, 0, maxY, defaultY);
+
+  return { width: width, height: height, x: x, y: y };
+}
+
+export class MemoryWindowPrefsStorage implements WindowPrefsStorage {
+  private readonly values: Map<string, number> = new Map<string, number>();
+
+  async getNumber(key: string, fallback: number): Promise<number> {
+    return this.values.has(key) ? (this.values.get(key) as number) : fallback;
+  }
+
+  async putNumber(key: string, value: number): Promise<void> {
+    this.values.set(key, value);
+  }
+
+  async flush(): Promise<void> {
+    // In-memory store commits synchronously.
+  }
+}
+
+export function createPreferencesWindowStorage(context: common.UIAbilityContext): WindowPrefsStorage {
+  const open = (): Promise<preferences.Preferences> => preferences.getPreferences(context, WINDOW_PREF_STORE);
+  return {
+    getNumber: async (key: string, fallback: number): Promise<number> => {
+      const store = await open();
+      const val = await store.get(key, fallback);
+      return typeof val === 'number' && Number.isFinite(val) ? val : fallback;
+    },
+    putNumber: async (key: string, value: number): Promise<void> => {
+      const store = await open();
+      await store.put(key, value);
+    },
+    flush: async (): Promise<void> => {
+      const store = await open();
+      await store.flush();
+    }
+  };
+}
+
+export class WindowPrefsManager {
+  private storage: WindowPrefsStorage;
+
+  constructor(storage?: WindowPrefsStorage) {
+    this.storage = storage ?? new MemoryWindowPrefsStorage();
+  }
+
+  bind(context: common.UIAbilityContext): void {
+    this.storage = createPreferencesWindowStorage(context);
+  }
+
+  async load(limits?: WindowLimitsConfig): Promise<WindowBounds> {
+    const defaults = createDefaultWindowBounds();
+    const raw: WindowBounds = {
+      width: await this.storage.getNumber(KEY_WIDTH, defaults.width),
+      height: await this.storage.getNumber(KEY_HEIGHT, defaults.height),
+      x: await this.storage.getNumber(KEY_X, defaults.x),
+      y: await this.storage.getNumber(KEY_Y, defaults.y)
+    };
+    return clampWindowBounds(raw, limits);
+  }
+
+  async save(bounds: Partial<WindowBounds>, limits?: WindowLimitsConfig): Promise<WindowBounds> {
+    const safe = clampWindowBounds(bounds, limits);
+    await this.storage.putNumber(KEY_WIDTH, safe.width);
+    await this.storage.putNumber(KEY_HEIGHT, safe.height);
+    await this.storage.putNumber(KEY_X, safe.x);
+    await this.storage.putNumber(KEY_Y, safe.y);
+    await this.storage.flush();
+    return safe;
+  }
+
+  async saveFromWindow(mainWindow: window.Window, limits?: WindowLimitsConfig): Promise<WindowBounds | undefined> {
+    if (deviceInfo.deviceType !== '2in1') return undefined;
+    try {
+      const rect = mainWindow.getWindowProperties().windowRect;
+      return await this.save({
+        width: rect.width,
+        height: rect.height,
+        x: rect.left,
+        y: rect.top
+      }, limits);
+    } catch (error) {
+      hilog.warn(0x0, TAG, 'Unable to read window rect: %{public}s', (error as Error).message);
+      return undefined;
+    }
+  }
+
+  async applyToWindow(mainWindow: window.Window, limits?: WindowLimitsConfig): Promise<WindowBounds | undefined> {
+    if (deviceInfo.deviceType !== '2in1') return undefined;
+    const minW = Math.round(limits?.minWidth ?? MIN_WINDOW_WIDTH);
+    const minH = Math.round(limits?.minHeight ?? MIN_WINDOW_HEIGHT);
+    const maxW = Math.round(limits?.maxWidth ?? MAX_WINDOW_WIDTH);
+    const maxH = Math.round(limits?.maxHeight ?? MAX_WINDOW_HEIGHT);
+    try {
+      await mainWindow.setWindowLimits({
+        minWidth: minW,
+        minHeight: minH,
+        maxWidth: maxW,
+        maxHeight: maxH
+      });
+    } catch (error) {
+      hilog.warn(0x0, TAG, 'setWindowLimits failed: %{public}s', (error as Error).message);
+    }
+    const target = await this.load(limits);
+    try {
+      await mainWindow.resize(target.width, target.height);
+      await mainWindow.moveWindowTo(target.x, target.y);
+    } catch (error) {
+      hilog.warn(0x0, TAG, 'Unable to restore window bounds: %{public}s', (error as Error).message);
+    }
+    return target;
+  }
+}
