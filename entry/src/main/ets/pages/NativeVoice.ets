@@ -1,6 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { BusinessError, deviceInfo, pasteboard } from '@kit.BasicServicesKit';
+import { image } from '@kit.ImageKit';
 import { UIObserver } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { chatReplyReference, newChatClientMessageId } from '../oopz/OopzSession';
@@ -906,11 +907,24 @@ struct NativeVoice {
       }
       // @SuppressWarnings permission
       const data = await board.getData();
-      if (data.getPrimaryMimeType() !== pasteboard.MIMETYPE_PIXELMAP) {
+      let pixels: image.PixelMap | undefined;
+      if (data.getPrimaryMimeType() === pasteboard.MIMETYPE_PIXELMAP) {
+        pixels = data.getPrimaryPixelMap();
+      }
+      if (pixels === undefined) {
+        for (let index = 0; index < data.getRecordCount(); index++) {
+          const record = data.getRecord(index);
+          if (record.mimeType === pasteboard.MIMETYPE_PIXELMAP && record.pixelMap !== undefined) {
+            pixels = record.pixelMap;
+            break;
+          }
+        }
+      }
+      if (pixels === undefined) {
         this.notice = '剪贴板里没有可粘贴的图片';
         return;
       }
-      const selected = await pasteChatImage(context, data.getPrimaryPixelMap());
+      const selected = await pasteChatImage(context, pixels);
       if (!this.activePage || version !== this.chatComposerVersion || this.store.session.getCred() !== cred) {
         discardChatImage(selected.preview);
         return;
@@ -1173,6 +1187,10 @@ struct NativeVoice {
       return;
     }
     const original = this.store.getChatMessage(this.actionChannel, item.content.messageId);
+    if (!original || this.actionSelfUid !== (this.store.session.getCred()?.personUid ?? '')) {
+      this.closeChatAction(false);
+      return;
+    }
     const reference = chatReplyReference(original);
     if (reference !== undefined) {
       this.chatReply = reference;

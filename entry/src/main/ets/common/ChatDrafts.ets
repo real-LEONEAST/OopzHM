@@ -1,3 +1,5 @@
+const MAX_CHANNEL_DRAFTS = 100;
+
 export class ChatDrafts {
   private readonly drafts: Map<string, string> = new Map<string, string>();
 
@@ -6,6 +8,12 @@ export class ChatDrafts {
     if (text.length === 0) {
       this.drafts.delete(channelId);
       return;
+    }
+    this.drafts.delete(channelId);
+    while (this.drafts.size >= MAX_CHANNEL_DRAFTS) {
+      const keys = Array.from(this.drafts.keys());
+      if (keys.length === 0) break;
+      this.drafts.delete(keys[0]);
     }
     this.drafts.set(channelId, text);
   }

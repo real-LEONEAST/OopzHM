@@ -162,7 +162,7 @@ export struct ChatMessageRow {
       .borderRadius(10)
       .backgroundColor(getTheme(this.isDark).surface)
       .border({ width: 1, color: getTheme(this.isDark).borderSubtle })
-      .accessibilityText((att.displayName || '非图片附件') + '，无法预览')
+      .accessibilityText(isChatImage(att) ? '图片加载失败' : '非图片附件，无法预览')
   }
 
   @Builder

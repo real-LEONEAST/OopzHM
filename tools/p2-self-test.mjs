@@ -470,6 +470,11 @@ function testChatPolish() {
   drafts.save('channel-c', 'C');
   drafts.clearAll();
   assert.equal(drafts.size(), 0);
+  for (let index = 0; index <= 100; index++) drafts.save(`channel-${index}`, `draft-${index}`);
+  assert.equal(drafts.size(), 100, 'draft store caps retained channels');
+  assert.equal(drafts.restore('channel-0'), '', 'oldest channel draft is evicted');
+  assert.equal(drafts.restore('channel-1'), 'draft-1');
+  assert.equal(drafts.restore('channel-100'), 'draft-100');
 
   const protocolMocks = {
     '@kit.ArkTS': {}, '@kit.PerformanceAnalysisKit': logger,
@@ -509,16 +514,20 @@ function testChatPolish() {
   const replyEnd = native.indexOf('private async copyChatMessage');
   assert.ok(replyStart >= 0 && replyEnd > replyStart);
   const replyBlock = native.slice(replyStart, replyEnd);
-  assert.ok(replyBlock.indexOf('actionSelfUid') < 0, 'reply menu no longer blocks other members');
   assert.match(replyBlock, /actionArea !== this\.selectedAreaId \|\| this\.actionChannel !== this\.selectedChannelId/);
+  assert.match(replyBlock, /if \(!original \|\| this\.actionSelfUid !== \(this\.store\.session\.getCred\(\)\?\.personUid \?\? ''\)\)/);
   assert.match(replyBlock, /chatReplyReference\(original\)/);
+  assert.match(native, /data\.getRecordCount\(\)/);
+  assert.match(native, /record\.mimeType === pasteboard\.MIMETYPE_PIXELMAP/);
+  assert.match(native, /record\.pixelMap !== undefined/);
 
   const row = readFileSync(join(sources, 'components/ChatMessageRow.ets'), 'utf8');
   assert.match(row, /\.enableDataDetector\(true\)/);
   assert.match(row, /\.dataDetectorConfig\(\{ types: \[TextDataDetectorType\.URL\]/);
   assert.match(row, /markAttachmentFailed/);
   assert.match(row, /attachmentPlaceholder/);
-  console.log('Chat polish: per-channel drafts, reply target, attachment classification and row safeguards passed');
+  assert.match(row, /accessibilityText\(isChatImage\(att\) \? '图片加载失败' : '非图片附件，无法预览'\)/);
+  console.log('Chat polish: per-channel drafts, reply target/account guard, attachment classification and row safeguards passed');
 }
 
 async function testChatTimeline() {

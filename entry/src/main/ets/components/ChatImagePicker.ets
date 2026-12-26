@@ -53,6 +53,27 @@ async function applyImageOrientation(source: image.ImageSource, pixels: image.Pi
   }
 }
 
+async function editableScaledCopy(pixels: image.PixelMap, scale: number): Promise<image.PixelMap | undefined> {
+  let copy: image.PixelMap | undefined;
+  try {
+    const info = await pixels.getImageInfo();
+    const buffer = new ArrayBuffer(pixels.getPixelBytesNumber());
+    await pixels.readPixelsToBuffer(buffer);
+    copy = await image.createPixelMap(buffer, {
+      size: { width: info.size.width, height: info.size.height },
+      srcPixelFormat: info.pixelFormat,
+      pixelFormat: info.pixelFormat,
+      editable: true,
+      alphaType: info.alphaType
+    });
+    await copy.scale(scale, scale);
+    return copy;
+  } catch {
+    await copy?.release().catch(() => {});
+    return undefined;
+  }
+}
+
 async function packChatImage(pixels: image.PixelMap, name: string): Promise<OopzChatImage> {
   const info = await pixels.getImageInfo();
   const width = info.size.width;
@@ -61,24 +82,42 @@ async function packChatImage(pixels: image.PixelMap, name: string): Promise<Oopz
     throw new Error('图片尺寸过大或无法读取');
   }
   const scale = Math.min(1, MAX_IMAGE_EDGE / Math.max(width, height));
-  if (scale < 1) {
-    await pixels.scale(scale, scale);
-  }
-  const encodedSize = (await pixels.getImageInfo()).size;
+  let working: image.PixelMap = pixels;
+  let owned: image.PixelMap | undefined;
   let encoder: image.ImagePacker | undefined;
   try {
+    if (scale < 1) {
+      if (pixels.isEditable) {
+        await pixels.scale(scale, scale);
+      } else {
+        owned = await editableScaledCopy(pixels, scale);
+        if (owned === undefined) {
+          throw new Error('图片为只读格式，无法缩放，请改用图片按钮选择');
+        }
+        working = owned;
+      }
+    }
+    const encodedSize = (await working.getImageInfo()).size;
     encoder = image.createImagePacker();
-    const bytes = await encoder.packToData(pixels, { format: 'image/webp', quality: 90, needsPackProperties: false });
+    const bytes = await encoder.packToData(working, { format: 'image/webp', quality: 90, needsPackProperties: false });
     if (bytes.byteLength === 0 || bytes.byteLength > MAX_CHAT_IMAGE_BYTES) {
       throw new Error('处理后的图片超过 8 MB，请选择较小的图片');
     }
     return { name: name, width: encodedSize.width, height: encodedSize.height, bytes: bytes };
   } finally {
     await encoder?.release().catch(() => {});
+    await owned?.release().catch(() => {});
   }
 }
 
-async function prepareImage(uri: string): Promise<OopzChatImage> {
+function normalizedImageName(fallback: string, displayName?: string): string {
+  const provided = (displayName ?? '').trim();
+  const source = provided.length > 0 ? (provided.split('/').pop() ?? provided) : fallback;
+  const base = source.replace(/\.[^.]+$/, '').trim();
+  return (base || '图片') + '.webp';
+}
+
+async function prepareImage(uri: string, displayName?: string): Promise<OopzChatImage> {
   const file = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
   let source: image.ImageSource | undefined;
   let pixels: image.PixelMap | undefined;
@@ -97,8 +136,7 @@ async function prepareImage(uri: string): Promise<OopzChatImage> {
       editable: true
     });
     await applyImageOrientation(source, pixels);
-    const name = file.name.replace(/\.[^.]+$/, '').trim();
-    return await packChatImage(pixels, (name || '图片') + '.webp');
+    return await packChatImage(pixels, normalizedImageName(file.name, displayName));
   } finally {
     await pixels?.release().catch(() => {});
     await source?.release().catch(() => {});
@@ -138,8 +176,15 @@ export async function pickChatImage(context: common.UIAbilityContext,
   return storeChatImage(context, await prepareImage(uri));
 }
 
+export async function prepareChatImageFromUri(uri: string, displayName?: string): Promise<OopzChatImage> {
+  return prepareImage(uri, displayName);
+}
+
 export async function pasteChatImage(context: common.UIAbilityContext,
-  pixels: image.PixelMap): Promise<ChatImageSelection> {
+  pixels: image.PixelMap | undefined): Promise<ChatImageSelection> {
+  if (pixels === undefined) {
+    throw new Error('剪贴板里没有可粘贴的图片');
+  }
   try {
     return await storeChatImage(context, await packChatImage(pixels, '剪贴板图片.webp'));
   } finally {
