@@ -39,6 +39,8 @@ import {
   CallContinuationCoordinator, ContinuationPayload, syncActiveContinuationContext
 } from '../common/CallContinuation';
 import { ChatDrafts } from '../common/ChatDrafts';
+import { searchMessages } from '../oopz/MessageSearch';
+import type { MessageSearchResult } from '../oopz/MessageSearch';
 import { extractDroppedImageCandidates, FILE_URI_UTD, filterDroppedImages } from '../common/DropImageHelper';
 import { MOBILE_DOMAIN_RAIL_WIDTH, resolveWindowLayout, WindowLayout } from '../common/LayoutBreakpoints';
 import { AppSpacing, getTheme, RoomCoverColors } from '../common/Theme';
@@ -62,6 +64,14 @@ interface MobileShellView {
 interface ChatAnchor {
   key: string;
   y: number;
+}
+
+interface ChatSearchItem {
+  messageId: string;
+  scrollIndex: number;
+  senderName: string;
+  excerpt: string;
+  timeText: string;
 }
 
 interface ChatSendAttempt {
@@ -106,6 +116,13 @@ function isDomainHome(channel: ChannelCard): boolean {
   return group === '' || group === '无分类' || group === '未分类';
 }
 
+function formatSearchTime(timestampMs: number): string {
+  if (timestampMs <= 0) return '';
+  const date = new Date(timestampMs);
+  const pad = (value: number): string => value < 10 ? `0${value}` : String(value);
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 @Entry
 @Component
 struct NativeVoice {
@@ -137,6 +154,9 @@ struct NativeVoice {
   private chatCache?: OopzChatMessage[];
   @State private unreadChatChannelIds: string[] = [];
   @State private chatInput: string = '';
+  @State private chatSearchOpen: boolean = false;
+  @State private chatSearchQuery: string = '';
+  @State private chatSearchResults: ChatSearchItem[] = [];
   private readonly chatDrafts: ChatDrafts = new ChatDrafts();
   private chatComposerFocused: boolean = false;
   @State private chatReply?: OopzChatReference = undefined;
@@ -644,6 +664,7 @@ struct NativeVoice {
     if (!this.activePage) return;
     this.signedIn = true;
     this.showLogin = false;
+    this.syncUnreadChatChannels();
     this.applyLaunch().catch((error: Error) => {
       if (this.activePage) this.notice = error.message;
     });
@@ -654,6 +675,7 @@ struct NativeVoice {
       const cred = this.store.session.getCred() ?? await this.store.restore();
       if (cred === undefined || !this.activePage) return;
       this.signedIn = true;
+      this.syncUnreadChatChannels();
       hilog.info(0x0, TAG, 'Restored Oopz session');
     } catch {
       hilog.warn(0x0, TAG, 'Unable to restore Oopz session');
@@ -678,6 +700,7 @@ struct NativeVoice {
       }
       if (!this.activePage) return;
       this.signedIn = true;
+      this.syncUnreadChatChannels();
     }
     this.checkingSession = false;
     const cred = this.store.session.getCred();
@@ -1188,9 +1211,11 @@ struct NativeVoice {
       this.seekingHistoryAnchor = false;
     }
     if (hasEmoji) this.loadOopzEmojiFont();
+    if (this.chatSearchOpen) this.refreshChatSearch();
   }
 
   private resetChatTimeline(): void {
+    this.closeChatSearch();
     this.chatMessages.reset();
     this.chatCache = undefined;
     this.chatMessageCount = 0;
@@ -1214,6 +1239,77 @@ struct NativeVoice {
 
   private hasUnreadChat(channel: ChannelCard): boolean {
     return channel.isText && this.unreadChatChannelIds.includes(channel.channelId);
+  }
+
+  private toggleChatSearch(): void {
+    if (this.chatSearchOpen) {
+      this.closeChatSearch();
+      return;
+    }
+    this.chatSearchOpen = true;
+    this.chatSearchQuery = '';
+    this.chatSearchResults = [];
+    if (this.chatMessageCount === 0 && this.selectedChannelObj?.type === 'TEXT') this.loadSelectedChat();
+  }
+
+  private closeChatSearch(): void {
+    this.chatSearchOpen = false;
+    this.chatSearchQuery = '';
+    this.chatSearchResults = [];
+  }
+
+  private refreshChatSearch(): void {
+    const keyword = this.chatSearchQuery.trim();
+    if (!this.chatSearchOpen || keyword.length === 0 || this.selectedChannelId.length === 0) {
+      this.chatSearchResults = [];
+      return;
+    }
+    const messages = this.store.messagesByChannel.get(this.selectedChannelId) ?? [];
+    if (messages.length === 0) {
+      this.chatSearchResults = [];
+      return;
+    }
+    const selfUid = this.store.session.getCred()?.personUid ?? '';
+    const found = searchMessages(messages, { keyword: keyword }, selfUid);
+    const items: ChatSearchItem[] = [];
+    for (let index = 0; index < found.length && items.length < 50; index++) {
+      const result: MessageSearchResult = found[index];
+      const person = this.chatPerson(result.senderUid);
+      const text = result.content.replace(/\s+/gu, ' ').trim();
+      items.push({
+        messageId: result.messageId,
+        scrollIndex: result.scrollIndex,
+        senderName: person?.name || result.senderUid.slice(0, 6) || '成员',
+        excerpt: text.length > 0 ? text : '[附件/图片]',
+        timeText: formatSearchTime(result.timestampMs)
+      });
+    }
+    this.chatSearchResults = items;
+  }
+
+  private jumpToSearchResult(item: ChatSearchItem): void {
+    if (this.selectedChannelId.length === 0 || this.chatMessageCount === 0) return;
+    let index = -1;
+    for (let cursor = 0; cursor < this.chatMessageCount; cursor++) {
+      const data = this.chatMessages.getData(cursor);
+      if (data !== undefined && (data.content.messageId === item.messageId || data.key === item.messageId ||
+        data.key === 'server/' + item.messageId)) {
+        index = cursor;
+        break;
+      }
+    }
+    if (index < 0 && item.scrollIndex >= 0 && item.scrollIndex < this.chatMessageCount) index = item.scrollIndex;
+    if (index < 0) {
+      this.notice = '该消息不在当前已加载的消息列表中';
+      return;
+    }
+    this.chatInteraction++;
+    this.followChatEnd = false;
+    this.historyAnchor = undefined;
+    this.chatAtEnd = false;
+    this.notice = '';
+    this.closeChatSearch();
+    this.chatScroller.scrollToIndex(index, false, ScrollAlign.CENTER);
   }
 
   private attachChatLayoutObserver(): void {
@@ -2378,6 +2474,18 @@ struct NativeVoice {
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start)
 
+      Button({ type: ButtonType.Normal }) {
+        SymbolGlyph($r('sys.symbol.magnifyingglass')).fontSize(17)
+          .fontColor([this.chatSearchOpen ? getTheme(this.isDark).accent : getTheme(this.isDark).textSecondary])
+      }
+      .width(34)
+      .height(30)
+      .padding(0)
+      .borderRadius(10)
+      .backgroundColor(this.chatSearchOpen ? getTheme(this.isDark).accentSoft : getTheme(this.isDark).surfaceAlt)
+      .accessibilityText(this.chatSearchOpen ? '关闭消息搜索' : '搜索当前频道消息')
+      .onClick(() => { this.toggleChatSearch(); })
+
       Button(this.loadingChat ? '加载中…' : '加载更早')
         .height(30)
         .padding({ left: 10, right: 10 })
@@ -2393,6 +2501,90 @@ struct NativeVoice {
     .borderRadius(16)
     .backgroundColor(getTheme(this.isDark).surface)
     .border({ width: 1, color: getTheme(this.isDark).borderSubtle })
+  }
+
+  @Builder
+  private chatSearchPanel() {
+    Row({ space: 6 }) {
+      TextInput({ placeholder: '搜索当前已加载消息', text: this.chatSearchQuery })
+        .id('chat-search-input')
+        .layoutWeight(1)
+        .height(this.layout.compactChat ? 34 : 38)
+        .fontSize(13)
+        .borderRadius(10)
+        .fontColor(getTheme(this.isDark).text)
+        .placeholderColor(getTheme(this.isDark).textMuted)
+        .backgroundColor(getTheme(this.isDark).surfaceAlt)
+        .enterKeyType(EnterKeyType.Search)
+        .onChange((value: string) => {
+          this.chatSearchQuery = value;
+          this.refreshChatSearch();
+        })
+      Button({ type: ButtonType.Normal }) {
+        SymbolGlyph($r('sys.symbol.xmark')).fontSize(15).fontColor([getTheme(this.isDark).textSecondary])
+      }
+      .width(34)
+      .height(34)
+      .padding(0)
+      .borderRadius(10)
+      .backgroundColor(getTheme(this.isDark).surfaceAlt)
+      .accessibilityText('关闭消息搜索')
+      .onClick(() => { this.closeChatSearch(); })
+    }
+    .width('100%')
+    .padding({ left: 10, right: 6, top: 4, bottom: 4 })
+    .borderRadius(14)
+    .backgroundColor(getTheme(this.isDark).surface)
+    .border({ width: 1, color: getTheme(this.isDark).borderSubtle })
+
+    if (this.chatSearchQuery.trim().length > 0) {
+      if (this.chatSearchResults.length === 0) {
+        Text('未在当前已加载消息中找到匹配内容')
+          .width('100%')
+          .fontSize(12)
+          .fontColor(getTheme(this.isDark).textMuted)
+          .padding({ left: 10, top: 2, bottom: 4 })
+      } else {
+        List({ space: 2 }) {
+          ForEach(this.chatSearchResults, (item: ChatSearchItem, index: number) => {
+            ListItem() {
+              Column({ space: 2 }) {
+                Row({ space: 6 }) {
+                  Text(item.senderName)
+                    .fontSize(12)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(getTheme(this.isDark).text)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .layoutWeight(1)
+                  if (item.timeText.length > 0) {
+                    Text(item.timeText)
+                      .fontSize(11)
+                      .fontColor(getTheme(this.isDark).textMuted)
+                  }
+                }
+                .width('100%')
+                Text(item.excerpt)
+                  .fontSize(13)
+                  .fontColor(getTheme(this.isDark).textSecondary)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+              }
+              .width('100%')
+              .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+              .borderRadius(8)
+              .backgroundColor(getTheme(this.isDark).surfaceAlt)
+              .alignItems(HorizontalAlign.Start)
+              .accessibilityText(`跳转到${item.senderName}的消息：${item.excerpt}`)
+              .onClick(() => { this.jumpToSearchResult(item); })
+            }
+          }, (item: ChatSearchItem, index: number) => `${item.messageId}/${index}`)
+        }
+        .width('100%')
+        .constraintSize({ maxHeight: this.layout.compactChat ? 120 : 190 })
+        .scrollBar(BarState.Off)
+      }
+    }
   }
 
   @Builder
@@ -2435,6 +2627,9 @@ struct NativeVoice {
     Column({ space: this.layout.compactChat ? 4 : 10 }) {
       if (!this.layout.compactChat || (this.isPc && !this.layout.hideChatNavigation)) {
         this.chatChannelHeader()
+      }
+      if (this.chatSearchOpen) {
+        this.chatSearchPanel()
       }
       ChatTimeline({
         messages: this.chatMessages, scroller: this.chatScroller, count: this.chatMessageCount,
