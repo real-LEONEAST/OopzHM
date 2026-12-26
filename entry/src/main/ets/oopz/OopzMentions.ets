@@ -1,6 +1,7 @@
 const MAX_MENTION_UID_LENGTH: number = 128;
 const MAX_MENTION_QUERY_LENGTH: number = 64;
 const ALL_MENTION_LABEL: string = '全体成员';
+export const CHAT_INPUT_LIMIT = 4000;
 
 export interface MentionMember {
   uid: string;
@@ -36,16 +37,17 @@ export interface MentionInsertion extends MentionDraft {
 
 export interface MentionTextRun {
   text: string;
-  /** Kept for structural compatibility with components/ChatMessageDataSource.ets ChatTextRun. */
+  /** Emoji splitting runs after mention detection in ChatMessageDataSource. */
   oopzEmoji: boolean;
   isMention: boolean;
   mentionUid: string;
   isMentionAll: boolean;
 }
 
-function cleanUid(uid: string): string {
+export function cleanMentionUid(uid: string): string {
+  if (typeof uid !== 'string' || uid.length > MAX_MENTION_UID_LENGTH) return '';
   const value = uid.trim();
-  if (value.length === 0 || value.length > MAX_MENTION_UID_LENGTH || /[^\p{L}\p{N}_.:-]/u.test(value)) return '';
+  if (!value || value === ALL_MENTION_LABEL || /[^\p{L}\p{N}_.:-]/u.test(value)) return '';
   return value;
 }
 
@@ -70,16 +72,21 @@ function initials(value: string): string {
   return words.map((word: string): string => word.slice(0, 1)).join('').toLocaleLowerCase();
 }
 
+function optionalName(value?: string): string | undefined {
+  return typeof value === 'string' && value.length <= 128 ? value.trim() : undefined;
+}
+
 function validMember(member: MentionMember): MentionMember | undefined {
-  const uid = cleanUid(member.uid);
+  if (!member || typeof member.name !== 'string' || member.name.length > 128) return undefined;
+  const uid = cleanMentionUid(member.uid);
   const name = member.name.trim();
   if (uid.length === 0 || name.length === 0) return undefined;
   return {
     uid: uid,
     name: name,
-    remark: member.remark?.trim(),
-    nickname: member.nickname?.trim(),
-    pinyinInitials: member.pinyinInitials?.trim()
+    remark: optionalName(member.remark),
+    nickname: optionalName(member.nickname),
+    pinyinInitials: optionalName(member.pinyinInitials)
   };
 }
 
@@ -117,6 +124,19 @@ function safeCursor(cursor: number, textLength: number): number {
   return Math.max(0, Math.min(Math.floor(cursor), textLength));
 }
 
+// Selection callbacks can precede or follow the text change. Recover the end of the edited range.
+export function editedCursor(previous: string, next: string, cursor: number): number {
+  const predicted = safeCursor(cursor + next.length - previous.length, next.length);
+  let tail = 0;
+  while (tail < Math.min(previous.length, next.length) &&
+    previous[previous.length - tail - 1] === next[next.length - tail - 1]) tail++;
+  let head = 0;
+  while (head < Math.min(previous.length, next.length) && previous[head] === next[head]) head++;
+  const earliest = next.length - tail;
+  const latest = head + Math.max(0, next.length - previous.length);
+  return Math.max(earliest, Math.min(predicted, latest));
+}
+
 /** Returns the @ query immediately before the cursor, if it is a mention trigger. */
 export function detectMentionTrigger(text: string, cursor: number = text.length): MentionTrigger | undefined {
   const end = safeCursor(cursor, text.length);
@@ -138,7 +158,7 @@ export function filterMentionCandidates(members: MentionMember[], query: string,
   for (const raw of members) {
     const member = validMember(raw);
     if (member === undefined || seen.has(member.uid)) continue;
-    const fields = [member.name, member.remark ?? '', member.nickname ?? '', member.pinyinInitials ?? ''];
+    const fields = [member.uid, member.name, member.remark ?? '', member.nickname ?? '', member.pinyinInitials ?? ''];
     const compactInitials = member.pinyinInitials?.length ? member.pinyinInitials : initials(member.name);
     fields.push(compactInitials);
     const matched = needle.length === 0 || fields.some((field: string): boolean => normalize(field).includes(needle));
@@ -153,12 +173,32 @@ function mentionToken(candidate: MentionCandidate): string {
   return candidate.isAll ? '@' + ALL_MENTION_LABEL : '@' + candidate.uid;
 }
 
+// The toolbar can be opened between Latin characters, where typing @ would be part of an email.
+export function startMention(text: string, cursor: number): MentionInsertion {
+  const end = safeCursor(cursor, text.length);
+  const before = text.slice(0, end);
+  const after = text.slice(end);
+  const prefix = isMentionBoundaryCharacter(characterBefore(text, end)) ? '@' : ' @';
+  const suffix = isMentionBoundaryCharacter(characterAfter(text, end)) ? '' : ' ';
+  return { text: before + prefix + suffix + after, cursor: end + prefix.length, mentionList: [], isMentionAll: false };
+}
+
+export function pickMention(draft: MentionDraft, candidate: MentionCandidate, cursor: number,
+  canMentionAll: boolean, confirmed: boolean): MentionInsertion | undefined {
+  if (candidate.isAll && (!canMentionAll || !confirmed)) return undefined;
+  if (!candidate.isAll && !cleanMentionUid(candidate.uid)) return undefined;
+  if (!detectMentionTrigger(draft.text, cursor)) return undefined;
+  const next = insertMention(draft, candidate, cursor);
+  if (next.text.length > CHAT_INPUT_LIMIT || next.mentionList.length > 100) return undefined;
+  return next;
+}
+
 /** Replaces the active @ query with a canonical @uid or @全体成员 token. */
 export function insertMention(draft: MentionDraft, candidate: MentionCandidate, cursor: number = draft.text.length): MentionInsertion {
   const safe = safeCursor(cursor, draft.text.length);
   const trigger = detectMentionTrigger(draft.text, safe);
   const existing = sanitizeMentionDraft(draft, safe);
-  const uid = cleanUid(candidate.uid);
+  const uid = cleanMentionUid(candidate.uid);
   if (trigger === undefined || (!candidate.isAll && uid.length === 0)) return existing;
   const safeCandidate: MentionCandidate = candidate.isAll ? candidate : memberCandidate(candidate, uid);
   const token = mentionToken(safeCandidate);
@@ -190,7 +230,7 @@ export function sanitizeMentionDraft(draft: MentionDraft, cursor: number = draft
   const list: string[] = [];
   const seen = new Set<string>();
   for (const raw of draft.mentionList) {
-    const uid = cleanUid(raw);
+    const uid = cleanMentionUid(raw);
     if (uid.length > 0 && !seen.has(uid) && tokenPresent(text, '@' + uid)) {
       list.push(uid);
       seen.add(uid);
@@ -201,10 +241,11 @@ export function sanitizeMentionDraft(draft: MentionDraft, cursor: number = draft
 }
 
 /** Splits text into runs that can be rendered with a mention highlight style. */
-export function splitMentionRuns(text: string, mentionList: string[], isMentionAll: boolean): MentionTextRun[] {
+export function splitMentionRuns(text: string, mentionList: string[], isMentionAll: boolean,
+  plainText: boolean = false): MentionTextRun[] {
   const allowed = new Set<string>();
   for (const raw of mentionList) {
-    const uid = cleanUid(raw);
+    const uid = cleanMentionUid(raw);
     if (uid.length > 0) allowed.add(uid);
   }
   const runs: MentionTextRun[] = [];
@@ -219,7 +260,7 @@ export function splitMentionRuns(text: string, mentionList: string[], isMentionA
     const all = token === '@' + ALL_MENTION_LABEL;
     const uid = all ? '' : token.slice(1);
     const tokenBoundary = isMentionTokenBoundary(text, match.index, match.index + token.length);
-    const highlighted = tokenBoundary && (all ? isMentionAll : allowed.has(uid));
+    const highlighted = tokenBoundary && (plainText || (all ? isMentionAll : allowed.has(uid)));
     runs.push({ text: token, oopzEmoji: false, isMention: highlighted, mentionUid: highlighted ? uid : '', isMentionAll: highlighted && all });
     cursor = match.index + token.length;
     match = pattern.exec(text);

@@ -798,8 +798,12 @@ export class AppStore {
         const fallbackReference = fallback.reference?.messageId === referenceId ? fallback.reference : undefined;
         const reference = fallbackReference?.recalled ? fallbackReference : (primary.reference ?? fallbackReference);
         const content = primary.content || fallback.content;
+        const mentions = !primary.mentionList?.length && fallback.mentionList?.length ?
+          fallback.mentionList : primary.mentionList;
+        const all = fallback.isMentionAll === true ? true : primary.isMentionAll;
         const attachments = primary.attachments.length > 0 ? primary.attachments : fallback.attachments;
         if (referenceId !== primary.referenceMessageId || reference !== primary.reference ||
+          mentions !== primary.mentionList || all !== primary.isMentionAll ||
           content !== primary.content || attachments !== primary.attachments) {
           merged[index] = {
             messageId: primary.messageId,
@@ -808,6 +812,8 @@ export class AppStore {
             channelId: primary.channelId,
             senderUid: primary.senderUid,
             content: content,
+            mentionList: mentions,
+            isMentionAll: all,
             timestampMs: primary.timestampMs,
             attachments: attachments,
             referenceMessageId: referenceId,

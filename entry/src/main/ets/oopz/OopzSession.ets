@@ -11,6 +11,14 @@ import { md5Hex, md5HexUtf8 } from './Md5';
 import { httpSend, httpUploadBytes, HttpResult } from './OopzHttp';
 import { extractAppId } from './OopzToken';
 import { normalizeChatText } from './OopzChatText';
+import {
+  AREA_KEYWORD_LIMIT, discoveryId, DiscoveryArea, DiscoveryHome, parseAreasMentionUnread, parseCrossAreas,
+  parseDiscoveryHome
+} from './OopzDiscovery';
+import { MentionDraft, sanitizeMentionDraft } from './OopzMentions';
+
+// Remain text-only until a real web send confirms the wire format and permission semantics.
+const VERIFIED_MENTION_PAYLOAD = false;
 
 const LOGIN_PATH: string = '/client/v1/login/v2/login';
 const SMS_SEND_CODE_PATH: string = '/client/v1/sms/v2/sendSmsCode';
@@ -107,9 +115,12 @@ export interface OopzChatSendOptions {
   clientMessageId?: string;
   reference?: OopzChatReference;
   image?: OopzUploadedChatImage;
+  mentions?: MentionDraft;
 }
 
 export interface OopzChatMessage {
+  mentionList?: string[];
+  isMentionAll?: boolean;
   messageId: string;
   clientMessageId: string;
   areaId: string;
@@ -388,6 +399,8 @@ interface ChatAttachmentRaw {
 }
 
 export interface ChatMessageRaw {
+  mentionList?: Object[];
+  isMentionAll?: boolean;
   messageId?: string | number;
   id?: string | number;
   clientMessageId?: string;
@@ -553,7 +566,15 @@ export function parseChatMessageRaw(item: ChatMessageRaw, areaFallback: string =
     });
   }
   const referenceId = asString(item.referenceMessageId);
+  const ids: string[] = [];
+  if (Array.isArray(item.mentionList)) {
+    for (const value of item.mentionList.slice(0, 100)) {
+      if (typeof value === 'string' && value.length <= 128) ids.push(value);
+    }
+  }
   return {
+    mentionList: ids,
+    isMentionAll: item.isMentionAll === true,
     messageId: messageId,
     clientMessageId: asString(item.clientMessageId),
     areaId: asString(item.area) || asString(item.areaId) || areaFallback,
@@ -976,6 +997,42 @@ export class OopzSession {
     return await this.submitLogin(deviceId, body, '验证码不正确或已过期');
   }
 
+  async discoveryHome(gameId: string): Promise<DiscoveryHome> {
+    const cred = this.requireCred();
+    if (!discoveryId(gameId)) throw new Error('无效的游戏分类');
+    const path = '/discovery/v3/home?needTop=1&areaCount=20&tagGameId=' + encodeURIComponent(gameId);
+    const raw = await this.requestJson(path, 'GET', undefined, OOPZ_LEGACY_GATEWAY);
+    if (this.getCred() !== cred) throw new Error('Oopz 会话已切换');
+    return parseDiscoveryHome(raw);
+  }
+
+  async searchAreas(input: string): Promise<DiscoveryArea[]> {
+    const cred = this.requireCred();
+    const keyword = input.trim();
+    if (!keyword || keyword.length > AREA_KEYWORD_LIMIT || /[\u0000-\u001f\u007f]/.test(keyword)) {
+      throw new Error('请输入有效的搜索词');
+    }
+    const body = JSON.stringify({ keyword: keyword, searchType: 0 });
+    const raw = await this.requestJson('/uni/search/v1/cross', 'POST', body, OOPZ_LEGACY_GATEWAY);
+    if (this.getCred() !== cred) throw new Error('Oopz 会话已切换');
+    return parseCrossAreas(raw);
+  }
+
+  async areasMentionUnread(areaIds: string[]): Promise<Map<string, number>> {
+    const cred = this.getCred();
+    const ids = areaIds.filter((id: string): boolean => discoveryId(id).length > 0).slice(0, 100);
+    if (cred && ids.length > 0) {
+      try {
+        const raw = await this.requestJson('/im/session/v1/areasMentionUnread', 'POST',
+          JSON.stringify({ areas: ids }), OOPZ_LEGACY_GATEWAY);
+        if (this.getCred() === cred) return parseAreasMentionUnread(raw, ids);
+      } catch {
+        // Optional, read-only badge. Never touch ordinary channel read state.
+      }
+    }
+    return new Map<string, number>();
+  }
+
   async areas(): Promise<OopzArea[]> {
     const raw = await this.requestJson('/userSubscribeArea/v1/list', 'GET');
     let items: AreaItem[] = [];
@@ -1285,6 +1342,8 @@ export class OopzSession {
       const marker = '![IMAGEw' + image.width + 'h' + image.height + '](' + image.fileKey + ')';
       content = text ? text + '\n' + marker : marker;
     }
+    const mentions = options?.mentions && options.mentions.text === text
+      ? sanitizeMentionDraft(options.mentions) : undefined;
     const body: SendMessageBody = {
       message: {
         area: areaId,
@@ -1294,8 +1353,8 @@ export class OopzSession {
         content: content,
         clientMessageId: clientMessageId,
         timestamp: String(nowUs),
-        isMentionAll: false,
-        mentionList: [],
+        isMentionAll: VERIFIED_MENTION_PAYLOAD && mentions?.isMentionAll === true,
+        mentionList: VERIFIED_MENTION_PAYLOAD && mentions ? mentions.mentionList : [],
         styleTags: [],
         referenceMessageId: reference?.messageId ?? null,
         animated: false,
@@ -1331,6 +1390,8 @@ export class OopzSession {
       channelId: channelId,
       senderUid: cred.personUid,
       content: content,
+      mentionList: mentions?.mentionList,
+      isMentionAll: mentions?.isMentionAll,
       timestampMs: tsRaw !== undefined ? parseTimestampMs(tsRaw) : nowMs,
       attachments: image ? [image] : [],
       referenceMessageId: reference?.messageId,

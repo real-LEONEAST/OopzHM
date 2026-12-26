@@ -493,7 +493,7 @@ async function testVoiceRoute() {
 
 function testChatPolish() {
   const { load: loadDrafts } = runtime({});
-  const { ChatDrafts } = loadDrafts('common/ChatDrafts');
+  const { ChatDrafts, channelDraftKey } = loadDrafts('common/ChatDrafts');
   const drafts = new ChatDrafts();
   drafts.save('channel-a', '草稿 A');
   drafts.save('channel-b', '草稿 B');
@@ -516,6 +516,23 @@ function testChatPolish() {
   assert.equal(drafts.restore('channel-0'), '', 'oldest channel draft is evicted');
   assert.equal(drafts.restore('channel-1'), 'draft-1');
   assert.equal(drafts.restore('channel-100'), 'draft-100');
+  const first = channelDraftKey('area-a', 'same');
+  const second = channelDraftKey('area-b', 'same');
+  const other = channelDraftKey('area-a', 'other');
+  const mentionDraft = { text: '@u1 @全体成员', mentionList: ['u1', 'deleted'], isMentionAll: true };
+  drafts.saveDraft(first, mentionDraft);
+  drafts.saveDraft(second, { text: '@u2', mentionList: ['u2'], isMentionAll: false });
+  assert.deepEqual([...drafts.restoreDraft(first).mentionList], ['u1']);
+  assert.equal(drafts.restoreDraft(first).isMentionAll, true);
+  assert.equal(drafts.restoreDraft(second).isMentionAll, false);
+  assert.equal(drafts.restoreDraft(other).mentionList.length, 0);
+  drafts.restoreDraft(first).mentionList.pop();
+  assert.equal(drafts.restoreDraft(first).mentionList.length, 1);
+  drafts.clear(first, 'stale text');
+  assert.equal(drafts.restore(first), mentionDraft.text);
+  drafts.clearAll();
+  assert.equal(drafts.restoreDraft(first).isMentionAll, false);
+  assert.equal(drafts.restoreDraft(second).text, '');
 
   const protocolMocks = {
     '@kit.ArkTS': {}, '@kit.PerformanceAnalysisKit': logger,
@@ -546,9 +563,9 @@ function testChatPolish() {
   assert.equal(isChatImage(attachment('IMAGE', '')), false);
 
   const native = readFileSync(join(sources, 'pages/NativeVoice.ets'), 'utf8');
-  assert.match(native, /chatDrafts\.save\(previousChannel, this\.chatInput\)/);
-  assert.match(native, /chatDrafts\.restore\(nextChannel/);
-  assert.match(native, /chatDrafts\.clear\(ch\.channelId, draft\)/);
+  assert.match(native, /chatDrafts\.saveDraft\(channelDraftKey\(previousArea .*previousChannel .*this\.chatDraft\)/);
+  assert.match(native, /chatDrafts\.restoreDraft\(channelDraftKey\(this\.selectedAreaId, nextChannel/);
+  assert.match(native, /chatDrafts\.clear\(channelDraftKey\(areaId, ch\.channelId\), draft\)/);
   assert.match(native, /chatDrafts\.clearAll\(\)/);
   assert.match(native, /subscribeBeforeLogout\(async \(\) => \{/);
   const replyStart = native.indexOf('private chooseChatReply');
@@ -569,6 +586,61 @@ function testChatPolish() {
   assert.match(row, /attachmentPlaceholder/);
   assert.match(row, /accessibilityText\(isChatImage\(att\) \? '图片加载失败' : '非图片附件，无法预览'\)/);
   console.log('Chat polish: per-channel drafts, reply target/account guard, attachment classification and row safeguards passed');
+}
+
+async function testCommunityRequests() {
+  const protocol = runtime({
+    '@kit.ArkTS': {}, '@kit.PerformanceAnalysisKit': logger,
+    'oopz/OopzKeyMaterial': {}, 'oopz/OopzCrypto': {}, 'oopz/Md5': {}, 'oopz/OopzHttp': {}, 'oopz/OopzToken': {}
+  }).load('oopz/OopzSession');
+  const session = new protocol.OopzSession();
+  session.setCred({ personUid: 'account1' });
+  const calls = [];
+  session.requestJson = async (path, method, json, gateway) => {
+    calls.push({ path, method, body: json ? JSON.parse(json) : undefined, gateway });
+    return { data: { areas: [], lobby: { list: [] }, a1: 3, messageId: 'm' } };
+  };
+  await session.discoveryHome('0');
+  await session.searchAreas('  组队  ');
+  assert.equal((await session.areasMentionUnread(['a1'])).get('a1'), 3);
+  const gateway = 'https://gateway.oopz.cn';
+  assert.deepEqual(calls, [
+    { path: '/discovery/v3/home?needTop=1&areaCount=20&tagGameId=0', method: 'GET', body: undefined, gateway },
+    { path: '/uni/search/v1/cross', method: 'POST', body: { keyword: '组队', searchType: 0 }, gateway },
+    { path: '/im/session/v1/areasMentionUnread', method: 'POST', body: { areas: ['a1'] }, gateway }
+  ]);
+  await assert.rejects(session.discoveryHome('1&extra=yes'));
+  await assert.rejects(session.searchAreas('  '));
+  await assert.rejects(session.searchAreas('a'.repeat(65)));
+  assert.equal((await session.areasMentionUnread([])).size, 0);
+  assert.equal(calls.length, 3);
+  const text = '@u1 @全体成员';
+  const sent = await session.sendChannelMessage('a1', 'c', text, {
+    clientMessageId: 'local', mentions: { text, mentionList: ['u1', 'deleted'], isMentionAll: true }
+  });
+  const payload = calls.at(-1).body.message;
+  assert.equal(payload.isMentionAll, false);
+  assert.deepEqual(payload.mentionList, []);
+  assert.equal(payload.text, text);
+  assert.deepEqual([...sent.mentionList], ['u1'], 'only local display metadata survives');
+  const parsed = protocol.parseChatMessageRaw({
+    content: text, mentionList: [null, 2, {}, 'u1', 'x'.repeat(129)], isMentionAll: 'false'
+  });
+  assert.deepEqual([...parsed.mentionList], ['u1']);
+  assert.equal(parsed.isMentionAll, false);
+  const stale = deferred();
+  session.requestJson = () => stale.promise;
+  const oldHome = session.discoveryHome('5');
+  const oldSearch = session.searchAreas('test');
+  const oldUnread = session.areasMentionUnread(['a1']);
+  session.setCred({ personUid: 'account2' });
+  stale.resolve({ data: { areas: [], lobby: { list: [] }, a1: 2 } });
+  await assert.rejects(oldHome, /会话已切换/);
+  await assert.rejects(oldSearch, /会话已切换/);
+  assert.equal((await oldUnread).size, 0);
+  session.requestJson = async () => { throw new Error('offline'); };
+  assert.equal((await session.areasMentionUnread(['a1'])).size, 0);
+  console.log('Discovery and mentions: request allowlist, account changes, silent badge fallback and closed send gate passed');
 }
 
 async function testChatTimeline() {
@@ -793,6 +865,14 @@ function testWindowLayout() {
   const mobile = page.slice(page.indexOf('private mobileShell('), page.indexOf('private mobileDestination('));
   assert.match(page, /if \(this\.layout\.compactComposer && this\.chatToolsOpen\) \{\s*Row[^\n]*\{\s*this\.chatImageTools\(\)\s*this\.chatEmojiTool\(\)/);
   assert.match(page, /placeholder: this\.layout\.compactComposer \? '发消息…' : `发消息到 #/);
+  assert.match(page, /if \(this\.layout\.compactComposer && this\.chatToolsOpen\)[\s\S]*?this\.chatEmojiTool\(\)\s*this\.mentionTool\(\)/);
+  const composer = page.slice(page.indexOf('Row({ space: this.layout.compactComposer ||'), page.indexOf('private desktopRoomHeader'));
+  assert.doesNotMatch(composer, /this\.mentionTool\(\)/, 'the phone input row keeps its full width');
+  assert.match(composer, /\.onTextSelectionChange\(/);
+  assert.match(page, /desired\.push\('discover'\)/);
+  assert.match(page, /private mobileDomainRail\(\)[\s\S]*?this\.discoveryEntry\(\)/);
+  assert.match(page, /private desktopDomainRail\(\)[\s\S]*?this\.discoveryEntry\(\)/);
+  assert.match(page, /this\.layout\.splitChannels && this\.layout\.domainRailWidth === 0\) \{ this\.discoveryEntry\(true\)/);
   assert.match(page, /if \(result === PasteButtonOnClickResult\.SUCCESS\) \{\s*this\.pasteChatImageFromClipboard\(\);/);
   assert.match(mobile, /Stack\(\{ alignContent: Alignment.Bottom \}\)[\s\S]*PageNotice\([\s\S]*\.layoutWeight\(1\)[\s\S]*BottomBar\(/);
   assert.doesNotMatch(mobile.slice(mobile.indexOf('BottomBar({')), /[Nn]otice|[Tt]oast|[Bb]anner/,
@@ -944,6 +1024,7 @@ await testVoiceSession();
 await testAppStore();
 await testVoiceRoute();
 testChatPolish();
+await testCommunityRequests();
 await testChatTimeline();
 testWindowLayout();
 testWorkspaceShortcuts();

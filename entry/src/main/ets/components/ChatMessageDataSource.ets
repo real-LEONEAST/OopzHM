@@ -1,4 +1,5 @@
 import { chatClientMessageKey, toChatReference } from '../oopz/OopzSession';
+import { splitMentionRuns } from '../oopz/OopzMentions';
 import type { OopzChatAttachment, OopzChatMessage, OopzChatReference, OopzPersonInfo } from '../oopz/OopzSession';
 
 export interface ChatReferenceView {
@@ -9,6 +10,7 @@ export interface ChatReferenceView {
 export interface ChatTextRun {
   text: string;
   oopzEmoji: boolean;
+  isMention?: boolean;
 }
 
 interface ChatMessageContent {
@@ -21,6 +23,7 @@ interface ChatMessageContent {
   rawText: string;
   cleanText: string;
   textRuns: ChatTextRun[];
+  mentionKey: string;
   attachments: OopzChatAttachment[];
   reference?: ChatReferenceView;
 }
@@ -101,6 +104,28 @@ function splitOopzEmojiRuns(text: string): ChatTextRun[] {
   return runs;
 }
 
+// Text-only @ tokens are a visual cue only. Never use these runs for notification state.
+export function chatTextRuns(text: string, ids: string[], all: boolean): ChatTextRun[] {
+  if (!text.includes('@')) return splitOopzEmojiRuns(text);
+  const mentions = splitMentionRuns(text, ids, all, !all && ids.length === 0);
+  if (!mentions.some((run) => run.isMention)) return splitOopzEmojiRuns(text);
+  const runs: ChatTextRun[] = [];
+  for (const run of mentions) {
+    if (run.isMention) {
+      runs.push({ text: run.text, oopzEmoji: false, isMention: true });
+    } else {
+      const emojiRuns = splitOopzEmojiRuns(run.text);
+      if (emojiRuns.length === 0) runs.push({ text: run.text, oopzEmoji: false });
+      else runs.push(...emojiRuns);
+    }
+  }
+  return runs;
+}
+
+function hasOopzEmoji(content: ChatMessageContent): boolean {
+  return content.textRuns.some((run: ChatTextRun): boolean => run.oopzEmoji);
+}
+
 function formatChatTime(timestampMs: number): string {
   if (timestampMs <= 0) return '';
   const date = new Date(timestampMs);
@@ -126,7 +151,11 @@ function presentMessage(message: OopzChatMessage, context: ChatMessageContext,
   const original = referenceId ? messagesById.get(referenceId) : undefined;
   const source = original !== undefined && !message.reference?.recalled ? toChatReference(original) : message.reference;
   const reference = referenceId ? chatReferenceView(source, context.isRecalled(referenceId), context.findPerson) : undefined;
+  const ids = message.mentionList ?? [];
+  const all = message.isMentionAll === true;
+  const mentionKey = (all ? '*' : '') + ids.join('|');
   if (previous !== undefined && previous.messageId === message.messageId && previous.rawText === message.content &&
+    previous.mentionKey === mentionKey &&
     previous.timestampMs === message.timestampMs && previous.senderName === senderName &&
     previous.senderAvatar === senderAvatar && previous.isSelf === isSelf && previous.reference?.author === reference?.author &&
     previous.reference?.excerpt === reference?.excerpt && sameAttachments(previous.attachments, message.attachments)) {
@@ -137,7 +166,9 @@ function presentMessage(message: OopzChatMessage, context: ChatMessageContext,
   return {
     messageId: message.messageId, senderName: senderName, senderAvatar: senderAvatar, isSelf: isSelf,
     timestampMs: message.timestampMs, timeText: formatChatTime(message.timestampMs), rawText: message.content,
-    cleanText: cleanText, textRuns: previous?.cleanText === cleanText ? previous.textRuns : splitOopzEmojiRuns(cleanText),
+    cleanText: cleanText, mentionKey: mentionKey,
+    textRuns: previous?.cleanText === cleanText && previous.mentionKey === mentionKey ?
+      previous.textRuns : chatTextRuns(cleanText, ids, all),
     attachments: message.attachments, reference: reference
   };
 }
@@ -196,7 +227,7 @@ export class ChatMessageDataSource implements IDataSource {
     this.positions.set(key, index);
     if (message.messageId) this.messagesById.set(message.messageId, message);
     if (message.referenceMessageId) this.referenceTargets.add(message.referenceMessageId);
-    this.containsEmoji = this.containsEmoji || content.textRuns.length > 0;
+    this.containsEmoji = this.containsEmoji || hasOopzEmoji(content);
     this.listeners.forEach((listener: DataChangeListener): void => listener.onDataAdd(index));
     return this.containsEmoji;
   }
@@ -237,7 +268,7 @@ export class ChatMessageDataSource implements IDataSource {
         next.push(row);
       }
       nextPositions.set(key, next.length - 1);
-      hasEmoji = hasEmoji || content.textRuns.length > 0;
+      hasEmoji = hasEmoji || hasOopzEmoji(content);
     }
     for (let index = this.rows.length - 1; index >= 0; index--) {
       if (!nextPositions.has(this.rows[index].key)) removed.push(index);
