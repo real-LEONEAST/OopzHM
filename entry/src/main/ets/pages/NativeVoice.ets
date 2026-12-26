@@ -1,6 +1,8 @@
 import { common } from '@kit.AbilityKit';
+import { uniformTypeDescriptor } from '@kit.ArkData';
 import { util } from '@kit.ArkTS';
 import { BusinessError, deviceInfo, pasteboard } from '@kit.BasicServicesKit';
+import { fileIo, fileUri } from '@kit.CoreFileKit';
 import { image } from '@kit.ImageKit';
 import { UIObserver } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -21,7 +23,9 @@ import { ChatEmojiPicker } from '../components/ChatEmojiPicker';
 import { chatReferenceView, ChatMessageContext, ChatMessageDataSource, ChatMessageItem } from '../components/ChatMessageDataSource';
 import { ChatMessageActions, ChatReferenceStrip } from '../components/ChatMessageRow';
 import { ChatTimeline } from '../components/ChatTimeline';
-import { ChatImageDraft, discardChatImage, pasteChatImage, pickChatImage } from '../components/ChatImagePicker';
+import {
+  ChatImageDraft, discardChatImage, pasteChatImage, pickChatImage, prepareChatImageFromUri
+} from '../components/ChatImagePicker';
 import { ChatImagePreview } from '../components/ChatImagePreview';
 import { LoginForm } from '../components/LoginForm';
 import { StartupCover } from '../components/StartupCover';
@@ -31,7 +35,11 @@ import { MIC_GAIN_BUTTON_ID, VoiceCallControls } from '../components/VoiceCallCo
 import { RoomMemberModel, VoiceMemberRow } from '../components/VoiceMemberRow';
 import { WindowBackground } from '../components/WindowBackground';
 import { IS_MATE90_EMULATOR } from '../common/BuildFlags';
+import {
+  CallContinuationCoordinator, ContinuationPayload, syncActiveContinuationContext
+} from '../common/CallContinuation';
 import { ChatDrafts } from '../common/ChatDrafts';
+import { extractDroppedImageCandidates, FILE_URI_UTD, filterDroppedImages } from '../common/DropImageHelper';
 import { MOBILE_DOMAIN_RAIL_WIDTH, resolveWindowLayout, WindowLayout } from '../common/LayoutBreakpoints';
 import { AppSpacing, getTheme, RoomCoverColors } from '../common/Theme';
 import { windowSafeArea, WindowSafeAreaState } from '../common/WindowSafeArea';
@@ -210,6 +218,11 @@ struct NativeVoice {
   private lastPresenceChannelId: string = '';
   private lastPresenceFetchAt: number = 0;
   private readonly expandedUids: Set<string> = new Set<string>();
+  private pendingContinuation?: ContinuationPayload;
+  private continuationRestoreAreaId: string = '';
+  private continuationRestoreChannelId: string = '';
+  private continuationRestoreMuted?: boolean;
+  private continuationRestoreSpeakerMuted?: boolean;
 
   aboutToAppear(): void {
     this.activePage = true;
@@ -245,6 +258,10 @@ struct NativeVoice {
       }
     }));
     this.subscriptions.push(this.store.subscribeBeforeLogout(async () => {
+      CallContinuationCoordinator.get().setLoggedIn(false);
+      CallContinuationCoordinator.get().clearPendingContinuation();
+      this.pendingContinuation = undefined;
+      this.clearContinuationMuteTarget();
       this.chatDrafts.clearAll();
       this.chatInput = '';
       this.resetChatAttachments();
@@ -268,10 +285,16 @@ struct NativeVoice {
       const member = this.visibleMembersByPid.get(pid);
       if (member !== undefined && member.speaking !== speaking) member.speaking = speaking;
     }));
+    CallContinuationCoordinator.get().setRestoreHandler((payload: ContinuationPayload) => {
+      this.handleContinuationPayload(payload);
+    });
     this.bootstrap();
   }
 
   aboutToDisappear(): void {
+    CallContinuationCoordinator.get().setRestoreHandler(undefined);
+    this.pendingContinuation = undefined;
+    this.clearContinuationMuteTarget();
     this.closeChatAction(false);
     this.detachChatLayoutObserver();
     this.resetChatTimeline();
@@ -604,6 +627,7 @@ struct NativeVoice {
         ((AppStorage.get<string>('oopzAutoPhone') ?? '').length > 0 &&
           (AppStorage.get<string>('oopzAutoPass') ?? '').length > 0));
       if (!this.signedIn && !selfTest && !hasAutoCred) {
+        CallContinuationCoordinator.get().setLoggedIn(false);
         this.showLogin = true;
         return;
       }
@@ -660,6 +684,13 @@ struct NativeVoice {
     const profile = this.store.selfProfile === undefined ? this.store.loadSelfProfile() : Promise.resolve();
     await this.loadAreas();
     await profile;
+    if (!this.activePage || this.store.session.getCred() !== cred) return;
+    CallContinuationCoordinator.get().setLoggedIn(true);
+    if (this.pendingContinuation !== undefined) {
+      const pending = this.pendingContinuation;
+      this.pendingContinuation = undefined;
+      await this.restoreFromContinuation(pending);
+    }
     if (this.activePage && this.store.session.getCred() === cred) await this.autoPickAndJoin();
   }
 
@@ -862,6 +893,122 @@ struct NativeVoice {
     this.chatReply = undefined;
     this.chatSendAttempt = undefined;
     this.clearChatImage();
+  }
+
+  private clearContinuationMuteTarget(): void {
+    this.continuationRestoreAreaId = '';
+    this.continuationRestoreChannelId = '';
+    this.continuationRestoreMuted = undefined;
+    this.continuationRestoreSpeakerMuted = undefined;
+  }
+
+  private syncContinuationState(): void {
+    const inCall = this.isInCall();
+    const areaId = inCall ? this.callAreaId : this.selectedAreaId;
+    const channelId = inCall ? this.callChannelId :
+      (this.selectedChannelObj?.type === 'VOICE' ? this.selectedChannelId : '');
+    const channelName = inCall
+      ? (this.callTitle.indexOf(' / ') >= 0 ? this.callTitle.slice(this.callTitle.indexOf(' / ') + 3) : this.callTitle)
+      : (this.selectedChannelObj?.type === 'VOICE' ? (this.selectedChannelObj?.name ?? '') : '');
+    const textChannelId = this.selectedChannelObj?.type === 'TEXT' ? this.selectedChannelId : '';
+    syncActiveContinuationContext(areaId, channelId, channelName, textChannelId, inCall, this.muted, this.speakerMuted);
+  }
+
+  private handleContinuationPayload(payload: ContinuationPayload): void {
+    if (!this.activePage || !this.signedIn || this.areas.length === 0) {
+      this.pendingContinuation = payload;
+      return;
+    }
+    this.restoreFromContinuation(payload).catch(() => {
+      hilog.warn(0x0, TAG, 'Unable to restore continuation context');
+    });
+  }
+
+  private async restoreFromContinuation(payload: ContinuationPayload): Promise<void> {
+    if (!this.activePage || !this.signedIn || this.store.session.getCred() === undefined) return;
+    if (payload.areaId.length > 0 && this.areas.some((a: OopzArea): boolean => a.areaId === payload.areaId)) {
+      await this.selectArea(payload.areaId, false);
+      if (!this.activePage || !this.signedIn) return;
+    }
+    if (payload.inCall && payload.areaId.length > 0 && payload.channelId.length > 0) {
+      const targetArea = this.areas.find((a: OopzArea): boolean => a.areaId === payload.areaId);
+      const channels = this.store.channelsByArea.get(payload.areaId) ?? [];
+      const targetChannel = channels.find((c: OopzVoiceChannel): boolean =>
+        c.channelId === payload.channelId && c.type !== 'TEXT');
+      if (targetArea !== undefined && targetChannel !== undefined) {
+        this.selectedChannelId = targetChannel.channelId;
+        if (this.isPc) this.desktopPane = 'room';
+        this.setMobilePane('room');
+        this.syncViewModels();
+        if (this.callAreaId !== targetArea.areaId || this.callChannelId !== targetChannel.channelId ||
+          this.state === CallState.IDLE) {
+          this.continuationRestoreAreaId = targetArea.areaId;
+          this.continuationRestoreChannelId = targetChannel.channelId;
+          this.continuationRestoreMuted = payload.muted;
+          this.continuationRestoreSpeakerMuted = payload.speakerMuted;
+          if (this.state === CallState.IDLE) {
+            await this.voice.join(targetArea, targetChannel);
+          } else {
+            await this.voice.switchRoom(targetArea, targetChannel);
+          }
+        }
+        return;
+      }
+    }
+    if (payload.textChannelId.length > 0) {
+      this.selectChannel(payload.textChannelId);
+    }
+  }
+
+  private async handleDroppedImage(event: DragEvent): Promise<void> {
+    const context = this.getAbilityContext();
+    const cred = this.store.session.getCred();
+    if (!this.isPc || context === undefined || !cred || !this.activePage || this.pickingChatImage ||
+      this.sendingChat || this.selectedChannelObj?.type !== 'TEXT' || this.hasChatAction()) return;
+    const filtered = filterDroppedImages(extractDroppedImageCandidates(event));
+    if (filtered.accepted.length === 0) {
+      if (filtered.rejected.length > 0) {
+        this.notice = '仅支持拖入 32 MB 以内的常见图片文件';
+      }
+      return;
+    }
+    const candidate = filtered.accepted[0];
+    const version = this.chatComposerVersion;
+    this.pickingChatImage = true;
+    let cachePath = '';
+    try {
+      const prepared = await prepareChatImageFromUri(candidate.uri, candidate.name);
+      cachePath = context.cacheDir + '/chat-image-' + util.generateRandomUUID() + '.webp';
+      const file = await fileIo.open(cachePath, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY);
+      try {
+        if (await fileIo.write(file.fd, prepared.bytes) !== prepared.bytes.byteLength) {
+          throw new Error('图片预览暂存失败，请重试');
+        }
+      } finally {
+        await fileIo.close(file);
+      }
+      const preview: ChatImageDraft = {
+        name: prepared.name,
+        path: cachePath,
+        previewUri: fileUri.getUriFromPath(cachePath)
+      };
+      if (!this.activePage || version !== this.chatComposerVersion || this.store.session.getCred() !== cred) {
+        discardChatImage(preview);
+        return;
+      }
+      this.clearChatImage();
+      this.chatImagePayload = prepared;
+      this.chatImage = preview;
+      this.notice = '';
+    } catch (error) {
+      if (cachePath.length > 0) fileIo.unlink(cachePath).catch(() => {});
+      if (version === this.chatComposerVersion && this.activePage && this.store.session.getCred() === cred) {
+        const reason = (error as Error).message;
+        this.notice = reason ? '无法拖入图片：' + reason : '无法拖入图片，请重试';
+      }
+    } finally {
+      this.pickingChatImage = false;
+    }
   }
 
   private async chooseChatImage(): Promise<void> {
@@ -1403,6 +1550,7 @@ struct NativeVoice {
     }
     this.channelCards = cards;
     this.syncRoomMembers();
+    this.syncContinuationState();
   }
 
   private syncRoomMembers(): void {
@@ -1508,6 +1656,21 @@ struct NativeVoice {
     this.rates = snapshot.rates;
     this.routes = snapshot.routes;
     this.callNotice = snapshot.notice;
+    if (snapshot.state === CallState.CONNECTED &&
+      this.continuationRestoreAreaId.length > 0 &&
+      snapshot.areaId === this.continuationRestoreAreaId &&
+      snapshot.channelId === this.continuationRestoreChannelId) {
+      const targetMuted = this.continuationRestoreMuted;
+      const targetSpeakerMuted = this.continuationRestoreSpeakerMuted;
+      this.clearContinuationMuteTarget();
+      if (targetMuted !== undefined && snapshot.muted !== targetMuted) {
+        this.voice.toggleMicrophone();
+      }
+      if (targetSpeakerMuted !== undefined && snapshot.speakerMuted !== targetSpeakerMuted) {
+        this.voice.toggleSpeaker();
+      }
+    }
+    this.syncContinuationState();
     if (refreshChannels) this.syncViewModels();
     else if (this.memberRevision !== snapshot.memberRevision && this.callAreaId === this.selectedAreaId &&
       this.callChannelId === this.selectedChannelId) this.syncRoomMembers();
@@ -2411,6 +2574,14 @@ struct NativeVoice {
       right: this.layout.compactChat ? 8 : 16,
       top: this.layout.compactChat ? 2 : 14,
       bottom: this.layout.compactChat ? 2 : 8
+    })
+    .allowDrop([
+      uniformTypeDescriptor.UniformDataType.IMAGE,
+      uniformTypeDescriptor.UniformDataType.FILE,
+      FILE_URI_UTD
+    ])
+    .onDrop((event: DragEvent) => {
+      if (this.isPc) this.handleDroppedImage(event);
     })
   }
 

@@ -3,10 +3,25 @@ import { KeyboardAvoidMode, window } from '@kit.ArkUI';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { IS_MATE90_EMULATOR } from '../common/BuildFlags';
+import {
+  CallContinuationCoordinator,
+  CONTINUATION_RESULT_AGREE,
+  CONTINUATION_RESULT_MISMATCH,
+  KEY_ACTIVE_AREA_ID,
+  KEY_ACTIVE_CHANNEL_ID,
+  KEY_ACTIVE_CHANNEL_NAME,
+  KEY_ACTIVE_TEXT_CHANNEL_ID,
+  KEY_CALL_ACTIVE,
+  KEY_CALL_MUTED,
+  KEY_CALL_SPEAKER_MUTED,
+  parseContinuationWantParam
+} from '../common/CallContinuation';
 import { getTheme } from '../common/Theme';
 import { windowSafeArea } from '../common/WindowSafeArea';
 import { PcTrayManager } from '../desktop/PcTrayManager';
+import { WindowLimitsConfig, WindowPrefsManager } from '../desktop/WindowPrefs';
 import { AppStore } from '../store/AppStore';
+import { CallLiveView } from '../voice/CallLiveView';
 import { VoiceSessionController } from '../voice/VoiceSessionController';
 
 const LOG_TAG = 'OopzVoiceTest';
@@ -17,6 +32,23 @@ export default class EntryAbility extends UIAbility {
   private windowStage?: window.WindowStage;
   private contentLoaded: boolean = false;
   private unsubscribeTheme?: () => void;
+  private readonly windowPrefs = new WindowPrefsManager();
+  private windowSizeSaveTimer: number = -1;
+  private observingWindowSize: boolean = false;
+  private readonly onMainWindowSizeChange = (): void => {
+    if (deviceInfo.deviceType !== '2in1' || this.mainWindow === undefined) return;
+    if (this.windowSizeSaveTimer >= 0) clearTimeout(this.windowSizeSaveTimer);
+    this.windowSizeSaveTimer = setTimeout(() => {
+      this.windowSizeSaveTimer = -1;
+      if (this.mainWindow !== undefined) {
+        this.windowPrefs.saveFromWindow(this.mainWindow, this.desktopWindowLimits()).catch(() => {});
+      }
+    }, 500);
+  };
+
+  private desktopWindowLimits(): WindowLimitsConfig {
+    return { minWidth: 720, minHeight: 520, maxWidth: 3840, maxHeight: 2160 };
+  }
   private readonly onWindowStageEvent = (event: window.WindowStageEventType): void => {
     hilog.info(0x0, LOG_TAG, 'Window stage event: %{public}d', event);
     if (event === window.WindowStageEventType.SHOWN) windowSafeArea.refresh();
@@ -61,8 +93,34 @@ export default class EntryAbility extends UIAbility {
     }
   }
 
-  onCreate(want: Want): void {
+  private initContinuationDefaults(): void {
+    CallContinuationCoordinator.get().setDeviceType(deviceInfo.deviceType);
+    if (!AppStorage.has(KEY_ACTIVE_AREA_ID)) AppStorage.setOrCreate<string>(KEY_ACTIVE_AREA_ID, '');
+    if (!AppStorage.has(KEY_ACTIVE_CHANNEL_ID)) AppStorage.setOrCreate<string>(KEY_ACTIVE_CHANNEL_ID, '');
+    if (!AppStorage.has(KEY_ACTIVE_CHANNEL_NAME)) AppStorage.setOrCreate<string>(KEY_ACTIVE_CHANNEL_NAME, '');
+    if (!AppStorage.has(KEY_ACTIVE_TEXT_CHANNEL_ID)) AppStorage.setOrCreate<string>(KEY_ACTIVE_TEXT_CHANNEL_ID, '');
+    if (!AppStorage.has(KEY_CALL_ACTIVE)) AppStorage.setOrCreate<boolean>(KEY_CALL_ACTIVE, false);
+    if (!AppStorage.has(KEY_CALL_MUTED)) AppStorage.setOrCreate<boolean>(KEY_CALL_MUTED, false);
+    if (!AppStorage.has(KEY_CALL_SPEAKER_MUTED)) AppStorage.setOrCreate<boolean>(KEY_CALL_SPEAKER_MUTED, false);
+  }
+
+  private handleContinuationLaunch(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    if (launchParam.launchReason !== AbilityConstant.LaunchReason.CONTINUATION) return;
+    const parsed = parseContinuationWantParam(want.parameters as Record<string, Object> | undefined);
+    if (!parsed.ok || parsed.payload === undefined) {
+      hilog.warn(0x0, LOG_TAG, 'Rejected continuation launch payload, reason=%{public}s',
+        parsed.reason ?? 'unknown');
+      return;
+    }
+    const stored = CallContinuationCoordinator.get().storePendingContinuation(parsed.payload);
+    hilog.info(0x0, LOG_TAG, 'Received continuation payload inCall=%{public}d stored=%{public}d',
+      parsed.payload.inCall ? 1 : 0, stored ? 1 : 0);
+  }
+
+  onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     this.syncThemeColors(this.context.config.colorMode);
+    this.initContinuationDefaults();
+    this.handleContinuationLaunch(want, launchParam);
     if (!IS_MATE90_EMULATOR) return;
     const params = want.parameters;
     AppStorage.setOrCreate<boolean>('oopzNativeSelfTest', params?.['oopzSelfTest'] === 'yes');
@@ -104,22 +162,70 @@ export default class EntryAbility extends UIAbility {
     VoiceSessionController.get().setForeground(foreground);
   }
 
-  onNewWant(_want: Want, _launchParam: AbilityConstant.LaunchParam): void {
+  onContinue(wantParam: Record<string, Object>): AbilityConstant.OnContinueResult {
+    CallContinuationCoordinator.get().setDeviceType(deviceInfo.deviceType);
+    const code = CallContinuationCoordinator.get().handleSourceContinue(wantParam);
+    if (code === CONTINUATION_RESULT_AGREE) {
+      hilog.info(0x0, LOG_TAG, 'Continuation agreed');
+      return AbilityConstant.OnContinueResult.AGREE;
+    }
+    if (code === CONTINUATION_RESULT_MISMATCH) {
+      hilog.warn(0x0, LOG_TAG, 'Continuation rejected: version mismatch');
+      return AbilityConstant.OnContinueResult.MISMATCH;
+    }
+    hilog.info(0x0, LOG_TAG, 'Continuation rejected: no eligible active context');
+    return AbilityConstant.OnContinueResult.REJECT;
+  }
+
+  onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    this.handleContinuationLaunch(want, launchParam);
     PcTrayManager.get().showMainWindow().catch(() => {});
   }
 
+  onWindowStageRestore(windowStage: window.WindowStage): void {
+    if (this.windowStage === windowStage && this.contentLoaded) {
+      windowSafeArea.refresh();
+      return;
+    }
+    // SUPPORT_CONTINUE_PAGE_STACK_KEY is set to false, so cold restore mounts NativeVoice cleanly.
+    this.onWindowStageCreate(windowStage);
+  }
+
   onWindowStageCreate(windowStage: window.WindowStage): void {
+    if (this.windowStage !== undefined) {
+      try {
+        this.windowStage.off('windowStageEvent', this.onWindowStageEvent);
+      } catch {
+        // The previous stage may already be closed.
+      }
+    }
     this.windowStage = windowStage;
     this.contentLoaded = false;
     try {
       this.mainWindow = windowStage.getMainWindowSync();
       windowSafeArea.attach(this.mainWindow);
+      if (deviceInfo.deviceType === '2in1') {
+        this.windowPrefs.bind(this.context);
+        this.windowPrefs.applyToWindow(this.mainWindow, this.desktopWindowLimits()).catch(() => {});
+        try {
+          if (this.observingWindowSize) this.mainWindow.off('windowSizeChange', this.onMainWindowSizeChange);
+          this.mainWindow.on('windowSizeChange', this.onMainWindowSizeChange);
+          this.observingWindowSize = true;
+        } catch {
+          this.observingWindowSize = false;
+        }
+      }
     } catch {
       this.mainWindow = undefined;
     }
     const store = AppStore.get();
     this.unsubscribeTheme?.();
     this.unsubscribeTheme = store.subscribeTheme((isDark: boolean) => { this.applyWindowTheme(isDark); });
+    try {
+      windowStage.off('windowStageEvent', this.onWindowStageEvent);
+    } catch {
+      // No prior listener on this stage.
+    }
     try {
       windowStage.on('windowStageEvent', this.onWindowStageEvent);
     } catch (error) {
@@ -163,6 +269,21 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageDestroy(): void {
+    if (this.windowSizeSaveTimer >= 0) {
+      clearTimeout(this.windowSizeSaveTimer);
+      this.windowSizeSaveTimer = -1;
+    }
+    if (deviceInfo.deviceType === '2in1' && this.mainWindow !== undefined) {
+      if (this.observingWindowSize) {
+        try {
+          this.mainWindow.off('windowSizeChange', this.onMainWindowSizeChange);
+        } catch {
+          // The window may already be closed.
+        }
+        this.observingWindowSize = false;
+      }
+      this.windowPrefs.saveFromWindow(this.mainWindow, this.desktopWindowLimits()).catch(() => {});
+    }
     try {
       this.windowStage?.off('windowStageEvent', this.onWindowStageEvent);
     } catch {
@@ -180,6 +301,7 @@ export default class EntryAbility extends UIAbility {
     this.setForeground(false);
     const callCleanup = VoiceSessionController.get().destroy(this.context);
     AppStore.get().ws.stop();
+    CallLiveView.get().stop().catch(() => {});
     PcTrayManager.get().cleanup();
     await callCleanup;
   }

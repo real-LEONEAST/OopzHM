@@ -22,6 +22,7 @@
         "startWindowIcon": "$media:start_window_icon",
         "startWindowBackground": "$color:start_window_background",
         "exported": true,
+        "continuable": true,
         "orientation": "auto_rotation_restricted",
         "backgroundModes": ["audioPlayback", "audioRecording", "voip", "avPlaybackAndRecord"],
         "skills": [
