@@ -64,6 +64,14 @@ const MOBILE_DOMAIN_TITLE_INDENT = 10;
 const CHAT_COMPOSER_ID = 'chat-composer-input';
 const CHANNEL_FOCUS_PREFIX = 'channel-entry-';
 const AREA_SWITCHER_ID = 'channel-area-switcher';
+const DISCOVERY_ENTRY_SIZE = 42;
+const DESKTOP_DOMAIN_RAIL_SLOT_WIDTH = 54;
+const DESKTOP_DOMAIN_RAIL_SLOT_HEIGHT = 45;
+const DESKTOP_DOMAIN_AVATAR_SIZE = 36;
+const DESKTOP_DOMAIN_INDICATOR_WIDTH = 3;
+const DESKTOP_DOMAIN_INDICATOR_HEIGHT = 22;
+const MOBILE_DOMAIN_RAIL_SLOT_SIZE = 44;
+const MOBILE_DOMAIN_AVATAR_SIZE = 38;
 type MobilePane = 'channels' | 'room' | 'account' | 'discover';
 
 interface MobileShellView {
@@ -443,7 +451,7 @@ struct NativeVoice {
       else this.closeAreaAdmin();
       return true;
     }
-    if (this.mobilePane === 'discover' && this.desktopPane === 'room') {
+    if (this.mobilePane === 'discover') {
       this.closeDiscovery();
       return true;
     }
@@ -526,9 +534,18 @@ struct NativeVoice {
     this.setMobilePane('discover');
   }
 
+  private toggleDiscovery(): void {
+    if (this.mobilePane === 'discover') {
+      this.closeDiscovery();
+      return;
+    }
+    this.openDiscovery();
+  }
+
   private closeDiscovery(): void {
     if (this.discoveryBack?.()) return;
-    this.setMobilePane(this.paneBeforeDiscovery);
+    const nextPane = this.paneBeforeDiscovery === 'discover' ? 'channels' : this.paneBeforeDiscovery;
+    this.setMobilePane(nextPane);
   }
 
   private setAreaAdminOpen(open: boolean): void {
@@ -1966,10 +1983,11 @@ struct NativeVoice {
     Button({ type: ButtonType.Normal }) {
       SymbolGlyph($r('sys.symbol.discover')).fontSize(compact ? 18 : 23)
         .fontColor([getTheme(this.isDark).accent])
-    }.width(compact ? 34 : 42).height(compact ? 34 : 42).padding(0).borderRadius(AppSpacing.radiusSm)
+    }.width(compact ? 34 : DISCOVERY_ENTRY_SIZE).height(compact ? 34 : DISCOVERY_ENTRY_SIZE)
+      .padding(0).borderRadius(AppSpacing.radiusSm)
       .backgroundColor(this.mobilePane === 'discover' ? getTheme(this.isDark).accentSoft : getTheme(this.isDark).surfaceAlt)
       .accessibilityText('发现域，搜索域').hoverEffect(HoverEffect.Highlight)
-      .onClick(() => { this.openDiscovery(); })
+      .onClick(() => { this.toggleDiscovery(); })
   }
 
   @Builder
@@ -1977,9 +1995,10 @@ struct NativeVoice {
     DiscoveryPanel({
       subscriptions: this.areas, showTitle: this.isPc || this.layout.splitChannels,
       onBackHandler: (handler: () => boolean) => { this.discoveryBack = handler; },
-      onClose: () => { this.closeDiscovery(); },
       onEnter: (id: string) => {
-        if (this.mobilePane === 'discover' && joinedArea(id, this.store.areas)) this.selectArea(id);
+        if (!joinedArea(id, this.store.areas)) return;
+        if (this.isPc) this.desktopPane = 'room';
+        this.selectArea(id);
       }
     })
   }
@@ -2008,31 +2027,41 @@ struct NativeVoice {
         Column({ space: 6 }) {
           ForEach(this.areas, (area: OopzArea) => {
             Button({ type: ButtonType.Normal }) {
-              Row({ space: 5 }) {
+              Stack({ alignContent: Alignment.Center }) {
                 Row()
-                  .width(3)
-                  .height(22)
+                  .width(DESKTOP_DOMAIN_INDICATOR_WIDTH)
+                  .height(DESKTOP_DOMAIN_INDICATOR_HEIGHT)
                   .borderRadius(2)
                   .backgroundColor(area.areaId === this.selectedAreaId && this.mobilePane !== 'discover' ?
                     getTheme(this.isDark).accent : Color.Transparent)
+                  .position({
+                    x: 0,
+                    y: (DESKTOP_DOMAIN_RAIL_SLOT_HEIGHT - DESKTOP_DOMAIN_INDICATOR_HEIGHT) / 2
+                  })
+                  .hitTestBehavior(HitTestMode.None)
                 Stack({ alignContent: Alignment.TopEnd }) {
                   Stack() {
                     Text(area.name.slice(0, 1).toUpperCase()).fontSize(15).fontColor(getTheme(this.isDark).accent)
                     if (area.avatar.length > 0) {
-                      Image(area.avatar).width(36).height(36).objectFit(ImageFit.Cover)
+                      Image(area.avatar).width(DESKTOP_DOMAIN_AVATAR_SIZE).height(DESKTOP_DOMAIN_AVATAR_SIZE)
+                        .objectFit(ImageFit.Cover)
                     }
                   }
-                  .width(36)
-                  .height(36)
+                  .width(DESKTOP_DOMAIN_AVATAR_SIZE)
+                  .height(DESKTOP_DOMAIN_AVATAR_SIZE)
                   .backgroundColor(getTheme(this.isDark).surfaceAlt)
                   .borderRadius(10)
                   .clip(true)
                   this.mentionBadge(area.areaId)
                 }
+                .width(DESKTOP_DOMAIN_AVATAR_SIZE)
+                .height(DESKTOP_DOMAIN_AVATAR_SIZE)
               }
+              .width('100%')
+              .height('100%')
             }
-            .width(54)
-            .height(45)
+            .width(DESKTOP_DOMAIN_RAIL_SLOT_WIDTH)
+            .height(DESKTOP_DOMAIN_RAIL_SLOT_HEIGHT)
             .padding(0)
             .borderRadius(9)
             .backgroundColor(Color.Transparent)
@@ -2042,6 +2071,7 @@ struct NativeVoice {
           }, (area: OopzArea) => `${area.areaId}-${area.areaId === this.selectedAreaId}`)
         }
         .width('100%')
+        .alignItems(HorizontalAlign.Center)
       }
       .width('100%')
       .layoutWeight(1)
@@ -2053,6 +2083,7 @@ struct NativeVoice {
     }
     .width(this.layout.domainRailWidth)
     .height('100%')
+    .alignItems(HorizontalAlign.Center)
     .padding({ top: this.layout.compactHeight ? 4 : 10, bottom: this.layout.compactHeight ? 4 : 12 })
     .backgroundColor(getTheme(this.isDark).rail)
     .border({ width: { right: 1 }, color: getTheme(this.isDark).borderSubtle })
@@ -2441,11 +2472,11 @@ struct NativeVoice {
           Button({ type: ButtonType.Normal }) {
             Stack({ alignContent: Alignment.TopEnd }) {
               if (area.avatar.length > 0) {
-                Image(area.avatar).width(38).height(38).borderRadius(AppSpacing.radiusSm)
-                  .clip(true).objectFit(ImageFit.Cover)
+                Image(area.avatar).width(MOBILE_DOMAIN_AVATAR_SIZE).height(MOBILE_DOMAIN_AVATAR_SIZE)
+                  .borderRadius(AppSpacing.radiusSm).clip(true).objectFit(ImageFit.Cover)
               } else {
                 Text(area.name.slice(0, 1))
-                  .width(38).height(38)
+                  .width(MOBILE_DOMAIN_AVATAR_SIZE).height(MOBILE_DOMAIN_AVATAR_SIZE)
                   .textAlign(TextAlign.Center)
                   .fontSize(17)
                   .fontColor(getTheme(this.isDark).text)
@@ -2454,9 +2485,11 @@ struct NativeVoice {
               }
               this.mentionBadge(area.areaId)
             }
+            .width(MOBILE_DOMAIN_AVATAR_SIZE)
+            .height(MOBILE_DOMAIN_AVATAR_SIZE)
           }
-          .width(44)
-          .height(44)
+          .width(MOBILE_DOMAIN_RAIL_SLOT_SIZE)
+          .height(MOBILE_DOMAIN_RAIL_SLOT_SIZE)
           .padding(0)
           .backgroundColor(Color.Transparent)
           .border({ width: 1.5, color: area.areaId === this.selectedAreaId && this.mobilePane !== 'discover' ?
@@ -2467,6 +2500,7 @@ struct NativeVoice {
         }, (area: OopzArea) => area.areaId)
       }
       .width('100%')
+      .alignItems(HorizontalAlign.Center)
       .padding({ top: 8, bottom: 10 })
     }
     .scrollBar(BarState.Off)
@@ -3315,7 +3349,8 @@ struct NativeVoice {
   private desktopShell() {
     Column() {
       DesktopVoiceHeader({
-        showBack: !this.layout.splitChannels && this.desktopPane === 'room' && this.mobilePane === 'room',
+        showBack: !this.layout.splitChannels && this.desktopPane === 'room' &&
+          (this.mobilePane === 'room' || this.mobilePane === 'discover'),
         compactWidth: this.layout.widthClass === 'compact',
         showCall: !this.layout.splitChannels && this.isInCall(),
         actions: () => { this.desktopHeaderActions(); },

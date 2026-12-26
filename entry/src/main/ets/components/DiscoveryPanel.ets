@@ -12,7 +12,6 @@ export struct DiscoveryPanel {
   @Prop showTitle: boolean = true;
   @StorageProp('oopzIsDark') private isDark: boolean = true;
   onEnter: (areaId: string) => void = () => {};
-  onClose: () => void = () => {};
   onBackHandler: (handler: () => boolean) => void = () => {};
   private readonly store: AppStore = AppStore.get();
   private account?: OopzCred;
@@ -112,15 +111,12 @@ export struct DiscoveryPanel {
   }
 
   @Builder
-  private closeButton(detail: boolean) {
+  private closeButton() {
     Button({ type: ButtonType.Circle }) {
       SymbolGlyph($r('sys.symbol.xmark')).fontSize(15).fontColor([getTheme(this.isDark).textSecondary])
     }.width(36).height(36).padding(0).backgroundColor(getTheme(this.isDark).surfaceAlt)
-      .accessibilityText(detail ? '关闭域预览' : '关闭发现域')
-      .onClick(() => {
-        if (detail) this.preview = undefined;
-        else this.onClose();
-      })
+      .accessibilityText('关闭域预览')
+      .onClick(() => { this.preview = undefined; })
   }
 
   @Builder
@@ -206,7 +202,7 @@ export struct DiscoveryPanel {
             this.avatar(area)
             Text(area.name).layoutWeight(1).fontSize(18).fontWeight(FontWeight.Bold)
               .fontColor(getTheme(this.isDark).text).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-            this.closeButton(true)
+            this.closeButton()
           }.width('100%')
           if (area.banner && area.avatar) {
             Image(area.banner).width('100%').height(94).borderRadius(12).objectFit(ImageFit.Cover)
@@ -237,7 +233,6 @@ export struct DiscoveryPanel {
         if (this.showTitle) {
           Row() {
             Text('发现域').fontSize(19).fontWeight(FontWeight.Bold).fontColor(getTheme(this.isDark).text).layoutWeight(1)
-            this.closeButton(false)
           }.width('100%')
         }
         Search({ value: this.input, placeholder: '搜索域名称或 ID' })
