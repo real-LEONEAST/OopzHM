@@ -315,6 +315,36 @@ function testContinuationCoordinatorLifecycle() {
   assert.equal(target.peekPendingContinuation(), undefined);
 }
 
+async function testFirstPaintPreferences() {
+  for (const page of ['pages/NativeVoice', 'pages/Index', 'pages/AudioLab', 'pages/WebAudioLab']) {
+    const storage = new Map([['oopzGlassEnabled', true]]);
+    const trace = [];
+    const ready = deferred();
+    const store = { loadUiPrefs: async () => {
+      await ready.promise;
+      storage.set('oopzGlassEnabled', false);
+    } };
+    const stage = { loadContent: async name => { trace.push([name, storage.get('oopzGlassEnabled')]); } };
+    const ability = pageMethods(ts, 'entryability/EntryAbility', ['loadWindowContent'], {
+      deviceInfo: { deviceType: 'phone' }, windowSafeArea: { refresh: nothing },
+      AppStorage: { get: key => storage.get(key), setOrCreate: (key, value) => storage.set(key, value) },
+      VoiceSessionController: { get: () => ({ attach: () => trace.push('voice') }) }
+    });
+    Object.assign(ability, { page, windowStage: stage, applyWindowTheme: nothing });
+    const loading = ability.loadWindowContent(stage, store);
+    assert.deepEqual(trace, [], 'wait for local preference before attaching or painting');
+    ready.resolve();
+    await loading;
+    const firstPaint = [page, false];
+    const expected = page === 'pages/NativeVoice' ? ['voice', firstPaint] : [firstPaint];
+    assert.deepEqual(trace, expected);
+    const stale = ability.loadWindowContent(stage, store);
+    ability.windowStage = {};
+    await stale;
+    assert.deepEqual(trace, expected, 'replaced stage must not mount twice');
+  }
+}
+
 async function testContinuationLaunch() {
   const reason = { launchReason: 1 };
   let api = 18;
@@ -353,6 +383,7 @@ async function testContinuationLaunch() {
   storage.set('oopzCallChannelName', '语音');
   storage.set('oopzCallMuted', true);
   storage.set('oopzCallSpeakerMuted', true);
+  storage.set('oopzGlassEnabled', false);
   cc.syncActiveContinuationContext('other', 'browse', '浏览', '');
   busy = true;
   assert.equal(ability.onContinue({}), cc.CONTINUATION_RESULT_REJECT);
@@ -384,6 +415,7 @@ async function testContinuationLaunch() {
   release.resolve(true);
   assert.equal(await handoff, cc.CONTINUATION_RESULT_AGREE);
   assert.equal(params[cc.CONTINUATION_SOURCE_EXIT_KEY], true);
+  assert.doesNotMatch(JSON.stringify(params), /glassEnabled/i, 'glass is local to each device');
   const payload = cc.parseContinuationWantParam(params).payload;
   assert.deepEqual(plain(payload), {
     version: 1, handoffId: payload.handoffId, timestamp: payload.timestamp, areaId: 'target',
@@ -886,6 +918,7 @@ async function testCallLiveViewCompilesDegradesAndRaces() {
 
 await testContinuationSecurityAndParsing();
 testContinuationCoordinatorLifecycle();
+await testFirstPaintPreferences();
 await testContinuationLaunch();
 await testVoiceAudioPrefs();
 await testWindowPrefs();

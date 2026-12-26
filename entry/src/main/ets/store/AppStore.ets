@@ -101,6 +101,7 @@ export class AppStore {
   private readonly voiceRevokedListeners = new Set<VoiceRevokedListener>();
   private logoutWork?: Promise<void>;
   private uiPrefs?: Promise<void>;
+  private glassSave: Promise<void> = Promise.resolve();
   private voiceModeSave: Promise<void> = Promise.resolve();
   private foreground: boolean = false;
   private observingGrip: boolean = false;
@@ -219,6 +220,7 @@ export class AppStore {
     if (!AppStorage.has('oopzThemeMode')) {
       AppStorage.setOrCreate<string>('oopzThemeMode', 'system');
     }
+    AppStorage.setOrCreate<boolean>('oopzGlassEnabled', true);
     AppStorage.setOrCreate<VoiceMode>('oopzVoiceMode', DEFAULT_VOICE_MODE);
     AppStorage.setOrCreate<boolean>('oopzPeerCue', true);
     if (!AppStorage.has('oopzSystemIsDark')) {
@@ -255,6 +257,8 @@ export class AppStore {
   private async readUiPrefs(context: common.UIAbilityContext): Promise<void> {
     try {
       const pref = await preferences.getPreferences(context, UI_PREF_NAME);
+      const glassEnabled = await pref.get('glassEnabled', true);
+      AppStorage.setOrCreate<boolean>('oopzGlassEnabled', glassEnabled !== false);
       const themeMode = String(await pref.get('themeMode', 'system'));
       this.applyThemeMode(themeMode);
       const gripEnabled = Boolean(await pref.get('gripEnabled', true));
@@ -313,6 +317,14 @@ export class AppStore {
       this.voiceModeSave = this.voiceModeSave.then(() => this.saveUiPrefValue(context, 'voiceMode', mode));
       await this.voiceModeSave;
     }
+  }
+
+  setGlassEnabled(context: common.UIAbilityContext | undefined, enabled: boolean): Promise<void> {
+    AppStorage.setOrCreate<boolean>('oopzGlassEnabled', enabled);
+    if (context !== undefined) {
+      this.glassSave = this.glassSave.then(() => this.saveUiPrefValue(context, 'glassEnabled', enabled));
+    }
+    return this.glassSave;
   }
 
   setGripEnabled(context: common.UIAbilityContext | undefined, enabled: boolean): void {

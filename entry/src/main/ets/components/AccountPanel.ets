@@ -1,7 +1,7 @@
 import { bundleManager, common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AppStore, DEFAULT_MIC_GAIN, MAX_MIC_GAIN } from '../store/AppStore';
-import { AppSpacing, getTheme } from '../common/Theme';
+import { AppSpacing, getTheme, GLASS_CAPS, GlassControlModifier } from '../common/Theme';
 import { openLegalPage } from '../common/LegalLinks';
 import { CONTACT_EMAIL, PRIVACY_POLICY_URL, USER_AGREEMENT_URL } from '../common/PrivacyPolicy';
 import { DEFAULT_VOICE_MODE, VoiceMode, voiceModeLabel } from '../common/VoiceMode';
@@ -20,6 +20,7 @@ export struct AccountPanel {
   onClose: () => void = () => {};
   @StorageProp('oopzIsDark') private isDark: boolean = true;
   @StorageProp('oopzThemeMode') private themeMode: string = 'system';
+  @StorageProp('oopzGlassEnabled') private glassEnabled: boolean = true;
   @StorageProp('oopzVoiceMode') private voiceMode: VoiceMode = DEFAULT_VOICE_MODE;
   @StorageProp('oopzIsPc') private isPc: boolean = false;
   @StorageProp('oopzTrayOnClose') private trayOnClose: boolean = true;
@@ -220,6 +221,17 @@ export struct AccountPanel {
       .width('100%')
       .alignItems(HorizontalAlign.Start)
 
+      Row({ space: 12 }) {
+        Text('沉浸光感').layoutWeight(1).fontSize(14).fontColor(getTheme(this.isDark).text)
+        Toggle({ type: ToggleType.Switch, isOn: this.glassEnabled })
+          .attributeModifier(new GlassControlModifier(this.glassEnabled))
+          .accessibilityText('沉浸光感')
+          .selectedColor(getTheme(this.isDark).accent)
+          .enabled(GLASS_CAPS.blur || GLASS_CAPS.systemMaterial)
+          .onChange((enabled: boolean) => { this.store.setGlassEnabled(this.context(), enabled); })
+      }
+      .width('100%')
+
       Column({ space: 8 }) {
         Text('通话模式').fontSize(14).fontColor(getTheme(this.isDark).text)
         Row({ space: 6 }) {
@@ -243,6 +255,7 @@ export struct AccountPanel {
       Row({ space: 12 }) {
         Text('开关麦克风提示音').layoutWeight(1).fontSize(14).fontColor(getTheme(this.isDark).text)
         Toggle({ type: ToggleType.Switch, isOn: this.micCue })
+          .attributeModifier(new GlassControlModifier(this.glassEnabled))
           .accessibilityText('开关麦克风提示音')
           .selectedColor(getTheme(this.isDark).accent)
           .onChange((enabled: boolean) => { this.store.setMicCue(this.context(), enabled); })
@@ -252,6 +265,7 @@ export struct AccountPanel {
       Row({ space: 12 }) {
         Text('成员进出提示音').layoutWeight(1).fontSize(14).fontColor(getTheme(this.isDark).text)
         Toggle({ type: ToggleType.Switch, isOn: this.peerCue })
+          .attributeModifier(new GlassControlModifier(this.glassEnabled))
           .accessibilityText('成员进出提示音')
           .selectedColor(getTheme(this.isDark).accent)
           .onChange((enabled: boolean) => { this.store.setPeerCue(this.context(), enabled); })
@@ -269,6 +283,7 @@ export struct AccountPanel {
           .alignItems(HorizontalAlign.Start)
           .layoutWeight(1)
           Toggle({ type: ToggleType.Switch, isOn: this.gripEnabled && this.gripSupported })
+            .attributeModifier(new GlassControlModifier(this.glassEnabled))
             .selectedColor(getTheme(this.isDark).accent)
             .accessibilityText('智感握姿')
             .enabled(this.gripSupported)
@@ -286,6 +301,7 @@ export struct AccountPanel {
           .alignItems(HorizontalAlign.Start)
           .layoutWeight(1)
           Toggle({ type: ToggleType.Switch, isOn: this.trayOnClose })
+            .attributeModifier(new GlassControlModifier(this.glassEnabled))
             .selectedColor(getTheme(this.isDark).accent)
             .onChange((isOn: boolean) => {
               this.store.setTrayOnClose(this.context(), isOn);

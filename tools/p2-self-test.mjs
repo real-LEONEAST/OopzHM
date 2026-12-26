@@ -200,6 +200,58 @@ async function testPrivacyPolicy() {
   console.log('Privacy policy: in-app legal links, static legal pages, removed first-launch consent gate and grip observation passed');
 }
 
+async function testGlassPreferences() {
+  const saved = new Map([['immersiveLight', false]]);
+  const reads = [], writes = [];
+  const blocked = deferred();
+  const mocks = storeMocks();
+  mocks['@kit.ArkData'].preferences.getPreferences = async (_context, name) => ({
+    get: async (key, fallback) => {
+      reads.push([name, key, fallback]);
+      return saved.get(key) ?? fallback;
+    },
+    has: async key => saved.has(key),
+    delete: async key => saved.delete(key),
+    put: async (key, value) => {
+      writes.push([name, key, value]);
+      saved.set(key, value);
+    },
+    flush: async () => {
+      if (writes.length === 1) await blocked.promise;
+    }
+  });
+  const launch = async expected => {
+    const { load, storage } = runtime(mocks);
+    const store = load('store/AppStore').AppStore.get();
+    assert.equal(storage.get('oopzGlassEnabled'), true);
+    await Promise.all([store.loadUiPrefs({}), store.loadUiPrefs({})]);
+    assert.equal(storage.get('oopzGlassEnabled'), expected);
+    assert.deepEqual(reads.splice(0).filter(([, key]) => ['glassEnabled', 'immersiveLight'].includes(key)),
+      [['oopz_ui_prefs', 'glassEnabled', true]]);
+    assert.equal(saved.has('immersiveLight'), false);
+    return { store, storage };
+  };
+  const { store, storage } = await launch(true);
+  assert.equal(saved.has('glassEnabled'), false, 'opening settings does not persist a default');
+  const pending = [];
+  for (const enabled of [false, true, false]) {
+    pending.push(store.setGlassEnabled({}, enabled));
+    assert.equal(storage.get('oopzGlassEnabled'), enabled, 'UI changes synchronously');
+  }
+  await flush();
+  assert.deepEqual(writes, [['oopz_ui_prefs', 'glassEnabled', false]], 'the next put must wait for flush');
+  blocked.resolve();
+  await Promise.all(pending);
+  assert.deepEqual(writes, [false, true, false].map(enabled => ['oopz_ui_prefs', 'glassEnabled', enabled]));
+  saved.set('immersiveLight', true);
+  const second = await launch(false);
+  await second.store.setGlassEnabled({}, true);
+  await launch(true);
+  saved.set('glassEnabled', 'bad');
+  await launch(true);
+  console.log('Glass preference: defaults, legacy cleanup, rapid changes, serialized flushes and restarts passed');
+}
+
 async function testVoiceModePreferences() {
   const saved = new Map();
   const mocks = storeMocks();
@@ -1707,7 +1759,7 @@ function testWorkspaceShortcuts() {
 
 function testThemeContrast() {
   const { load } = runtime({ '@kit.ArkUI': {}, '@kit.BasicServicesKit': { deviceInfo: {} } });
-  const { getTheme, RoomCoverColors, MediaViewerColors } = load('common/Theme');
+  const { getTheme, glassSurface, RoomCoverColors, MediaViewerColors } = load('common/Theme');
   const luminance = (color) => color.slice(1).match(/../g).reduce((sum, byte, index) => {
     const srgb = Number.parseInt(byte, 16) / 255;
     const linear = srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
@@ -1727,16 +1779,42 @@ function testThemeContrast() {
   };
   for (const dark of [false, true]) {
     const theme = getTheme(dark);
-    for (const backdrop of ['#000000', '#FFFFFF', '#FF0055', '#00FF00', '#0055FF', theme.surface]) {
-      const glass = blend(theme.dockGlass, backdrop);
-      const selected = blend(theme.dockSelection, glass);
-      // While the highlight slides either label can be over either surface.
-      for (const surface of [glass, selected]) {
-        assert.ok(ratio(theme.text, surface) >= 4.5, 'dock label over ' + backdrop);
-        assert.ok(ratio(theme.dockAccent, surface) >= 4.5, 'active dock label over ' + backdrop);
+    for (const [enabled, blur] of [[true, true], [false, true], [true, false], [false, false]]) {
+      const surface = role => glassSurface(role, dark, enabled, { blur, systemMaterial: true });
+      const bar = surface('floatingBar'), mini = surface('miniBar'), selection = surface('selection');
+      assert.equal(selection.effect, undefined, 'no second blur over the capsule');
+      assert.equal(selection.shadow, undefined);
+      for (const base of [bar, mini]) {
+        if (enabled && blur) {
+          assert.equal(base.fill, theme.dockGlass);
+          assert.equal(base.effect.radius, 22);
+          assert.equal(base.effect.saturation, 1.15);
+          assert.equal(base.border.color, theme.dockEdge);
+          assert.equal(base.shadow.color, theme.shadowColor);
+          assert.equal(selection.fill, theme.dockSelection);
+          assert.equal(selection.border.color, theme.dockSelectionEdge);
+        } else {
+          assert.equal(base.fill, theme.surfaceSolid);
+          assert.equal(base.effect, undefined);
+          assert.equal(base.shadow, undefined);
+          assert.equal(base.border.color, theme.border);
+          assert.equal(selection.fill, theme.accentSoft);
+          assert.equal(selection.border.width, 0);
+          assert.equal(selection.border.color, theme.border);
+        }
+        for (const backdrop of ['#000000', '#FFFFFF', '#FF0055', '#00FF00', '#0055FF', theme.surface]) {
+          const fill = enabled && blur ? blend(base.fill, backdrop) : base.fill;
+          const selected = enabled && blur ? blend(selection.fill, fill) : selection.fill;
+          // While the highlight slides either label can be over either surface.
+          for (const color of [fill, selected]) {
+            assert.ok(ratio(theme.text, color) >= 4.5, 'dock label over ' + backdrop);
+            assert.ok(ratio(theme.dockAccent, color) >= 4.5, 'active dock label over ' + backdrop);
+          }
+        }
       }
     }
     for (const [text, surface] of [[theme.text, theme.surface], [theme.text, theme.tint],
+      [theme.speaking, theme.speakingSoft], [theme.warn, theme.warnSoft], [theme.textSecondary, theme.surfaceSolid],
       [theme.textMuted, theme.surfaceAlt], [theme.dangerForeground, theme.surfaceSolid],
       [theme.accentText, theme.accent], [theme.dangerText, theme.dangerFill]]) {
       assert.ok(ratio(text, surface) >= 4.5, `${text} on ${surface}`);
@@ -1815,6 +1893,7 @@ function testWsFrames() {
 }
 
 await testPrivacyPolicy();
+await testGlassPreferences();
 await testVoiceModePreferences();
 await testRtcOwnershipEvents();
 await testVoiceSession();

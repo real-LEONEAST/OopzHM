@@ -52,7 +52,9 @@ import { searchMessages } from '../oopz/MessageSearch';
 import type { MessageSearchResult } from '../oopz/MessageSearch';
 import { extractDroppedImageCandidates, FILE_URI_UTD, filterDroppedImages } from '../common/DropImageHelper';
 import { BottomBarLayout, MOBILE_DOMAIN_RAIL_WIDTH, resolveWindowLayout, WindowLayout } from '../common/LayoutBreakpoints';
-import { AppSpacing, getTheme, RoomCoverColors } from '../common/Theme';
+import {
+  AppSpacing, getTheme, nativeDialogOptions, nativeMenuOptions, nativeToastOptions, RoomCoverColors
+} from '../common/Theme';
 import { windowSafeArea, WindowSafeAreaState } from '../common/WindowSafeArea';
 import { isContextMenuKey, WorkspaceShortcutKeys } from '../common/WorkspaceShortcuts';
 import { VoiceRouteStatus } from '../voice/VoiceAudioRoute';
@@ -240,6 +242,7 @@ struct NativeVoice {
   @State private showMicGain: boolean = false;
 
   @StorageProp('oopzIsDark') private isDark: boolean = true;
+  @StorageProp('oopzGlassEnabled') private glassEnabled: boolean = true;
   @StorageProp('oopzIsPc') private isPc: boolean = false;
   @StorageProp('oopzHandGrip') private handGrip: string = 'center';
   @StorageProp('oopzWindowSafeArea') @Watch('onWindowGeometryChange')
@@ -1693,7 +1696,7 @@ struct NativeVoice {
   private showChatError(message: string): void {
     if (this.isPc || this.mobilePane === 'discover') {
       try {
-        this.getUIContext().getPromptAction().showToast({ message: message });
+        this.getUIContext().getPromptAction().showToast(nativeToastOptions(message, this.isDark, this.glassEnabled));
         return;
       } catch {
         // Fall back to the desktop inline error if the prompt window isn't available.
@@ -1986,7 +1989,8 @@ struct NativeVoice {
       this.mediaInputMenuOpen = false;
       if (snapshot.notice && snapshot.notice !== '正在切换语音频道') {
         try {
-          this.getUIContext().getPromptAction().showToast({ message: snapshot.notice });
+          this.getUIContext().getPromptAction().showToast(
+            nativeToastOptions(snapshot.notice, this.isDark, this.glassEnabled));
         } catch {
           // The system may have already closed the source window. Keep the inline notice below.
         }
@@ -2168,13 +2172,13 @@ struct NativeVoice {
     try {
       const link = await this.store.session.generateInvite(area.areaId);
       if (!this.activePage || this.store.session.getCred() !== cred || this.selectedAreaId !== area.areaId) return;
-      this.getUIContext().showAlertDialog({
+      this.getUIContext().showAlertDialog(nativeDialogOptions(this.isDark, this.glassEnabled, {
         title: '邀请其他人', message: '邀请加入「' + area.name + '」\n' + link,
         primaryButton: { value: '关闭', action: () => {} },
         secondaryButton: { value: '复制链接', action: () => {
           if (this.store.session.getCred() === cred) this.copyText(link);
         } }
-      });
+      }));
     } catch (error) {
       if (this.activePage && this.store.session.getCred() === cred) {
         this.showChatError((error as Error).message || '暂时无法生成邀请链接');
@@ -2196,7 +2200,7 @@ struct NativeVoice {
       this.showChatError('请先结束该域的语音通话');
       return;
     }
-    this.getUIContext().showAlertDialog({
+    this.getUIContext().showAlertDialog(nativeDialogOptions(this.isDark, this.glassEnabled, {
       title: '退出域', message: '确认退出「' + area.name + '」？该域的草稿和未读记录将被清除。',
       primaryButton: { value: '取消', action: () => {} },
       secondaryButton: { value: '退出域', fontColor: getTheme(this.isDark).dangerForeground, action: () => {
@@ -2204,7 +2208,7 @@ struct NativeVoice {
           this.quitArea(area.areaId);
         }
       } }
-    });
+    }));
   }
 
   private async quitArea(id: string): Promise<void> {
@@ -2342,9 +2346,10 @@ struct NativeVoice {
         event.stopPropagation();
       }
     })
-    .bindContextMenu(this.channelMenuId === ch.channelId, this.channelContextMenu(ch), {
-      onDisappear: () => { if (this.channelMenuId === ch.channelId) this.channelMenuId = ''; }
-    })
+    .bindContextMenu(this.channelMenuId === ch.channelId, this.channelContextMenu(ch),
+      nativeMenuOptions(this.isDark, this.glassEnabled, () => {
+        if (this.channelMenuId === ch.channelId) this.channelMenuId = '';
+      }))
   }
 
   private closeAreaAdmin(): void {
@@ -2414,9 +2419,8 @@ struct NativeVoice {
       .accessibilityText(`${this.selectedAreaObj?.name ?? '频道'}，域操作与切换`)
       .hoverEffect(HoverEffect.Highlight)
       .onClick(() => { this.domainMenuOpen = !this.domainMenuOpen; })
-      .bindMenu(this.domainMenuOpen, this.domainMenu, {
-        onDisappear: () => { this.domainMenuOpen = false; }
-      })
+      .bindMenu(this.domainMenuOpen, this.domainMenu,
+        nativeMenuOptions(this.isDark, this.glassEnabled, () => { this.domainMenuOpen = false; }))
     }
   }
 

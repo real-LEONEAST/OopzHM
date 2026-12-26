@@ -1,4 +1,4 @@
-import { getTheme } from '../common/Theme';
+import { getTheme, GlassControlModifier } from '../common/Theme';
 import { DEFAULT_MIC_GAIN, VOICE_GAIN_STEP } from '../store/AppStore';
 
 @Component
@@ -7,6 +7,7 @@ export struct VoiceGainSlider {
   @Prop @Watch('syncValue') value: number = DEFAULT_MIC_GAIN;
   @Prop max: number = 150;
   @Prop isDark: boolean = true;
+  @StorageProp('oopzGlassEnabled') private glassEnabled: boolean = true;
   @State private displayedValue: number = DEFAULT_MIC_GAIN;
   onGainChange: (value: number, commit: boolean) => void = () => {};
   private lastPreviewAt: number = 0;
@@ -40,6 +41,7 @@ export struct VoiceGainSlider {
       }
       .width('100%')
       Slider({ value: this.displayedValue, min: 0, max: this.max, step: VOICE_GAIN_STEP })
+        .attributeModifier(new GlassControlModifier(this.glassEnabled))
         .width('100%')
         .height(36)
         .selectedColor(getTheme(this.isDark).accent)

@@ -48,24 +48,54 @@ export function testBottomBarViews() {
     '.alignItems(this.alignOfGrip())', '.hitTestBehavior(HitTestMode.None)');
   assert.doesNotMatch(overlay, /background|Gradient|\.onClick|\.onTouch|contentLeft|contentRight/,
     'the full-width overlay paints nothing and leaves the sides, gaps and gesture area to the page');
-  assert.match(bar, /canBlur: boolean = hasSystemCapability\('SystemCapability.ArkUI.ArkUI.Full'\)/);
+  for (const file of ['components/BottomBar', 'components/AccountPanel', 'components/ChatEmojiPicker',
+    'components/VoiceCallControls', 'components/VoiceGainSlider', 'components/AreaAdminPanel',
+    'components/AreaMemberAdmin', 'pages/NativeVoice', 'pages/Index']) {
+    const view = sourceOf(file);
+    assert.match(view, /@StorageProp\('oopzGlassEnabled'\) private glassEnabled: boolean = true;/, file);
+    const controls = view.match(/\b(?:Toggle|Slider)\(\{/g) ?? [];
+    assert.equal((view.match(/\.attributeModifier\(new GlassControlModifier\(this\.glassEnabled\)\)/g) ?? []).length,
+      controls.length, file + ' opts every switch and slider out of global material');
+    for (const [call, options] of [[/\.bind(?:Context)?Menu\(/g, /nativeMenuOptions\(this\.isDark, this\.glassEnabled/g],
+      [/\.showAlertDialog\(/g, /nativeDialogOptions\(this\.isDark, this\.glassEnabled/g],
+      [/\.showToast\(/g, /nativeToastOptions\([^,]+, this\.isDark, this\.glassEnabled/g]]) {
+      assert.equal((view.match(call) ?? []).length, (view.match(options) ?? []).length, file + ' ' + call);
+    }
+  }
   assert.doesNotMatch(bar, /@kit\.UIDesignKit|\.systemMaterial\(|\.linearGradient\(|surfaceSolid/);
-  const glass = pageMethodSource(bar, 'glass');
-  assertPageOrder(glass, 'if (this.canBlur)', '.borderRadius(height / 2)', '.backgroundEffect({ radius:',
-    '.hitTestBehavior(HitTestMode.None)', '} Row()', 'getTheme(this.isDark).dockGlass',
-    'getTheme(this.isDark).dockEdge', '.shadow(', '.hitTestBehavior(HitTestMode.None)');
-  assertPageOrder(pageMethodSource(bar, 'capsule'), 'this.glass(BottomBarLayout.capsuleHeight)',
-    'getTheme(this.isDark).dockSelection', '.translate(', '.animation(', '.hitTestBehavior(HitTestMode.None)',
+  const glass = sourceOf('components/GlassBackdrop');
+  assertPageOrder(glass, 'if ($$.surface.effect !== undefined)', '.borderRadius($$.radius)',
+    '.backgroundEffect($$.surface.effect)', '.hitTestBehavior(HitTestMode.None)', '.accessibilityLevel(\'no\')',
+    '} Row()', '.backgroundColor($$.surface.fill)', '.border($$.surface.border)',
+    '.shadow($$.surface.shadow ?? { radius: 0, color: Color.Transparent })', '.hitTestBehavior(HitTestMode.None)');
+  assert.doesNotMatch(glass, /\.onTouch|\.onClick|HitTestMode.Default/);
+  assertPageOrder(pageMethodSource(bar, 'capsule'), "glassSurface('floatingBar', this.isDark, this.glassEnabled)",
+    'radius: BottomBarLayout.capsuleHeight / 2', "glassSurface('selection', this.isDark, this.glassEnabled)",
+    'radius: BottomBarLayout.tabHeight / 2', ".width('50%')", '.translate(', '.animation(', '.hitTestBehavior(HitTestMode.None)',
     "this.tabItem('频道', 'voice')", "this.tabItem('我的', 'account')", 'maxWidth: 164',
     '.height(BottomBarLayout.capsuleHeight)', '.hitTestBehavior(HitTestMode.Default)', 'this.handleDockTouch(event)');
   assertPageOrder(pageMethodSource(bar, 'tabItem'), 'SymbolGlyph(', '.dockAccent', 'Text(label)', '.dockAccent',
     '.accessibilityText(label)', '.accessibilitySelected(',
     '.onClick(() => { this.go(key); })');
-  assertPageOrder(pageMethodSource(bar, 'miniCall'), 'this.glass(BottomBarLayout.miniCallHeight)',
+  assertPageOrder(pageMethodSource(bar, 'miniCall'), "glassSurface('miniBar', this.isDark, this.glassEnabled)",
+    'radius: BottomBarLayout.miniCallHeight / 2',
     '.height(BottomBarLayout.miniCallHeight)', '.hitTestBehavior(HitTestMode.Default)',
     'this.handleDockTouch(event)', 'this.openActiveRoom()');
 
   const account = sourceOf('components/AccountPanel');
+  const appearance = pageMethodSource(account, 'appearanceOptions');
+  assertPageOrder(appearance, "Text('主题模式')", "this.themeOption('深色', 'dark')", "Text('沉浸光感')",
+    "Text('通话模式')");
+  const setting = appearance.slice(appearance.indexOf("this.themeOption('深色'"), appearance.indexOf("Text('通话模式')"));
+  assert.deepEqual(setting.match(/\bText\([^\n]*?\)/g), ["Text('沉浸光感')"], 'no subtitle or explanatory text');
+  assertPageOrder(setting, 'Row({ space: 12 })', "Text('沉浸光感').layoutWeight(1).fontSize(14)",
+    'Toggle({ type: ToggleType.Switch, isOn: this.glassEnabled })', ".accessibilityText('沉浸光感')",
+    '.enabled(GLASS_CAPS.blur || GLASS_CAPS.systemMaterial)', 'this.store.setGlassEnabled(this.context(), enabled)');
+  const controls = sourceOf('components/VoiceCallControls');
+  assert.equal((controls.match(/\.bindPopup\(this\.hoverHint === '[^']+', this\.hintOptions\(/g) ?? []).length, 6);
+  assertPageOrder(pageMethodSource(controls, 'inputDevicePicker'), 'AVInputCastPicker(',
+    '.bindMenu(this.mediaInputMenuOpen, this.mediaInputMenu,', 'nativeMenuOptions(this.isDark, this.glassEnabled,',
+    "this.mediaInputMenuOpen = false; }, 'thick')");
   const scroll = pageMethodSource(account, 'accountScroll');
   assertPageOrder(scroll, 'Scroll()', 'this.connectionStatus()', 'this.legalOptions()', 'this.securityOptions()',
     'bottom: this.dockHeight + AppSpacing.page', ".height('100%')");
