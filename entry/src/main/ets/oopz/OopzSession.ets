@@ -507,6 +507,11 @@ export function toChatReference(message: OopzChatMessage): OopzChatReference {
   };
 }
 
+export function chatReplyReference(original: OopzChatMessage | undefined): OopzChatReference | undefined {
+  if (original === undefined || original.messageId.length === 0) return undefined;
+  return toChatReference(original);
+}
+
 export function newChatClientMessageId(): string {
   const baseId = (Date.now() * 1000) % 10000000000000;
   return String(baseId * 100 + Math.floor(Math.random() * 90) + 10);
@@ -533,12 +538,13 @@ export function parseChatMessageRaw(item: ChatMessageRaw, areaFallback: string =
     : (asString(item.senderUid).length > 0 ? asString(item.senderUid) : asString(item.senderId));
   const content = normalizeChatText(item.content, item.text);
   const attachments: OopzChatAttachment[] = [];
-  const rawAttachments = Array.isArray(item.attachments) && item.attachments.length > 0 ?
-    item.attachments : (item.rawImage ? [item.rawImage] : []);
+  const explicitAttachments = Array.isArray(item.attachments) ? item.attachments : [];
+  const rawImageOnly = explicitAttachments.length === 0;
+  const rawAttachments = rawImageOnly ? (item.rawImage ? [item.rawImage] : []) : explicitAttachments;
   for (const att of rawAttachments) {
     if (!att || !asString(att.url)) continue;
     attachments.push({
-      attachmentType: asString(att.attachmentType) || 'IMAGE',
+      attachmentType: asString(att.attachmentType) || (rawImageOnly ? 'IMAGE' : ''),
       url: asString(att.url),
       fileKey: asString(att.fileKey),
       width: Number(att.width) || 0,

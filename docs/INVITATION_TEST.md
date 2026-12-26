@@ -1,6 +1,6 @@
 # OopzHM AGC 邀请测试准备与现状
 
-本文记录 OopzHM 迁移到正式应用身份后的包、签名、商店材料和邀请测试进度。**上传成功、合法性达标或测试草稿保存成功都不等于审核通过或已对外发布。** 状态核对时间为 2026-12-15（北京时间）。
+本文记录 OopzHM 迁移到正式应用身份后的包、签名、商店材料和邀请测试进度。**上传成功、合法性达标、测试草稿保存成功或已提交审核都不等于审核通过或已对外发布。** 状态核对时间为 2026-12-26（北京时间）。
 
 ## 1. 应用身份与对外署名
 
@@ -10,7 +10,8 @@
 | 应用包名 `bundleName` | `com.leoneast.oopzhm` |
 | AGC APP ID | `6917624506439667017` |
 | 产品 / 模块 | `default` / `entry` |
-| 首个邀请测试候选版本 | `0.5.0`，`versionCode` `500` |
+| 当前邀请测试候选版本 | `0.6.0`，`versionCode` `600`（已提交审核） |
+| 首个邀请测试版本（历史） | `0.5.0`，`versionCode` `500` |
 | 兼容 / 目标 SDK | HarmonyOS 5.0.1（API 13）/ API 26 |
 | 设备类型 | phone、tablet、2in1 |
 
@@ -29,7 +30,20 @@
 - 发布 Profile `OopzHM-release`：发布类型、面向 AppGallery、包名 `com.leoneast.oopzhm`，到期日 2029-12-15；AGC 提示发布证书指纹已关联至本应用。
 - 真机自测使用单独的 `OopzHM-debug` 调试 Profile，只登记当前测试设备。调试私钥、Profile 和含本机签名材料的 HAP 不分发给测试者。
 
-### 已上传并关联的最终候选 APP
+### 当前候选版本：v0.6.0（600）
+
+| 项目 | 值 |
+|---|---|
+| 版本 | `0.6.0`，`versionCode` `600` |
+| AGC 状态 | 已提交审核（不代表审核通过；结论以 AGC 页面及审核意见为准） |
+| 邀请测试链接 | <https://appgallery.huawei.com/link/invite-test-wap?taskId=0e3e826e3a23af71e4bfa397812f032a> |
+| 主要变更 | 新增官方扫码登录与短信验证码登录；加固引用回复的账号/频道一致性校验并补齐他人消息引用自检，修复切频道/切域串草稿；新增剪贴板粘贴图片（含图文混合与只读图片防护）、消息链接识别和非图片附件占位；新增 PR 自检 CI |
+
+`v0.6.0` 的版本号已在 `AppScope/app.json5` 中提升为 `0.6.0 / 600`；本记录不代为声明 AGC 审核结果。审核通过且到达计划测试时间后，受邀测试者才能通过上述链接加入。
+
+### 0.5.0 首次邀请测试记录（历史）
+
+以下为 `0.5.0（500）` 首次邀请测试的提审与上传记录，保留用于对照：
 
 | 项目 | 值 |
 |---|---|
@@ -72,7 +86,7 @@ AGC 已解析出的信息：包名 `com.leoneast.oopzhm`，版本 `0.5.0（500�
 | 邀请对象 | 当前已选测试群组内为 0 人；审核通过后、邀请名单生效前还需添加实际受邀测试者 |
 | 正式上架 | 本阶段只申请邀请测试，不要求完成全网发布、备案/软著等正式上架材料；如后续申请全网发布，另按当时平台清单补齐 |
 
-状态通知会发至审核负责人邮箱。AGC 已生成版本分享链接 <https://appgallery.huawei.com/link/invite-test-wap?taskId=c000ab7e3cd895600b5d82bd9d8c688e>，但当前版本仅为“预审中”；审核通过且到达开始时间后，受邀测试者才可加入。分组和码的最终规则以 AGC 当时页面及[官方创建并发布测试版本说明](https://developer.huawei.com/consumer/cn/doc/doccenter-submission/agc-help-appgallery-release-testapp-0000002258174266)为准。邀请测试最长 90 天、最多 300 个测试群组、合计不超过 10000 名受邀用户。
+状态通知会发至审核负责人邮箱。当前候选版本 `v0.6.0（600）` 的版本分享链接为 <https://appgallery.huawei.com/link/invite-test-wap?taskId=0e3e826e3a23af71e4bfa397812f032a>，状态为“已提交审核”；审核通过且到达开始时间后，受邀测试者才可加入。分组和码的最终规则以 AGC 当时页面及[官方创建并发布测试版本说明](https://developer.huawei.com/consumer/cn/doc/doccenter-submission/agc-help-appgallery-release-testapp-0000002258174266)为准。邀请测试最长 90 天、最多 300 个测试群组、合计不超过 10000 名受邀用户。
 
 ## 4. 首启隐私与功能验收
 
@@ -111,6 +125,7 @@ AGC 已解析出的信息：包名 `com.leoneast.oopzhm`，版本 `0.5.0（500�
 ## 5. 本地可重复检查
 
 - `git diff --check`：核对提交差异卫生与范围。
-- `node tools/p2-self-test.mjs`：逻辑自检共 9 组，覆盖协议链接与静态法务页、首启门禁已移除、握持感知门控、语音会话等；不替代设备集成测试。
+- `node tools/p2-self-test.mjs`：逻辑自检共 10 组，覆盖协议链接与静态法务页、首启门禁已移除、握持感知门控、语音会话、聊天草稿隔离/引用目标/附件类型判断等；不替代设备集成测试。
+- `.github/workflows/ci.yml`：PR 与 `main` 推送时运行逻辑自检、`git diff --check` 和敏感文件/私钥头扫描。
 - `default` Release `assembleApp`：核对 `pack.info`、`module.json`、`debug=false`、Release 类型、签名以及产物 SHA-256。每次重新上传前更新本文的产物记录。
 - 可公开给测试者的仅有经 AGC 审核的 AppGallery 邀请版本，不使用本机构建目录、私钥、调试 HAP 或完整系统日志。

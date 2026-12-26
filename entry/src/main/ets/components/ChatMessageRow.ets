@@ -51,6 +51,7 @@ export struct ChatMessageRow {
   onMessageMenu: (item: ChatMessageItem, windowX: number, windowY: number) => void = () => {};
   onPreview: (item: ChatMessageItem, att: OopzChatAttachment) => void = () => {};
   @State private hovered: boolean = false;
+  @State private failedAttachmentUrls: string[] = [];
   private readonly textController: TextController = new TextController();
   private selectionMenuTimer: number = -1;
 
@@ -71,6 +72,20 @@ export struct ChatMessageRow {
     },
     onMenuItemClick: (_item: TextMenuItem, _range: TextRange): boolean => false
   };
+
+  private attachmentFailed(att: OopzChatAttachment): boolean {
+    return this.failedAttachmentUrls.includes(att.url);
+  }
+
+  private markAttachmentFailed(att: OopzChatAttachment): void {
+    if (!this.failedAttachmentUrls.includes(att.url)) {
+      this.failedAttachmentUrls = this.failedAttachmentUrls.concat(att.url);
+    }
+  }
+
+  private canShowImage(att: OopzChatAttachment): boolean {
+    return isChatImage(att) && !this.attachmentFailed(att);
+  }
 
   private handleMouse(event: MouseEvent): void {
     if (this.isDesktop && this.hasActions() && event.button === MouseButton.Right && event.action === MouseAction.Press) {
@@ -106,6 +121,8 @@ export struct ChatMessageRow {
       .fontColor(getTheme(this.isDark).text)
       .lineHeight(this.item.content.textRuns.length > 0 ? 27 : 20)
       .copyOption(!this.isDesktop && this.hasActions() ? CopyOptions.None : CopyOptions.InApp)
+      .enableDataDetector(true)
+      .dataDetectorConfig({ types: [TextDataDetectorType.URL], color: getTheme(this.isDark).accent })
       .editMenuOptions(this.textMenu)
       .onMouse((event: MouseEvent) => { this.handleMouse(event); })
       .padding({ left: 12, right: 12, top: 8, bottom: 8 })
@@ -122,18 +139,50 @@ export struct ChatMessageRow {
       .objectFit(ImageFit.Cover)
       .border({ width: 1, color: getTheme(this.isDark).borderSubtle })
       .draggable(false)
+      .onError(() => { this.markAttachmentFailed(att); })
       .accessibilityText(att.displayName || '图片附件')
+  }
+
+  @Builder
+  private attachmentPlaceholder(att: OopzChatAttachment) {
+    Row({ space: 8 }) {
+      SymbolGlyph($r('sys.symbol.doc_text')).fontSize(18)
+        .fontColor([getTheme(this.isDark).textSecondary])
+      Column({ space: 2 }) {
+        Text(att.displayName || (isChatImage(att) ? '图片附件' : '非图片附件'))
+          .fontSize(13).fontColor(getTheme(this.isDark).text)
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text(isChatImage(att) ? '图片加载失败' : '暂不支持在消息内预览')
+          .fontSize(11).fontColor(getTheme(this.isDark).textMuted)
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+    }
+      .constraintSize({ maxWidth: 260 })
+      .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+      .borderRadius(10)
+      .backgroundColor(getTheme(this.isDark).surface)
+      .border({ width: 1, color: getTheme(this.isDark).borderSubtle })
+      .accessibilityText(isChatImage(att) ? '图片加载失败' : '非图片附件，无法预览')
+  }
+
+  @Builder
+  private attachmentBody(att: OopzChatAttachment) {
+    if (this.canShowImage(att)) {
+      this.thumbnail(att)
+    } else {
+      this.attachmentPlaceholder(att)
+    }
   }
 
   @Builder
   private attachment(att: OopzChatAttachment) {
     if (!this.isDesktop && this.hasActions()) {
-      Stack() { this.thumbnail(att) }
+      Stack() { this.attachmentBody(att) }
         .gesture(GestureGroup(GestureMode.Exclusive,
           LongPressGesture({ duration: 470 }).onAction(() => { this.onMessageMenu(this.item, 0, 0); }),
-          TapGesture().onAction(() => { if (isChatImage(att)) this.onPreview(this.item, att); })
+          TapGesture().onAction(() => { if (this.canShowImage(att)) this.onPreview(this.item, att); })
         ))
-    } else if (isChatImage(att)) {
+    } else if (this.canShowImage(att)) {
       Stack() { this.thumbnail(att) }
         .focusable(true).borderRadius(12)
         .accessibilityText('查看大图：' + (att.displayName || '图片附件'))
@@ -141,7 +190,7 @@ export struct ChatMessageRow {
         .onMouse((event: MouseEvent) => { this.handleMouse(event); })
         .onClick(() => { this.onPreview(this.item, att); })
     } else {
-      this.thumbnail(att)
+      this.attachmentPlaceholder(att)
     }
   }
 

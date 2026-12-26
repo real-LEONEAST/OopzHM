@@ -1,9 +1,10 @@
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { BusinessError, deviceInfo, pasteboard } from '@kit.BasicServicesKit';
+import { image } from '@kit.ImageKit';
 import { UIObserver } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { newChatClientMessageId, toChatReference } from '../oopz/OopzSession';
+import { chatReplyReference, newChatClientMessageId } from '../oopz/OopzSession';
 import type {
   OopzArea, OopzChannelMember, OopzChatAttachment, OopzChatImage, OopzChatMessage, OopzChatReference, OopzPersonInfo,
   OopzUploadedChatImage, OopzVoiceChannel
@@ -20,7 +21,7 @@ import { ChatEmojiPicker } from '../components/ChatEmojiPicker';
 import { chatReferenceView, ChatMessageContext, ChatMessageDataSource, ChatMessageItem } from '../components/ChatMessageDataSource';
 import { ChatMessageActions, ChatReferenceStrip } from '../components/ChatMessageRow';
 import { ChatTimeline } from '../components/ChatTimeline';
-import { ChatImageDraft, discardChatImage, pickChatImage } from '../components/ChatImagePicker';
+import { ChatImageDraft, discardChatImage, pasteChatImage, pickChatImage } from '../components/ChatImagePicker';
 import { ChatImagePreview } from '../components/ChatImagePreview';
 import { LoginForm } from '../components/LoginForm';
 import { StartupCover } from '../components/StartupCover';
@@ -30,6 +31,7 @@ import { MIC_GAIN_BUTTON_ID, VoiceCallControls } from '../components/VoiceCallCo
 import { RoomMemberModel, VoiceMemberRow } from '../components/VoiceMemberRow';
 import { WindowBackground } from '../components/WindowBackground';
 import { IS_MATE90_EMULATOR } from '../common/BuildFlags';
+import { ChatDrafts } from '../common/ChatDrafts';
 import { MOBILE_DOMAIN_RAIL_WIDTH, resolveWindowLayout, WindowLayout } from '../common/LayoutBreakpoints';
 import { AppSpacing, getTheme, RoomCoverColors } from '../common/Theme';
 import { windowSafeArea, WindowSafeAreaState } from '../common/WindowSafeArea';
@@ -127,6 +129,7 @@ struct NativeVoice {
   private chatCache?: OopzChatMessage[];
   @State private unreadChatChannelIds: string[] = [];
   @State private chatInput: string = '';
+  private readonly chatDrafts: ChatDrafts = new ChatDrafts();
   private chatComposerFocused: boolean = false;
   @State private chatReply?: OopzChatReference = undefined;
   @State private chatImage?: ChatImageDraft = undefined;
@@ -241,6 +244,12 @@ struct NativeVoice {
         this.syncChatMessages(false, change === 'history', appended);
       }
     }));
+    this.subscriptions.push(this.store.subscribeBeforeLogout(async () => {
+      this.chatDrafts.clearAll();
+      this.chatInput = '';
+      this.resetChatAttachments();
+      this.resetChatTimeline();
+    }));
     this.subscriptions.push(this.store.subscribeAreaAdmin((areaId: string, reason: string) => {
       if (!this.activePage || areaId !== this.selectedAreaId) return;
       if (reason === 'area' || reason === 'role') {
@@ -267,6 +276,8 @@ struct NativeVoice {
     this.detachChatLayoutObserver();
     this.resetChatTimeline();
     this.resetChatAttachments();
+    this.chatDrafts.clearAll();
+    this.chatInput = '';
     if (this.isPc) windowSafeArea.setMergedCaption(false);
     this.activePage = false;
     this.store.setGripInteractionActive('voice-input-menu', false);
@@ -712,7 +723,10 @@ struct NativeVoice {
         this.selectedChannelObj = undefined;
         this.channelCards = [];
         this.roomMembers = [];
+        this.chatDrafts.clearAll();
+        this.chatInput = '';
         this.resetChatTimeline();
+        this.resetChatAttachments();
         this.notice = '该账号没有已加入的域';
         return;
       }
@@ -878,6 +892,59 @@ struct NativeVoice {
     }
   }
 
+  private async pasteChatImageFromClipboard(): Promise<void> {
+    const context = this.getAbilityContext();
+    const cred = this.store.session.getCred();
+    if (context === undefined || !cred || this.pickingChatImage || this.sendingChat ||
+      this.selectedChannelObj?.type !== 'TEXT' || this.hasChatAction()) return;
+    const version = this.chatComposerVersion;
+    this.pickingChatImage = true;
+    try {
+      const board = pasteboard.getSystemPasteboard();
+      if (!(await board.hasData()) || !board.hasDataType(pasteboard.MIMETYPE_PIXELMAP)) {
+        this.notice = '剪贴板里没有可粘贴的图片';
+        return;
+      }
+      // @SuppressWarnings permission
+      const data = await board.getData();
+      let pixels: image.PixelMap | undefined;
+      if (data.getPrimaryMimeType() === pasteboard.MIMETYPE_PIXELMAP) {
+        pixels = data.getPrimaryPixelMap();
+      }
+      if (pixels === undefined) {
+        for (let index = 0; index < data.getRecordCount(); index++) {
+          const record = data.getRecord(index);
+          if (record.mimeType === pasteboard.MIMETYPE_PIXELMAP && record.pixelMap !== undefined) {
+            pixels = record.pixelMap;
+            break;
+          }
+        }
+      }
+      if (pixels === undefined) {
+        this.notice = '剪贴板里没有可粘贴的图片';
+        return;
+      }
+      const selected = await pasteChatImage(context, pixels);
+      if (!this.activePage || version !== this.chatComposerVersion || this.store.session.getCred() !== cred) {
+        discardChatImage(selected.preview);
+        return;
+      }
+      this.clearChatImage();
+      this.chatImagePayload = selected.image;
+      this.chatImage = selected.preview;
+      this.notice = '';
+    } catch (error) {
+      if (version === this.chatComposerVersion && this.activePage && this.store.session.getCred() === cred) {
+        const code = (error as BusinessError).code;
+        const reason = (error as Error).message;
+        this.notice = code === 201 ? '无法读取剪贴板，请使用图片按钮选择图片'
+          : (reason ? '无法粘贴图片：' + reason : '无法粘贴图片，请重试');
+      }
+    } finally {
+      this.pickingChatImage = false;
+    }
+  }
+
   private async sendChatMessage(): Promise<void> {
     const ch = this.selectedChannelObj;
     const areaId = this.selectedAreaId;
@@ -920,8 +987,10 @@ struct NativeVoice {
         reference: reference,
         image: attachment
       });
-      if (version !== this.chatComposerVersion || this.store.session.getCred() !== cred || !this.activePage) return;
-      if (this.chatInput === draft) this.chatInput = '';
+      if (this.store.session.getCred() !== cred) return;
+      this.chatDrafts.clear(ch.channelId, draft);
+      if (version !== this.chatComposerVersion || !this.activePage) return;
+      if (this.selectedChannelId === ch.channelId && this.chatInput === draft) this.chatInput = '';
       if (this.chatReply?.messageId === referenceId) this.chatReply = undefined;
       if (image && this.chatImage?.path === imagePath) this.clearChatImage();
       this.chatSendAttempt = undefined;
@@ -1113,9 +1182,18 @@ struct NativeVoice {
   private chooseChatReply(): void {
     const item = this.actionItem;
     if (!item) return;
-    const original = this.store.getChatMessage(this.selectedChannelId, item.content.messageId);
-    if (original && this.actionSelfUid === this.store.session.getCred()?.personUid) {
-      this.chatReply = toChatReference(original);
+    if (this.actionArea !== this.selectedAreaId || this.actionChannel !== this.selectedChannelId) {
+      this.closeChatAction(false);
+      return;
+    }
+    const original = this.store.getChatMessage(this.actionChannel, item.content.messageId);
+    if (!original || this.actionSelfUid !== (this.store.session.getCred()?.personUid ?? '')) {
+      this.closeChatAction(false);
+      return;
+    }
+    const reference = chatReplyReference(original);
+    if (reference !== undefined) {
+      this.chatReply = reference;
       this.closeChatAction(true, true);
     } else {
       this.closeChatAction();
@@ -1259,7 +1337,6 @@ struct NativeVoice {
     if (selectionChanged) {
       this.closeChatAction(false);
       this.selectedChannelId = this.pickDefaultChannel(channels);
-      this.chatInput = '';
     }
     this.syncViewModels();
     if (selectionChanged) {
@@ -1274,7 +1351,12 @@ struct NativeVoice {
     this.selectedAreaObj = this.areas.find((a: OopzArea): boolean => a.areaId === this.selectedAreaId);
     const channels = this.store.channelsByArea.get(this.selectedAreaId) ?? [];
     this.selectedChannelObj = channels.find((c: OopzVoiceChannel): boolean => c.channelId === this.selectedChannelId);
-    if (previousArea !== this.selectedAreaObj?.areaId || previousChannel !== this.selectedChannelObj?.channelId) {
+    const nextChannel = this.selectedChannelObj?.channelId;
+    if (previousChannel !== nextChannel) {
+      if (previousChannel !== undefined) this.chatDrafts.save(previousChannel, this.chatInput);
+      this.chatInput = this.chatDrafts.restore(nextChannel ?? '');
+    }
+    if (previousArea !== this.selectedAreaObj?.areaId || previousChannel !== nextChannel) {
       this.resetChatAttachments();
       this.chatInteraction++;
       this.chatLoadVersion++;
@@ -2237,6 +2319,19 @@ struct NativeVoice {
       }
 
       Row({ space: this.layout.compactChat ? 4 : 8 }) {
+        PasteButton({ icon: PasteIconStyle.LINES, buttonType: ButtonType.Normal })
+          .width(this.layout.compactChat ? 38 : 46).height(42).padding(0).borderRadius(12)
+          .backgroundColor(getTheme(this.isDark).surfaceAlt)
+          .iconColor(getTheme(this.isDark).text)
+          .iconSize(this.layout.compactChat ? 20 : 21)
+          .onClick((_event: ClickEvent, result: PasteButtonOnClickResult) => {
+            if (result === PasteButtonOnClickResult.SUCCESS) {
+              this.pasteChatImageFromClipboard();
+            } else {
+              this.notice = '无法读取剪贴板，请使用图片按钮选择图片';
+            }
+          })
+
         Button({ type: ButtonType.Normal }) {
           if (this.pickingChatImage) {
             LoadingProgress().width(20).height(20).color(getTheme(this.isDark).accent)
