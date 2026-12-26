@@ -2116,6 +2116,7 @@ struct NativeVoice {
             .hoverEffect(HoverEffect.Highlight)
             .onClick(() => { this.desktopPane = 'room'; this.selectArea(area.areaId, true); })
           }, (area: OopzArea) => `${area.areaId}-${area.areaId === this.selectedAreaId}`)
+          this.discoveryEntry()
         }
         .width('100%')
         .alignItems(HorizontalAlign.Center)
@@ -2125,7 +2126,6 @@ struct NativeVoice {
       .align(Alignment.Top)
       .scrollBar(BarState.Off)
 
-      this.discoveryEntry()
       this.desktopUserButton(false)
       this.desktopUserButton(true)
     }
@@ -2613,7 +2613,7 @@ struct NativeVoice {
 
   @Builder
   private mobileDomainRail() {
-    Column({ space: 8 }) {
+    Column() {
       Scroll() {
         Column({ space: 8 }) {
           ForEach(this.areas, (area: OopzArea) => {
@@ -2646,9 +2646,9 @@ struct NativeVoice {
             .hoverEffect(HoverEffect.Highlight)
             .onClick(() => { this.selectArea(area.areaId); })
           }, (area: OopzArea) => area.areaId)
+          this.discoveryEntry()
         }.width('100%').alignItems(HorizontalAlign.Center)
       }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
-      this.discoveryEntry()
     }
     .alignItems(HorizontalAlign.Center)
     .padding({ top: 8, bottom: 10 })
