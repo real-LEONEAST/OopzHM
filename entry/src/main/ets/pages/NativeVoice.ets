@@ -18,7 +18,7 @@ import { OOPZ_TEST_TOKEN, OOPZ_TEST_APPID } from '../oopz/OopzKeyMaterial';
 import { AppStore, DEFAULT_MIC_GAIN, MAX_MIC_GAIN } from '../store/AppStore';
 import { AccountPanel } from '../components/AccountPanel';
 import { AreaAdminPanel, canOpenAreaAdmin } from '../components/AreaAdminPanel';
-import { BottomBar } from '../components/BottomBar';
+import { BottomBar, BottomBarFade } from '../components/BottomBar';
 import { DiscoveryPanel } from '../components/DiscoveryPanel';
 import { DiscoveryArea, joinedArea } from '../oopz/OopzDiscovery';
 import { ChatEmojiPicker } from '../components/ChatEmojiPicker';
@@ -51,7 +51,7 @@ import { channelDraftKey, ChatDrafts } from '../common/ChatDrafts';
 import { searchMessages } from '../oopz/MessageSearch';
 import type { MessageSearchResult } from '../oopz/MessageSearch';
 import { extractDroppedImageCandidates, FILE_URI_UTD, filterDroppedImages } from '../common/DropImageHelper';
-import { MOBILE_DOMAIN_RAIL_WIDTH, resolveWindowLayout, WindowLayout } from '../common/LayoutBreakpoints';
+import { BottomBarLayout, MOBILE_DOMAIN_RAIL_WIDTH, resolveWindowLayout, WindowLayout } from '../common/LayoutBreakpoints';
 import { AppSpacing, getTheme, RoomCoverColors } from '../common/Theme';
 import { windowSafeArea, WindowSafeAreaState } from '../common/WindowSafeArea';
 import { isContextMenuKey, WorkspaceShortcutKeys } from '../common/WorkspaceShortcuts';
@@ -668,6 +668,10 @@ struct NativeVoice {
 
   private showsMobileBottomBar(pane: MobilePane): boolean {
     return pane !== 'room' || this.selectedChannelObj?.type !== 'TEXT';
+  }
+
+  private mobileDockVisible(pane: MobilePane): boolean {
+    return !this.isPc && this.showsMobileBottomBar(pane) && this.safeArea.keyboard.bottom === 0;
   }
 
   private callStateText(): string {
@@ -2046,6 +2050,7 @@ struct NativeVoice {
   private discoveryPanel() {
     DiscoveryPanel({
       subscriptions: this.areas, showTitle: this.isPc || this.layout.splitChannels,
+      bottomBarVisible: this.mobileDockVisible('discover'),
       onBackHandler: (handler: () => boolean) => { this.discoveryBack = handler; },
       onEnter: (area: DiscoveryArea): Promise<void> => this.enterDiscoveredArea(area)
     })
@@ -2132,8 +2137,7 @@ struct NativeVoice {
     .width(this.layout.domainRailWidth)
     .height('100%')
     .alignItems(HorizontalAlign.Center)
-    .padding({ top: this.layout.compactHeight ? 4 : 10,
-      bottom: Math.max(this.safeArea.contentBottom, this.layout.compactHeight ? 4 : 12) })
+    .padding({ top: this.layout.compactHeight ? 4 : 10, bottom: this.layout.compactHeight ? 4 : 12 })
     .backgroundColor(getTheme(this.isDark).rail)
     .border({ width: { right: 1 }, color: getTheme(this.isDark).borderSubtle })
   }
@@ -2354,7 +2358,7 @@ struct NativeVoice {
       onBackHandler: (handler: () => void) => { this.adminBack = handler; },
       onStructureChanged: (areaId: string) => { this.syncAdminChannels(areaId); },
       onClose: () => { this.closeAreaAdmin(); }
-    }).padding({ bottom: this.safeArea.contentBottom,
+    }).padding({ bottom: this.isPc ? 0 : this.safeArea.contentBottom,
       left: this.isPc ? 0 : this.safeArea.contentLeft, right: this.isPc ? 0 : this.safeArea.contentRight })
   }
 
@@ -2458,7 +2462,7 @@ struct NativeVoice {
     .height('100%')
     .width('100%')
     .padding({ left: 8, right: 8, top: this.layout.compactHeight ? 3 : 8,
-      bottom: Math.max(this.safeArea.contentBottom, this.layout.compactHeight ? 4 : 10) })
+      bottom: this.layout.compactHeight ? 4 : 10 })
     .alignItems(HorizontalAlign.Start)
     .backgroundColor(getTheme(this.isDark).canvasTint)
   }
@@ -2612,7 +2616,7 @@ struct NativeVoice {
   }
 
   @Builder
-  private mobileDomainRail() {
+  private mobileDomainRail($$: MobileShellView) {
     Column() {
       Scroll() {
         Column({ space: 8 }) {
@@ -2648,10 +2652,11 @@ struct NativeVoice {
           }, (area: OopzArea) => area.areaId)
           this.discoveryEntry()
         }.width('100%').alignItems(HorizontalAlign.Center)
+          .padding({ bottom: this.mobileDockVisible($$.pane) ? BottomBarLayout.fadeHeight : 10 })
       }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
     }
     .alignItems(HorizontalAlign.Center)
-    .padding({ top: 8, bottom: 10 })
+    .padding({ top: 8 })
     .width(MOBILE_DOMAIN_RAIL_WIDTH)
     .height('100%')
   }
@@ -2761,7 +2766,7 @@ struct NativeVoice {
   }
 
   @Builder
-  private mobileChannelBrowser() {
+  private mobileChannelBrowser($$: MobileShellView) {
     Scroll(this.channelScroller) {
       Column({ space: 3 }) {
         if ((this.selectedAreaObj?.banner ?? '').length > 0) {
@@ -2799,7 +2804,9 @@ struct NativeVoice {
       .width('100%')
       .alignItems(HorizontalAlign.Start)
       .padding({
-        left: MOBILE_CHANNEL_PADDING, right: MOBILE_CHANNEL_PADDING, top: 8, bottom: 12
+        left: MOBILE_CHANNEL_PADDING, right: MOBILE_CHANNEL_PADDING, top: 8,
+        bottom: this.layout.splitChannels && this.layout.domainRailWidth === 0 ? 8 :
+          (this.mobileDockVisible($$.pane) ? BottomBarLayout.fadeHeight : 12)
       })
     }
     .scrollBar(BarState.Off)
@@ -2808,6 +2815,32 @@ struct NativeVoice {
     .align(Alignment.TopStart)
     .onAppear(() => { this.restoreChannelPosition(); })
     .onScrollStop(() => { this.rememberChannelPosition(); })
+  }
+
+  @Builder
+  private mobileChannels($$: MobileShellView) {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Row() {
+        if (!this.layout.splitChannels || this.layout.domainRailWidth > 0) {
+          this.mobileDomainRail({ pane: $$.pane })
+        }
+        Column() {
+          this.mobileChannelBrowser({ pane: $$.pane })
+          if (this.layout.splitChannels && this.layout.domainRailWidth === 0) { this.discoveryEntry(true) }
+        }
+        .layoutWeight(1)
+        .height('100%')
+        .padding({ bottom: this.layout.splitChannels && this.layout.domainRailWidth === 0 &&
+          this.mobileDockVisible($$.pane) ? BottomBarLayout.fadeHeight : 0 })
+        .backgroundColor(this.layout.splitChannels ? getTheme(this.isDark).canvasTint : Color.Transparent)
+        .border({ width: { right: this.layout.splitChannels ? 1 : 0 }, color: getTheme(this.isDark).borderSubtle })
+      }
+      .width('100%')
+      .height('100%')
+      if (this.mobileDockVisible($$.pane)) { BottomBarFade() }
+    }
+    .width(this.layout.splitChannels ? this.layout.domainRailWidth + this.layout.channelPaneWidth : '100%')
+    .height('100%')
   }
 
   @Builder
@@ -2920,7 +2953,10 @@ struct NativeVoice {
     .borderRadius(14)
     .backgroundColor(getTheme(this.isDark).surface)
     .border({ width: 1, color: getTheme(this.isDark).borderSubtle })
+  }
 
+  @Builder
+  private chatSearchMatches() {
     if (this.chatSearchQuery.trim().length > 0) {
       if (this.chatSearchResults.length === 0) {
         Text('未在当前已加载消息中找到匹配内容')
@@ -2965,7 +3001,7 @@ struct NativeVoice {
           }, (item: ChatSearchItem, index: number) => `${item.messageId}/${index}`)
         }
         .width('100%')
-        .constraintSize({ maxHeight: this.layout.compactChat ? 120 : 190 })
+        .constraintSize({ maxHeight: this.layout.compactHeight ? '50%' : 190 })
         .scrollBar(BarState.Off)
       }
     }
@@ -3067,13 +3103,10 @@ struct NativeVoice {
   }
 
   @Builder
-  private textChatPane() {
+  private chatHistory() {
     Column({ space: this.layout.compactChat ? 4 : 10 }) {
-      if (!this.layout.compactChat || (this.isPc && !this.layout.hideChatNavigation)) {
-        this.chatChannelHeader()
-      }
       if (this.chatSearchOpen) {
-        this.chatSearchPanel()
+        this.chatSearchMatches()
       }
       Stack({ alignContent: Alignment.BottomStart }) {
         ChatTimeline({
@@ -3113,7 +3146,20 @@ struct NativeVoice {
           })
         }
       }.width('100%').layoutWeight(1)
+    }.width('100%').layoutWeight(1).clip(true)
+  }
 
+  @Builder
+  private textChatPane() {
+    Column({ space: this.layout.compactChat ? 4 : 10 }) {
+      if (!this.layout.compactChat || (this.isPc && !this.layout.hideChatNavigation)) {
+        this.chatChannelHeader()
+      }
+      if (this.chatSearchOpen) {
+        this.chatSearchPanel()
+      }
+      // Search matches and messages share the space left by the composer and its tools.
+      this.chatHistory()
       if (this.isPc && this.notice.length > 0) {
         Text(this.notice).fontSize(12).fontColor(getTheme(this.isDark).warn)
           .maxLines(this.layout.compactChat ? 1 : 3)
@@ -3226,7 +3272,7 @@ struct NativeVoice {
       left: (this.layout.compactChat ? 8 : 16) + (this.isPc || this.layout.splitChannels ? 0 : this.safeArea.contentLeft),
       right: (this.layout.compactChat ? 8 : 16) + (this.isPc || this.layout.splitChannels ? 0 : this.safeArea.contentRight),
       top: this.layout.compactChat ? 2 : 14,
-      bottom: (this.layout.compactChat ? 2 : 8) + this.safeArea.contentBottom
+      bottom: (this.layout.compactChat ? 2 : 8) + (this.isPc || this.layout.splitChannels ? 0 : this.safeArea.contentBottom)
     })
     .linearGradient({ direction: GradientDirection.Bottom, colors: [
       [getTheme(this.isDark).bg, 0.88],
@@ -3466,7 +3512,8 @@ struct NativeVoice {
       }
       .width('100%')
       .padding({
-        left: 16, right: 16, top: this.isPc ? 0 : 16, bottom: 12
+        left: 16, right: 16, top: this.isPc ? 0 : 16,
+        bottom: this.mobileDockVisible('room') ? BottomBarLayout.fadeHeight : 12
       })
       .alignItems(HorizontalAlign.Start)
     }
@@ -3489,7 +3536,10 @@ struct NativeVoice {
     } else if (this.selectedChannelObj.type === 'TEXT') {
       this.textChatPane()
     } else {
-      this.voiceRoomPane()
+      Stack({ alignContent: Alignment.Bottom }) {
+        this.voiceRoomPane()
+        if (this.mobileDockVisible('room')) { BottomBarFade() }
+      }.width('100%').height('100%')
     }
   }
 
@@ -3525,7 +3575,7 @@ struct NativeVoice {
                 this.desktopUserButton(true, true)
               }
               .width('100%')
-              .padding({ left: 8, bottom: Math.max(this.safeArea.contentBottom, 3) })
+              .padding({ left: 8, bottom: 3 })
             }
             if (this.isInCall()) {
               this.sidebarVoiceDock()
@@ -3566,6 +3616,7 @@ struct NativeVoice {
     }
     .width('100%')
     .height('100%')
+    .padding({ bottom: this.safeArea.contentBottom })
     .backgroundColor(getTheme(this.isDark).bg)
     .onAppear(() => { windowSafeArea.setMergedCaption(true); })
   }
@@ -3587,19 +3638,12 @@ struct NativeVoice {
         if ($$.pane === 'account') {
           AccountPanel({
             embedded: true,
+            bottomBarVisible: this.mobileDockVisible($$.pane),
             onClose: () => { this.backToParent(); }
           })
         } else if (this.layout.splitChannels) {
           Row() {
-            if (this.layout.domainRailWidth > 0) this.mobileDomainRail()
-            Column() {
-              this.mobileChannelBrowser()
-              if (this.layout.domainRailWidth === 0) { this.discoveryEntry(true) }
-            }
-            .width(this.layout.channelPaneWidth)
-            .height('100%')
-            .backgroundColor(getTheme(this.isDark).canvasTint)
-            .border({ width: { right: 1 }, color: getTheme(this.isDark).borderSubtle })
+            this.mobileChannels({ pane: $$.pane })
             Column() {
               if ($$.pane === 'discover') {
                 this.discoveryPanel()
@@ -3617,16 +3661,7 @@ struct NativeVoice {
         } else if ($$.pane === 'discover') {
           this.discoveryPanel()
         } else if ($$.pane === 'channels') {
-          Row() {
-            this.mobileDomainRail()
-            Column() {
-              this.mobileChannelBrowser()
-            }
-            .layoutWeight(1)
-            .height('100%')
-          }
-          .width('100%')
-          .height('100%')
+          this.mobileChannels({ pane: $$.pane })
         } else {
           this.roomDetailPane()
         }
@@ -3638,11 +3673,13 @@ struct NativeVoice {
       }
       .width('100%')
       .layoutWeight(1)
-      // A single-pane chat paints to the window edges and pads its own controls.
+      // The dock owns the inset when present. With no dock, protect both split
+      // panes together. Single-pane chat paints to the edges and pads its own controls.
       .padding(this.layout.splitChannels || this.showsMobileBottomBar($$.pane)
-        ? { left: this.safeArea.contentLeft, right: this.safeArea.contentRight } : 0)
+        ? { left: this.safeArea.contentLeft, right: this.safeArea.contentRight,
+          bottom: this.mobileDockVisible($$.pane) ? 0 : this.safeArea.contentBottom } : 0)
 
-      if (this.showsMobileBottomBar($$.pane)) {
+      if (this.mobileDockVisible($$.pane)) {
         BottomBar({
           active: $$.pane === 'account' ? 'account' : 'voice',
           showMiniBar: false,

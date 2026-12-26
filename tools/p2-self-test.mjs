@@ -5,6 +5,7 @@ import { dirname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createContext, Script } from 'node:vm';
 import { deflateRawSync, deflateSync } from 'node:zlib';
+import { pageMethods, pageMethodSource, testBottomBarViews } from './native-page-test.mjs';
 
 const sdk = process.env.DEVECO_SDK_HOME;
 const requireFromHere = createRequire(import.meta.url);
@@ -1381,8 +1382,24 @@ function testWindowLayout() {
     '@kit.BasicServicesKit': { deviceInfo: { deviceType: 'tablet' } },
     '@kit.PerformanceAnalysisKit': logger
   });
-  const { MOBILE_DOMAIN_RAIL_WIDTH, resolveWindowLayout: layout } = load('common/LayoutBreakpoints');
+  const { BottomBarLayout: dock, MOBILE_DOMAIN_RAIL_WIDTH, resolveWindowLayout: layout } = load('common/LayoutBreakpoints');
   const { WindowSafeAreaState, windowSafeArea } = load('common/WindowSafeArea');
+  const shell = pageMethods(ts, 'pages/NativeVoice', ['showsMobileBottomBar', 'mobileDockVisible']);
+  shell.isPc = false;
+  const clearance = (pane, miniCall = false) => {
+    shell.safeArea = storage.get('oopzWindowSafeArea');
+    const inset = shell.safeArea.contentBottom;
+    return shell.mobileDockVisible(pane) ? dock.height(inset, miniCall) + dock.fadeHeight : inset;
+  };
+  assert.equal(dock.capsuleHeight, 42 + 2 * 4);
+  assert.equal(dock.topGap, 6);
+  assert.equal(dock.fadeHeight, 20);
+  for (const inset of [0, 8, 12, 20, 31.5]) {
+    for (const miniCall of [false, true]) {
+      assert.equal(dock.height(inset, miniCall) + dock.fadeHeight,
+        50 + 6 + 20 + Math.max(12, inset) + (miniCall ? 40 + 8 : 0), 'reserve each region once');
+    }
+  }
   const edges = { top: 0, right: 0, bottom: 0, left: 0 };
   const viewport = new WindowSafeAreaState(880, 600, { ...edges, top: 18 },
     { ...edges, right: 24, bottom: 24 }, { ...edges, left: 30 }, { ...edges, bottom: 334 });
@@ -1412,11 +1429,21 @@ function testWindowLayout() {
   const refreshBars = () => bars.push(windowSafeArea.systemBarProperties('#FAF9F6', '#FF202628'));
   windowSafeArea.attach(mainWindow, refreshBars);
   assert.deepEqual(geometry(), [360, 732, 0, 0, 0], 'ArkUI default or failed fullscreen must not double-pad');
+  assert.equal(clearance('channels'), 88, 'fallback uses the minimum gap above the system-managed edge');
   assert.equal(windowSafeArea.systemBarProperties('#FAF9F6', '#FF202628').statusBarColor, '#FAF9F6');
   windowSafeArea.setImmersive({});
   assert.deepEqual(geometry(), [360, 732, 0, 0, 0], 'a stale window cannot switch the active layout');
   windowSafeArea.setImmersive(mainWindow);
   assert.deepEqual(geometry(), [360, 732, 0, 40, 28], 'convert px once and take the largest inset per edge');
+  shell.selectedChannelObj = { type: 'TEXT' };
+  for (const pane of ['channels', 'discover', 'account']) assert.equal(clearance(pane), 104);
+  assert.equal(clearance('room'), 28, 'text chat only needs the gesture inset');
+  shell.selectedChannelObj = { type: 'VOICE' };
+  assert.equal(clearance('room'), 104);
+  assert.equal(clearance('account', true), 152, 'standalone account includes the mini-call row');
+  shell.isPc = true;
+  assert.equal(clearance('account'), 28, 'desktop shell owns the inset without a dock');
+  shell.isPc = false;
   refreshBars();
   windowSafeArea.setMediaPreview(true);
   windowSafeArea.setMediaPreview(false);
@@ -1426,14 +1453,17 @@ function testWindowLayout() {
   const change = (type, value) => listeners.get('avoidAreaChange')({ type, area: value });
   change(types.TYPE_KEYBOARD, area(0, 900));
   assert.deepEqual(geometry(), [360, 460, 0, 40, 0], 'RESIZE and gesture regions overlap');
+  for (const pane of ['account', 'discover', 'channels', 'room']) assert.equal(clearance(pane), 0);
   change(types.TYPE_KEYBOARD, area());
   assert.deepEqual(geometry(), [360, 732, 0, 40, 28], 'keyboard close restores the dock');
+  assert.equal(clearance('discover'), 104);
   listeners.get('windowSizeChange')({ width: 2400, height: 1080 });
   change(types.TYPE_CUTOUT, {
     ...area(), topRect: { top: 30, height: 105 }, bottomRect: { top: 984, height: 60 },
     leftRect: { left: 30, width: 60 }
   });
   assert.deepEqual(geometry(), [770, 283, 30, 45, 32], 'rotation updates all cutout edges');
+  assert.equal(clearance('account'), 108, 'cutout replaces, rather than adds to, the gesture inset');
   change(types.TYPE_CUTOUT, { ...area(), rightRect: { left: 2280, width: 84 } });
   assert.deepEqual(geometry(), [760, 292, 0, 40, 28], 'include the gap beyond a right-hand camera island');
   windowSafeArea.refresh();
@@ -1485,7 +1515,7 @@ function testWindowLayout() {
   assert.match(page, /return this\.isInCall\(\) && \(pane !== 'room' \|\| !this\.isViewingActiveRoom\(\)\);/);
   assert.match(page, /if \(this\.showsMobileCallCapsule\(\$\$\.pane\)\) \{\s*this\.returnToCallButton\('通话中', false\)/);
   assert.match(page, /private mobileShell[\s\S]*?if \(this\.showsMobileCallCapsule\(\$\$\.pane\) \|\|[\s\S]*?this\.headerBar/);
-  assert.match(page, /if \(this\.showsMobileBottomBar\(\$\$\.pane\)\) \{\s*BottomBar\(\{[\s\S]*?showMiniBar: false/);
+  assert.match(page, /if \(this\.mobileDockVisible\(\$\$\.pane\)\) \{\s*BottomBar\(\{[\s\S]*?showMiniBar: false/);
   assert.match(page, /private showsMobileBottomBar\(pane: MobilePane\): boolean \{\s*return pane !== 'room' \|\| this\.selectedChannelObj\?\.type !== 'TEXT';/);
   const mobile = page.slice(page.indexOf('private mobileShell('), page.indexOf('private mobileDestination('));
   assert.match(page, /if \(this\.layout\.compactComposer && this\.chatToolsOpen\) \{\s*Row[^\n]*\{\s*this\.chatImageTools\(\)\s*this\.chatEmojiTool\(\)/);
@@ -1497,7 +1527,8 @@ function testWindowLayout() {
   assert.match(page, /desired\.push\('discover'\)/);
   assert.doesNotMatch(page, /sys\.symbol\.discover|joinAreaEntry|findAreaOpen/);
   assert.match(page, /private discoveryEntry[\s\S]*?sys\.symbol\.plus[\s\S]*?this\.toggleDiscovery\(\)/);
-  assert.match(mobile, /this\.mobileChannelBrowser\(\)\s*if \(this\.layout\.domainRailWidth === 0\) \{ this\.discoveryEntry\(true\)/);
+  assert.match(pageMethodSource(page, 'mobileChannels'),
+    /this\.mobileChannelBrowser\([^\n]+\s*if \(this\.layout\.splitChannels && this\.layout\.domainRailWidth === 0\) \{ this\.discoveryEntry\(true\)/);
   assert.match(desktopShell, /this\.discoveryEntry\(true\)\s*this\.desktopUserButton/);
   assert.match(page, /private desktopChannelPane[\s\S]*?if \(!this\.layout\.splitChannels\) \{[^]*?this\.discoveryEntry\(true\)/);
   const discovery = readFileSync(join(sources, 'components/DiscoveryPanel.ets'), 'utf8');
@@ -1548,7 +1579,7 @@ function testWindowLayout() {
   assert.match(desktopRail, /\.scrollBar\(BarState\.Off\)\s*this\.desktopUserButton\(false\)\s*this\.desktopUserButton\(true\)/);
   assert.match(desktopRail, /Stack\(\{ alignContent: Alignment\.Center \}\)/);
   assert.match(desktopRail, /\.position\(\{\s*x: 0,\s*y: \(DESKTOP_DOMAIN_RAIL_SLOT_HEIGHT - DESKTOP_DOMAIN_INDICATOR_HEIGHT\) \/ 2\s*\}\)/);
-  const mobileRail = page.slice(page.indexOf('private mobileDomainRail()'), page.indexOf('private toggleChannelMembers('));
+  const mobileRail = pageMethodSource(page, 'mobileDomainRail');
   for (const rail of [desktopRail, mobileRail]) {
     assert.match(rail, /this\.discoveryEntry\(\)\s*\}\s*\.width\('100%'\)\s*\.alignItems\(HorizontalAlign\.Center\)/,
       'the discovery button shares the full-width centered avatar column');
@@ -1734,6 +1765,7 @@ await testCommunityRequests();
 await testMembership();
 await testChatTimeline();
 testWindowLayout();
+testBottomBarViews();
 testWorkspaceShortcuts();
 testThemeContrast();
 testWsFrames();

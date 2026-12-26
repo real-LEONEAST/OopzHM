@@ -16,12 +16,15 @@ struct Account {
       WindowBackground({ color: getTheme(this.isDark).bg })
       Column() {
         Column() {
-          AccountPanel()
+          AccountPanel({ bottomBarVisible: this.safeArea.keyboard.bottom === 0 })
         }
         .width('100%')
         .layoutWeight(1)
-        .padding({ left: this.safeArea.contentLeft, right: this.safeArea.contentRight })
-        BottomBar({ active: 'account', showMiniBar: true })
+        .padding({ left: this.safeArea.contentLeft, right: this.safeArea.contentRight,
+          bottom: this.safeArea.keyboard.bottom > 0 ? this.safeArea.contentBottom : 0 })
+        if (this.safeArea.keyboard.bottom === 0) {
+          BottomBar({ active: 'account', showMiniBar: true })
+        }
       }
       .width('100%')
       .height('100%')

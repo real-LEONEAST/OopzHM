@@ -1,12 +1,14 @@
 import { bundleManager, common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AppStore, DEFAULT_MIC_GAIN, MAX_MIC_GAIN } from '../store/AppStore';
+import { BottomBarLayout } from '../common/LayoutBreakpoints';
 import { AppSpacing, getTheme } from '../common/Theme';
 import { openLegalPage } from '../common/LegalLinks';
 import { CONTACT_EMAIL, PRIVACY_POLICY_URL, USER_AGREEMENT_URL } from '../common/PrivacyPolicy';
 import { DEFAULT_VOICE_MODE, VoiceMode, voiceModeLabel } from '../common/VoiceMode';
 import { CHANNELS_SHORTCUT, MICROPHONE_SHORTCUT, SPEAKER_SHORTCUT } from '../common/WorkspaceShortcuts';
 import { PcTrayManager } from '../desktop/PcTrayManager';
+import { BottomBarFade } from './BottomBar';
 import { VoiceGainSlider } from './VoiceGainSlider';
 import { PageNotice } from './PageNotice';
 
@@ -16,6 +18,7 @@ const TAG = 'OopzAccount';
 export struct AccountPanel {
   @Prop embedded: boolean = false;
   @Prop settingsFirst: boolean = false;
+  @Prop bottomBarVisible: boolean = false;
   onClose: () => void = () => {};
   @StorageProp('oopzIsDark') private isDark: boolean = true;
   @StorageProp('oopzThemeMode') private themeMode: string = 'system';
@@ -468,7 +471,8 @@ export struct AccountPanel {
       }
       .width('100%')
       .constraintSize({ maxWidth: 620 })
-      .padding({ top: 20, bottom: 20, left: AppSpacing.page, right: AppSpacing.page })
+      .padding({ top: AppSpacing.page, bottom: this.bottomBarVisible ? BottomBarLayout.fadeHeight : AppSpacing.page,
+        left: AppSpacing.page, right: AppSpacing.page })
       .alignItems(HorizontalAlign.Start)
     }
     .width('100%')
@@ -480,6 +484,7 @@ export struct AccountPanel {
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
       this.accountScroll()
+      if (this.bottomBarVisible) { BottomBarFade() }
       if (!this.isPc && this.notice.length > 0) {
         PageNotice({ message: $notice, warning: false })
       }

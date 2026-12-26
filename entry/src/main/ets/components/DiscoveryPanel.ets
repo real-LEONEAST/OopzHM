@@ -1,4 +1,5 @@
 import { pasteboard } from '@kit.BasicServicesKit';
+import { BottomBarLayout } from '../common/LayoutBreakpoints';
 import { AppSpacing, DIALOG_SCRIM, getTheme } from '../common/Theme';
 import {
   AREA_KEYWORD_LIMIT, DiscoveryArea, DiscoveryGame, joinedArea
@@ -6,11 +7,13 @@ import {
 import { OopzArea, OopzCred } from '../oopz/OopzSession';
 import { parseInvite } from '../oopz/OopzInvite';
 import { AppStore } from '../store/AppStore';
+import { BottomBarFade } from './BottomBar';
 
 @Component
 export struct DiscoveryPanel {
   @Prop subscriptions: OopzArea[] = [];
   @Prop showTitle: boolean = true;
+  @Prop bottomBarVisible: boolean = false;
   @StorageProp('oopzIsDark') private isDark: boolean = true;
   onEnter: (area: DiscoveryArea) => Promise<void> = async () => {};
   onBackHandler: (handler: () => boolean) => void = () => {};
@@ -222,7 +225,7 @@ export struct DiscoveryPanel {
   @Builder
   private section(title: string, rows: DiscoveryArea[]) {
     if (rows.length > 0) {
-      Text(title).fontSize(16).fontWeight(FontWeight.Bold).fontColor(getTheme(this.isDark).text)
+      Text(title).width('100%').fontSize(16).fontWeight(FontWeight.Bold).fontColor(getTheme(this.isDark).text)
         .margin({ top: 8, bottom: 2 })
       ForEach(rows, (area: DiscoveryArea) => {
         Button({ type: ButtonType.Normal }) {
@@ -305,20 +308,6 @@ export struct DiscoveryPanel {
         if (this.directLookupOnly() || /^\d+$/.test(this.input.trim())) this.find();
         else if (!this.finding) this.schedule();
       })
-    if (parseInvite(this.input.trim()).invite) {
-      Button(this.finding ? '查找中…' : this.directLookupOnly() ? '查看邀请的域' : '按域 ID 查找')
-        .width('100%').height(38).enabled(!this.finding).borderRadius(10)
-        .backgroundColor(getTheme(this.isDark).accentSoft).fontColor(getTheme(this.isDark).accent)
-        .onClick(() => { this.find(); })
-    }
-    if (this.actionError && !this.preview) {
-      Text(this.actionError).fontSize(13).fontColor(getTheme(this.isDark).dangerForeground)
-    }
-    if (!this.directLookupOnly()) { this.resultsList() }
-  }
-
-  @Builder
-  private resultsList() {
     if (!this.input.trim() && this.games.length > 0) {
       Scroll() {
         Row({ space: 8 }) {
@@ -329,6 +318,25 @@ export struct DiscoveryPanel {
         }
       }.width('100%').align(Alignment.Start).scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
     }
+    // Keep lookup and retry actions reachable when RESIZE leaves a short viewport.
+    Scroll() {
+      Column({ space: 8 }) {
+        if (parseInvite(this.input.trim()).invite) {
+          Button(this.finding ? '查找中…' : this.directLookupOnly() ? '查看邀请的域' : '按域 ID 查找')
+            .width('100%').height(38).enabled(!this.finding).borderRadius(10)
+            .backgroundColor(getTheme(this.isDark).accentSoft).fontColor(getTheme(this.isDark).accent)
+            .onClick(() => { this.find(); })
+        }
+        if (this.actionError && !this.preview) {
+          Text(this.actionError).fontSize(13).fontColor(getTheme(this.isDark).dangerForeground)
+        }
+        if (!this.directLookupOnly()) { this.resultsList() }
+      }.width('100%').padding({ bottom: this.bottomBarVisible ? BottomBarLayout.fadeHeight : AppSpacing.card })
+    }.width('100%').layoutWeight(1).align(Alignment.Top)
+  }
+
+  @Builder
+  private resultsList() {
     if (this.loading) {
       LoadingProgress().width(32).height(32).color(getTheme(this.isDark).accent).margin({ top: 22 })
         .accessibilityText('正在加载域')
@@ -339,22 +347,16 @@ export struct DiscoveryPanel {
     } else if (this.input.trim() ? this.results.length === 0 : !this.lobby.length && !this.hot.length) {
       Text(this.input.trim() ? '没有匹配的域，试试其他关键词' : '这个分类暂无推荐域')
         .fontSize(14).fontColor(getTheme(this.isDark).textSecondary).margin({ top: 22 })
+    } else if (this.input.trim()) {
+      this.section('搜索结果', this.results)
     } else {
-      Scroll() {
-        Column({ space: 8 }) {
-          if (this.input.trim()) {
-            this.section('搜索结果', this.results)
-          } else {
-            this.section('组队大厅', this.lobby)
-            this.section('热门推荐', this.hot)
-          }
-        }.alignItems(HorizontalAlign.Start).width('100%').padding({ bottom: 16 })
-      }.width('100%').layoutWeight(1).align(Alignment.Top)
+      this.section('组队大厅', this.lobby)
+      this.section('热门推荐', this.hot)
     }
   }
 
   build() {
-    Stack() {
+    Stack({ alignContent: Alignment.Bottom }) {
       Column({ space: 10 }) {
         if (this.showTitle) {
           Row() {
@@ -365,6 +367,7 @@ export struct DiscoveryPanel {
       }.width('100%').height('100%').padding({ left: 14, right: 14, top: 10 })
         .constraintSize({ maxWidth: 740 }).enabled(!this.preview && !this.entering)
         .accessibilityLevel(this.preview ? 'no-hide-descendants' : 'auto')
+      if (this.bottomBarVisible) { BottomBarFade() }
       if (this.preview) this.previewCard(this.preview)
     }.width('100%').height('100%').backgroundColor(getTheme(this.isDark).bg)
   }
