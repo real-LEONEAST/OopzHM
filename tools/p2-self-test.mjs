@@ -1758,12 +1758,8 @@ function testWorkspaceShortcuts() {
 }
 
 function testThemeContrast() {
-  const { load } = runtime({ '@kit.ArkUI': {}, '@kit.BasicServicesKit': { deviceInfo: {} } }, {
-    canIUse: cap => cap === 'SystemCapability.ArkUI.ArkUI.Full',
-    Color: { Transparent: 'transparent' }, GradientDirection: { RightBottom: 7 }
-  });
-  const { getTheme, glassSurface, GlassSurfaceModifier, desktopCanvas, RoomCoverColors, MediaViewerColors } =
-    load('common/Theme');
+  const { load } = runtime({ '@kit.ArkUI': {}, '@kit.BasicServicesKit': { deviceInfo: {} } });
+  const { getTheme, glassSurface, RoomCoverColors, MediaViewerColors } = load('common/Theme');
   const luminance = (color) => color.slice(1).match(/../g).reduce((sum, byte, index) => {
     const srgb = Number.parseInt(byte, 16) / 255;
     const linear = srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
@@ -1783,42 +1779,12 @@ function testThemeContrast() {
   };
   for (const dark of [false, true]) {
     const theme = getTheme(dark);
-    for (const role of ['header', 'dock', 'popup']) {
-      // Keep the same host across changes to catch stale effects, edges or shadows.
-      const attrs = {};
-      const host = Object.fromEntries(['backgroundEffect', 'backgroundColor', 'borderWidth', 'borderColor', 'shadow']
-        .map(key => [key, value => { attrs[key] = value; }]));
-      for (const [enabled, blur] of [[false, true], [true, true], [false, true], [true, false]]) {
-        const surface = glassSurface(role, dark, enabled, { blur, systemMaterial: true });
-        new GlassSurfaceModifier(surface).applyNormalAttribute(host);
-        const active = enabled && blur;
-        assert.equal(attrs.backgroundColor, active ? theme.chromeGlass : theme.surfaceSolid);
-        assert.equal(attrs.borderColor, active ? theme.dockEdge : theme.border);
-        assert.equal(attrs.borderWidth, 1, 'no content shift when toggling');
-        if (active) {
-          assert.ok(attrs.backgroundEffect.radius > 0 && attrs.shadow.radius > 0);
-        } else {
-          assert.equal(surface.effect, undefined);
-          assert.equal(surface.shadow, undefined);
-          assert.equal(attrs.backgroundEffect.radius, 0);
-          assert.equal(attrs.backgroundEffect.saturation, 1);
-          assert.equal(attrs.shadow.radius, 0);
-          assert.equal(attrs.shadow.color, 'transparent');
-        }
-        for (const backdrop of ['#000000', '#FFFFFF', theme.rail, theme.tint, theme.bg]) {
-          const fill = active ? blend(attrs.backgroundColor, backdrop) : attrs.backgroundColor;
-          for (const fg of [theme.text, theme.textSecondary, theme.textMuted, theme.accent, theme.dangerForeground]) {
-            assert.ok(ratio(fg, fill) >= 4.5, `${role}: ${fg} on ${fill}`);
-          }
-          const capsule = glassSurface('selection', dark, enabled, { blur, systemMaterial: true });
-          assert.ok(ratio(theme.text, active ? blend(capsule.fill, fill) : capsule.fill) >= 4.5);
-        }
+    for (const fill of [theme.bg, theme.rail, theme.canvasTint, theme.surface, theme.surfaceSolid, theme.surfaceAlt]) {
+      assert.match(fill, /^#[0-9A-F]{6}$/, 'headers, sidebar, menus and return-to-call use opaque fills');
+      assert.ok(ratio(theme.borderSubtle, fill) < 2, 'no high-contrast separator against ' + fill);
+      for (const fg of [theme.text, theme.textSecondary, theme.textMuted, theme.accent, theme.dangerForeground]) {
+        assert.ok(ratio(fg, fill) >= 4.5, `${fg} on ${fill}`);
       }
-    }
-    for (const enabled of [false, true, false]) {
-      const stops = desktopCanvas(dark, enabled).colors;
-      assert.equal(new Set(stops.map(([color]) => color)).size, enabled ? 3 : 1);
-      for (const [color] of stops) assert.ok(ratio(theme.textMuted, color) >= 4.5, 'sidebar caption contrast');
     }
     for (const [enabled, blur] of [[true, true], [false, true], [true, false], [false, false]]) {
       const surface = role => glassSurface(role, dark, enabled, { blur, systemMaterial: true });
@@ -1830,14 +1796,17 @@ function testThemeContrast() {
           assert.equal(base.fill, theme.dockGlass);
           assert.equal(base.effect.radius, 22);
           assert.equal(base.effect.saturation, 1.15);
+          assert.equal(base.border.width, 0.75);
           assert.equal(base.border.color, theme.dockEdge);
           assert.equal(base.shadow.color, theme.shadowColor);
           assert.equal(selection.fill, theme.dockSelection);
+          assert.equal(selection.border.width, 0.5);
           assert.equal(selection.border.color, theme.dockSelectionEdge);
         } else {
           assert.equal(base.fill, theme.surfaceSolid);
           assert.equal(base.effect, undefined);
           assert.equal(base.shadow, undefined);
+          assert.equal(base.border.width, 1);
           assert.equal(base.border.color, theme.border);
           assert.equal(selection.fill, theme.accentSoft);
           assert.equal(selection.border.width, 0);
@@ -1846,6 +1815,10 @@ function testThemeContrast() {
         for (const backdrop of ['#000000', '#FFFFFF', '#FF0055', '#00FF00', '#0055FF', theme.surface]) {
           const fill = enabled && blur ? blend(base.fill, backdrop) : base.fill;
           const selected = enabled && blur ? blend(selection.fill, fill) : selection.fill;
+          if (enabled && blur) {
+            const edge = blend(base.border.color, fill);
+            assert.ok(ratio(edge, fill) < 2.4, 'soft capsule edge over ' + backdrop);
+          }
           // While the highlight slides either label can be over either surface.
           for (const color of [fill, selected]) {
             assert.ok(ratio(theme.text, color) >= 4.5, 'dock label over ' + backdrop);

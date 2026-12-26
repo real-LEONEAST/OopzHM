@@ -28,7 +28,6 @@ export interface ThemePalette {
   warnSoft: string;
   shadowColor: string;
   dockGlass: string;
-  chromeGlass: string;
   dockEdge: string;
   dockAccent: string;
   dockSelection: string;
@@ -61,8 +60,7 @@ export const DARK_THEME: ThemePalette = {
   warnSoft: '#3F3428',
   shadowColor: '#42000000',
   dockGlass: '#B821272C',
-  chromeGlass: '#E621272C',
-  dockEdge: '#52FFFFFF',
+  dockEdge: '#40FFFFFF',
   dockAccent: '#BEF6E3',
   dockSelection: '#9922574B',
   dockSelectionEdge: '#42BAFFEA',
@@ -94,7 +92,6 @@ export const LIGHT_THEME: ThemePalette = {
   warnSoft: '#F5EADB',
   shadowColor: '#1A0F172A',
   dockGlass: '#C2FFFFFF',
-  chromeGlass: '#E6FFFFFF',
   dockEdge: '#EDFFFFFF',
   dockAccent: '#095043',
   dockSelection: '#B3C0E9DC',
@@ -150,17 +147,7 @@ export const GLASS_CAPS: GlassCapabilities = {
   systemMaterial: supportsHarmonyVersion('26.0.0', ARK_UI_FULL)
 };
 
-export function desktopCanvas(isDark: boolean, enabled: boolean): LinearGradientOptions {
-  const theme = getTheme(isDark);
-  const layered = enabled && GLASS_CAPS.blur;
-  return {
-    direction: GradientDirection.RightBottom,
-    colors: [[layered ? theme.rail : theme.canvasTint, 0], [theme.canvasTint, 0.45],
-      [layered ? theme.tint : theme.canvasTint, 1]]
-  };
-}
-
-export type GlassRole = 'floatingBar' | 'miniBar' | 'selection' | 'header' | 'dock' | 'popup';
+export type GlassRole = 'floatingBar' | 'miniBar' | 'selection';
 
 export interface GlassSurface {
   fill: string;
@@ -182,15 +169,6 @@ export function glassSurface(role: GlassRole, isDark: boolean, enabled: boolean,
   if (selection) {
     return { fill: theme.dockSelection, border: { width: 0.5, color: theme.dockSelectionEdge } };
   }
-  // Small captions and menu actions need a denser tint even over bright artwork.
-  if (role === 'header' || role === 'dock' || role === 'popup') {
-    return {
-      fill: theme.chromeGlass,
-      border: { width: 1, color: theme.dockEdge },
-      effect: { radius: role === 'popup' ? 22 : 16, saturation: 1.15 },
-      shadow: { radius: role === 'popup' ? 16 : 8, color: theme.shadowColor, offsetY: 3, fill: false }
-    };
-  }
   return {
     fill: theme.dockGlass,
     border: { width: 0.75, color: theme.dockEdge },
@@ -199,102 +177,52 @@ export function glassSurface(role: GlassRole, isDark: boolean, enabled: boolean,
   };
 }
 
-// Intrinsic-height hosts (wrapping controls, menus and the system caption) own
-// their background. Changing the material must not remount their focused children.
-export class GlassSurfaceModifier implements AttributeModifier<CommonAttribute> {
-  private readonly surface?: GlassSurface;
-  private readonly edges?: EdgeWidths;
-
-  constructor(surface?: GlassSurface, edges?: EdgeWidths) {
-    this.surface = surface;
-    this.edges = edges;
-  }
-
-  applyNormalAttribute(instance: CommonAttribute): void {
-    const surface = this.surface;
-    if (surface === undefined) return;
-    if (GLASS_CAPS.blur) {
-      // API 13–17 require explicit defaults instead of backgroundEffect(undefined).
-      instance.backgroundEffect(surface.effect ?? { radius: 0, saturation: 1 });
-    }
-    instance.backgroundColor(surface.fill);
-    // Preserve the host's corner radius and the native caption's content bounds.
-    instance.borderWidth(this.edges ?? surface.border.width ?? 0);
-    instance.borderColor(surface.border.color ?? Color.Transparent);
-    instance.shadow(surface.shadow ?? { radius: 0, color: Color.Transparent });
-  }
-}
-
-type NativeMaterialStyle = 'thick' | 'default';
 type NativeDialogOptions = AlertDialogParamWithConfirm | AlertDialogParamWithButtons;
 
-let popupMaterial: uiMaterial.Material | undefined;
-
-export function nativePopupMaterial(enabled: boolean, style: NativeMaterialStyle = 'thick'): uiMaterial.Material | undefined {
+// Only BottomBar follows the glass preference. Opt other native surfaces out of
+// the app-wide UIMaterial preset even when the navigation capsule is translucent.
+export function emptyMaterial(): uiMaterial.Material | undefined {
   if (!GLASS_CAPS.systemMaterial) return undefined;
   try {
-    // With UIMaterial.state=enable, omitting the override can leave global material active.
-    if (!enabled) return uiMaterial.Material.empty;
-    if (style === 'default') return undefined;
-    if (popupMaterial !== undefined) return popupMaterial;
-    if (uiMaterial.isImmersiveMaterialSupported()) {
-      popupMaterial = new uiMaterial.ImmersiveMaterial({ style: uiMaterial.ImmersiveStyle.THICK });
-    }
+    return uiMaterial.Material.empty;
   } catch {
     return undefined;
   }
-  return popupMaterial;
 }
 
 // Keep the API 26 attribute call itself off older Toggle and Slider implementations.
-export class GlassControlModifier implements AttributeModifier<ToggleAttribute | SliderAttribute> {
-  private readonly enabled: boolean;
-
-  constructor(enabled: boolean) {
-    this.enabled = enabled;
-  }
-
+export class SolidControlModifier implements AttributeModifier<ToggleAttribute | SliderAttribute> {
   applyNormalAttribute(instance: ToggleAttribute | SliderAttribute): void {
     if (!GLASS_CAPS.systemMaterial || typeof instance.systemMaterial !== 'function') return;
     if (deviceInfo.apiAvailable('26.0.0')) {
-      // A Slider needs an explicit material to re-enable its preset after Material.empty.
-      instance.systemMaterial(nativePopupMaterial(this.enabled));
+      instance.systemMaterial(emptyMaterial());
     }
   }
 }
 
-export function nativeMenuOptions(isDark: boolean, enabled: boolean, onDisappear?: () => void,
-  style: NativeMaterialStyle | 'popup' = 'default'): MenuOptions {
-  const material = nativePopupMaterial(enabled, style === 'popup' ? 'thick' : style);
-  // Domain and channel menus can use ArkUI blur before API 26. The device
-  // picker keeps its solid fallback when native immersive material is absent.
-  const fallback = !enabled || (style !== 'default' && material === undefined)
-    ? glassSurface('popup', isDark, enabled && style === 'popup') : undefined;
+export function nativeMenuOptions(isDark: boolean, onDisappear?: () => void): MenuOptions {
   return {
-    systemMaterial: material,
-    backgroundColor: fallback?.fill,
-    backgroundBlurStyle: fallback === undefined ? undefined :
-      (fallback.effect === undefined ? BlurStyle.NONE : BlurStyle.COMPONENT_THICK),
+    systemMaterial: emptyMaterial(),
+    backgroundColor: getTheme(isDark).surfaceSolid,
+    backgroundBlurStyle: BlurStyle.NONE,
     onDisappear: onDisappear
   };
 }
 
-export function nativeDialogOptions(isDark: boolean, enabled: boolean, options: NativeDialogOptions): NativeDialogOptions {
-  if (enabled) return options;
+export function nativeDialogOptions(isDark: boolean, options: NativeDialogOptions): NativeDialogOptions {
   options.backgroundColor = getTheme(isDark).surfaceSolid;
   options.backgroundBlurStyle = BlurStyle.NONE;
   if (!GLASS_CAPS.systemMaterial) return options;
   if (deviceInfo.apiAvailable('26.0.0')) {
-    options.systemMaterial = nativePopupMaterial(false);
+    options.systemMaterial = emptyMaterial();
   }
   return options;
 }
 
-export function nativeToastOptions(message: string, isDark: boolean, enabled: boolean): promptAction.ShowToastOptions {
-  if (enabled) return { message: message };
+export function nativeToastOptions(message: string, isDark: boolean): promptAction.ShowToastOptions {
   return {
     message: message,
-    systemMaterial: nativePopupMaterial(false),
+    systemMaterial: emptyMaterial(),
     backgroundColor: getTheme(isDark).surfaceSolid,
     textColor: getTheme(isDark).text,
     backgroundBlurStyle: BlurStyle.NONE

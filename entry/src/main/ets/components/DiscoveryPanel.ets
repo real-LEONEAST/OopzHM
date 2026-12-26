@@ -1,5 +1,5 @@
 import { pasteboard } from '@kit.BasicServicesKit';
-import { AppSpacing, DIALOG_SCRIM, getTheme, glassSurface, GlassSurfaceModifier } from '../common/Theme';
+import { AppSpacing, DIALOG_SCRIM, getTheme } from '../common/Theme';
 import {
   AREA_KEYWORD_LIMIT, DiscoveryArea, DiscoveryGame, joinedArea
 } from '../oopz/OopzDiscovery';
@@ -13,8 +13,6 @@ export struct DiscoveryPanel {
   @Prop showTitle: boolean = true;
   @Prop bottomInset: number = 0;
   @StorageProp('oopzIsDark') private isDark: boolean = true;
-  @StorageProp('oopzGlassEnabled') private glassEnabled: boolean = true;
-  @StorageProp('oopzIsPc') private isPc: boolean = false;
   onEnter: (area: DiscoveryArea) => Promise<void> = async () => {};
   onBackHandler: (handler: () => boolean) => void = () => {};
   private readonly store: AppStore = AppStore.get();
@@ -292,7 +290,7 @@ export struct DiscoveryPanel {
             .onClick(() => { this.enter(area); })
         }.width('100%').alignItems(HorizontalAlign.Start).padding(18)
       }.width('90%').constraintSize({ maxWidth: 440, maxHeight: '92%' }).borderRadius(18)
-        .attributeModifier(new GlassSurfaceModifier(glassSurface('popup', this.isDark, this.glassEnabled)))
+        .backgroundColor(getTheme(this.isDark).surfaceSolid)
     }.width('100%').height('100%').padding({ bottom: this.bottomInset })
       .hitTestBehavior(HitTestMode.None)
   }
@@ -360,9 +358,7 @@ export struct DiscoveryPanel {
         if (this.showTitle) {
           Row() {
             Text('发现域').fontSize(19).fontWeight(FontWeight.Bold).fontColor(getTheme(this.isDark).text).layoutWeight(1)
-          }.width('100%').padding(this.isPc ? 0 : 8).borderRadius(AppSpacing.radius)
-            .attributeModifier(new GlassSurfaceModifier(this.isPc ? undefined :
-              glassSurface('header', this.isDark, this.glassEnabled)))
+          }.width('100%')
         }
         this.browse()
       }.width('100%').height('100%').padding({ left: 14, right: 14, top: 10 })

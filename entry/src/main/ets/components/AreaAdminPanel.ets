@@ -27,7 +27,6 @@ export struct AreaAdminPanel {
   onStructureChanged: (areaId: string) => void = () => {};
 
   @StorageProp('oopzIsDark') private isDark: boolean = true;
-  @StorageProp('oopzGlassEnabled') private glassEnabled: boolean = true;
   @StorageProp('oopzInCall') private inCall: boolean = false;
   @StorageProp('oopzCallAreaId') private callAreaId: string = '';
   @StorageProp('oopzCallChannelId') private callChannelId: string = '';
@@ -230,7 +229,7 @@ export struct AreaAdminPanel {
     const count = channel === undefined && group.channels.length > 0 ? `该分组包含 ${group.channels.length} 个频道。` : '';
     const expected: DeleteSnapshot = { name: name,
       channelIds: channel === undefined ? group.channels.map((item: OopzVoiceChannel): string => item.channelId) : [] };
-    this.getUIContext().showAlertDialog(nativeDialogOptions(this.isDark, this.glassEnabled, {
+    this.getUIContext().showAlertDialog(nativeDialogOptions(this.isDark, {
       title: `删除${label}`, message: `${count}确认删除「${name}」？`,
       primaryButton: { value: '取消', action: () => {} },
       secondaryButton: { value: '删除', fontColor: getTheme(this.isDark).dangerForeground, action: () => {
@@ -388,7 +387,7 @@ export struct AreaAdminPanel {
           Button('更多 ···').fontSize(12).height(32).borderRadius(8).backgroundColor(getTheme(this.isDark).surfaceAlt)
             .fontColor(getTheme(this.isDark).text).enabled(!this.busy)
             .accessibilityText(`管理分组${group.name}`)
-            .bindMenu(this.groupMenu(group), nativeMenuOptions(this.isDark, this.glassEnabled))
+            .bindMenu(this.groupMenu(group), nativeMenuOptions(this.isDark))
         }
       }.height(50).width('100%')
       ForEach(group.channels, (channel: OopzVoiceChannel) => {
@@ -400,7 +399,7 @@ export struct AreaAdminPanel {
           if (this.permits('editChannel') && (channel.type === 'TEXT' || channel.type === 'VOICE' || channel.type === 'AUDIO')) {
             Button('操作').fontSize(12).height(32).backgroundColor(Color.Transparent).fontColor(getTheme(this.isDark).accent)
               .enabled(!this.busy).accessibilityText(`${channel.name}频道操作`)
-              .bindMenu(this.channelMenu(group, channel), nativeMenuOptions(this.isDark, this.glassEnabled))
+              .bindMenu(this.channelMenu(group, channel), nativeMenuOptions(this.isDark))
           }
         }.width('100%').height(44).border({ width: { top: 1 }, color: getTheme(this.isDark).borderSubtle })
       }, (channel: OopzVoiceChannel) => channel.channelId)

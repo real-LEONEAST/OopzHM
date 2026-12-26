@@ -35,7 +35,6 @@ import {
   ChatImageDraft, discardChatImage, pasteChatImage, pickChatImage, prepareChatImageFromUri
 } from '../components/ChatImagePicker';
 import { ChatImagePreview } from '../components/ChatImagePreview';
-import { glassBackdrop } from '../components/GlassBackdrop';
 import { LoginForm } from '../components/LoginForm';
 import { PageNotice } from '../components/PageNotice';
 import { StartupCover } from '../components/StartupCover';
@@ -54,8 +53,7 @@ import type { MessageSearchResult } from '../oopz/MessageSearch';
 import { extractDroppedImageCandidates, FILE_URI_UTD, filterDroppedImages } from '../common/DropImageHelper';
 import { BottomBarLayout, MOBILE_DOMAIN_RAIL_WIDTH, resolveWindowLayout, WindowLayout } from '../common/LayoutBreakpoints';
 import {
-  AppSpacing, desktopCanvas, getTheme, glassSurface, GlassSurfaceModifier, nativeDialogOptions, nativeMenuOptions,
-  nativeToastOptions, RoomCoverColors
+  AppSpacing, getTheme, nativeDialogOptions, nativeMenuOptions, nativeToastOptions, RoomCoverColors
 } from '../common/Theme';
 import { windowSafeArea, WindowSafeAreaState } from '../common/WindowSafeArea';
 import { isContextMenuKey, WorkspaceShortcutKeys } from '../common/WorkspaceShortcuts';
@@ -244,7 +242,6 @@ struct NativeVoice {
   @State private showMicGain: boolean = false;
 
   @StorageProp('oopzIsDark') private isDark: boolean = true;
-  @StorageProp('oopzGlassEnabled') private glassEnabled: boolean = true;
   @StorageProp('oopzIsPc') private isPc: boolean = false;
   @StorageProp('oopzHandGrip') private handGrip: string = 'center';
   @StorageProp('oopzWindowSafeArea') @Watch('onWindowGeometryChange')
@@ -1698,7 +1695,7 @@ struct NativeVoice {
   private showChatError(message: string): void {
     if (this.isPc || this.mobilePane === 'discover') {
       try {
-        this.getUIContext().getPromptAction().showToast(nativeToastOptions(message, this.isDark, this.glassEnabled));
+        this.getUIContext().getPromptAction().showToast(nativeToastOptions(message, this.isDark));
         return;
       } catch {
         // Fall back to the desktop inline error if the prompt window isn't available.
@@ -1992,7 +1989,7 @@ struct NativeVoice {
       if (snapshot.notice && snapshot.notice !== '正在切换语音频道') {
         try {
           this.getUIContext().getPromptAction().showToast(
-            nativeToastOptions(snapshot.notice, this.isDark, this.glassEnabled));
+            nativeToastOptions(snapshot.notice, this.isDark));
         } catch {
           // The system may have already closed the source window. Keep the inline notice below.
         }
@@ -2162,6 +2159,7 @@ struct NativeVoice {
     .height('100%')
     .alignItems(HorizontalAlign.Center)
     .padding({ top: this.layout.compactHeight ? 4 : 10, bottom: this.layout.compactHeight ? 4 : 12 })
+    .backgroundColor(getTheme(this.isDark).rail)
     .border({ width: { right: 1 }, color: getTheme(this.isDark).borderSubtle })
   }
 
@@ -2173,7 +2171,7 @@ struct NativeVoice {
     try {
       const link = await this.store.session.generateInvite(area.areaId);
       if (!this.activePage || this.store.session.getCred() !== cred || this.selectedAreaId !== area.areaId) return;
-      this.getUIContext().showAlertDialog(nativeDialogOptions(this.isDark, this.glassEnabled, {
+      this.getUIContext().showAlertDialog(nativeDialogOptions(this.isDark, {
         title: '邀请其他人', message: '邀请加入「' + area.name + '」\n' + link,
         primaryButton: { value: '关闭', action: () => {} },
         secondaryButton: { value: '复制链接', action: () => {
@@ -2201,7 +2199,7 @@ struct NativeVoice {
       this.showChatError('请先结束该域的语音通话');
       return;
     }
-    this.getUIContext().showAlertDialog(nativeDialogOptions(this.isDark, this.glassEnabled, {
+    this.getUIContext().showAlertDialog(nativeDialogOptions(this.isDark, {
       title: '退出域', message: '确认退出「' + area.name + '」？该域的草稿和未读记录将被清除。',
       primaryButton: { value: '取消', action: () => {} },
       secondaryButton: { value: '退出域', fontColor: getTheme(this.isDark).dangerForeground, action: () => {
@@ -2348,9 +2346,9 @@ struct NativeVoice {
       }
     })
     .bindContextMenu(this.channelMenuId === ch.channelId, this.channelContextMenu(ch),
-      nativeMenuOptions(this.isDark, this.glassEnabled, () => {
+      nativeMenuOptions(this.isDark, () => {
         if (this.channelMenuId === ch.channelId) this.channelMenuId = '';
-      }, 'popup'))
+      }))
   }
 
   private closeAreaAdmin(): void {
@@ -2421,7 +2419,7 @@ struct NativeVoice {
       .hoverEffect(HoverEffect.Highlight)
       .onClick(() => { this.domainMenuOpen = !this.domainMenuOpen; })
       .bindMenu(this.domainMenuOpen, this.domainMenu,
-        nativeMenuOptions(this.isDark, this.glassEnabled, () => { this.domainMenuOpen = false; }, 'popup'))
+        nativeMenuOptions(this.isDark, () => { this.domainMenuOpen = false; }))
     }
   }
 
@@ -2487,6 +2485,7 @@ struct NativeVoice {
     .padding({ left: 8, right: 8, top: this.layout.compactHeight ? 3 : 8,
       bottom: this.layout.compactHeight ? 4 : 10 })
     .alignItems(HorizontalAlign.Start)
+    .backgroundColor(getTheme(this.isDark).canvasTint)
   }
 
   @Builder
@@ -2512,10 +2511,7 @@ struct NativeVoice {
     .constraintSize({ maxWidth: this.isPc && !dock ? 104 : '100%' })
     .height(dock && !this.layout.compactHeight ? 30 : 26)
     .padding({ left: 6, right: 6 })
-    // The caption already samples the background. Tint the capsule without a second blur.
-    .backgroundColor(Color.Transparent)
-    .attributeModifier(new GlassSurfaceModifier(dock ? undefined :
-      glassSurface('selection', this.isDark, this.glassEnabled)))
+    .backgroundColor(dock ? Color.Transparent : getTheme(this.isDark).surfaceAlt)
     .accessibilityText('返回当前通话，' + (this.activeCallName || this.callTitle) + '，' + this.callStateText())
     .hoverEffect(HoverEffect.Highlight)
     .onClick(() => { this.jumpToActiveRoom(); })
@@ -2558,7 +2554,7 @@ struct NativeVoice {
     }
     .width('100%')
     .padding({ left: 8, right: 8, top: 3, bottom: this.layout.compactHeight ? 3 : 6 })
-    .attributeModifier(new GlassSurfaceModifier(glassSurface('dock', this.isDark, this.glassEnabled), { top: 1 }))
+    .border({ width: { top: 1 }, color: getTheme(this.isDark).borderSubtle })
   }
 
   @Builder
@@ -2595,19 +2591,6 @@ struct NativeVoice {
 
   @Builder
   private headerBar($$: MobileShellView) {
-    Stack() {
-      glassBackdrop({ surface: glassSurface('header', this.isDark, this.glassEnabled), radius: 0 })
-      this.headerContent({ pane: $$.pane })
-    }
-    .width('100%').height(50)
-    .linearGradient({ direction: GradientDirection.Bottom, colors: [
-      [getTheme(this.isDark).tint, 0], [getTheme(this.isDark).bg, 1]
-    ] })
-    .zIndex(1)
-  }
-
-  @Builder
-  private headerContent($$: MobileShellView) {
     Row({ space: 9 }) {
       if (($$.pane === 'room' || ($$.pane === 'discover' && this.areas.length > 0)) && !this.layout.splitChannels) {
         Button({ type: ButtonType.Normal }) {
@@ -2650,6 +2633,7 @@ struct NativeVoice {
       top: 6,
       bottom: 6
     })
+    .backgroundColor(getTheme(this.isDark).bg)
   }
 
   @Builder
@@ -2950,7 +2934,8 @@ struct NativeVoice {
     .width('100%')
     .padding({ left: 14, right: 14, top: this.layout.compactChat ? 2 : 10, bottom: this.layout.compactChat ? 2 : 10 })
     .borderRadius(16)
-    .attributeModifier(new GlassSurfaceModifier(glassSurface('header', this.isDark, this.glassEnabled && !this.isPc)))
+    .backgroundColor(getTheme(this.isDark).surface)
+    .border({ width: 1, color: getTheme(this.isDark).borderSubtle })
   }
 
   @Builder
@@ -3611,6 +3596,7 @@ struct NativeVoice {
               this.sidebarVoiceDock()
             }
           }
+          .backgroundColor(getTheme(this.isDark).canvasTint)
           .width(this.layout.channelPaneWidth)
           .height('100%')
           .border({ width: { right: 1 }, color: getTheme(this.isDark).borderSubtle })
@@ -3639,8 +3625,6 @@ struct NativeVoice {
         }
         .height('100%')
         .layoutWeight(1)
-        .backgroundColor(!this.layout.splitChannels && this.desktopPane === 'room' && this.mobilePane === 'channels'
-          ? Color.Transparent : getTheme(this.isDark).bg)
       }
       .width('100%')
       .layoutWeight(1)
@@ -3648,7 +3632,7 @@ struct NativeVoice {
     .width('100%')
     .height('100%')
     .padding({ bottom: this.safeArea.contentBottom })
-    .linearGradient(desktopCanvas(this.isDark, this.glassEnabled))
+    .backgroundColor(getTheme(this.isDark).bg)
     .onAppear(() => { windowSafeArea.setMergedCaption(true); })
   }
 

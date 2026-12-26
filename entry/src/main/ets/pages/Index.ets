@@ -39,7 +39,6 @@ class WebMicrophoneObserver implements AttributeModifier<WebAttribute> {
 @Component
 struct Index {
   @StorageProp('oopzIsDark') private isDark: boolean = true;
-  @StorageProp('oopzGlassEnabled') private glassEnabled: boolean = true;
   @StorageProp('oopzIndexLab') localLab: boolean = false;
   @StorageProp('oopzWebLabQuiet') quietLab: boolean = false;
   @State private webReady: boolean = false;
@@ -637,7 +636,7 @@ struct Index {
 
   private showStatus(): void {
     const lines = [this.webNotice, this.webDiagnostic, this.taskNotice, this.micNotice].filter((line: string) => line.length > 0);
-    this.getUIContext().showAlertDialog(nativeDialogOptions(this.isDark, this.glassEnabled, {
+    this.getUIContext().showAlertDialog(nativeDialogOptions(this.isDark, {
       title: '测试状态', message: lines.join('\n')
     }));
   }
@@ -665,7 +664,7 @@ struct Index {
             .fontSize(13)
             .fontColor(getTheme(this.isDark).text)
             .backgroundColor(getTheme(this.isDark).surfaceAlt)
-            .bindMenu(this.displayMenu(), nativeMenuOptions(this.isDark, this.glassEnabled))
+            .bindMenu(this.displayMenu(), nativeMenuOptions(this.isDark))
           Button('原生语音')
             .height(30)
             .fontSize(13)

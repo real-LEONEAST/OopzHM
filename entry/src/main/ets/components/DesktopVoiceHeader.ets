@@ -1,4 +1,4 @@
-import { getTheme, glassSurface, GlassSurfaceModifier } from '../common/Theme';
+import { getTheme } from '../common/Theme';
 import { DESKTOP_CAPTION_HEIGHT, WindowSafeAreaState } from '../common/WindowSafeArea';
 import { PcTrayManager } from '../desktop/PcTrayManager';
 
@@ -11,7 +11,6 @@ export struct DesktopVoiceHeader {
   @Prop showBack: boolean = false;
   @Prop compactWidth: boolean = false;
   @StorageProp('oopzIsDark') private isDark: boolean = true;
-  @StorageProp('oopzGlassEnabled') private glassEnabled: boolean = true;
   @StorageProp('oopzWindowSafeArea') private safeArea: WindowSafeAreaState = new WindowSafeAreaState();
   @BuilderParam actions: () => void = this.emptyActions;
   onBack: () => void = () => {};
@@ -73,6 +72,7 @@ export struct DesktopVoiceHeader {
         top: this.desktopHeaderTopPadding(), bottom: 3 })
     }
     .width('100%')
-    .attributeModifier(new GlassSurfaceModifier(glassSurface('header', this.isDark, this.glassEnabled), { bottom: 1 }))
+    .backgroundColor(getTheme(this.isDark).surfaceSolid)
+    .border({ width: { bottom: 1 }, color: getTheme(this.isDark).borderSubtle })
   }
 }

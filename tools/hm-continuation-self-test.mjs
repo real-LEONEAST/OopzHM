@@ -348,23 +348,14 @@ async function testFirstPaintPreferences() {
 async function testDesktopWindowTheme() {
   const deviceInfo = { deviceType: '2in1', sdkApiVersion: 13 };
   const caps = new Set(['SystemCapability.Window.SessionManager']);
-  const modes = [], reports = [];
-  let probes = 0, bars = 0, failed = false;
-  let types = [100];
-  const hdsMaterial = {
-    MaterialType: { IMMERSIVE: 101 },
-    getSystemMaterialTypes() {
-      probes++;
-      if (failed) throw Error('material unavailable');
-      return types;
-    }
-  };
-  const { load } = runtime({
+  const modes = [], backgrounds = [];
+  let bars = 0;
+  const { load, storage } = runtime({
     '@kit.AbilityKit': { UIAbility: class {}, ConfigurationConstant: {
       ColorMode: { COLOR_MODE_DARK: 0, COLOR_MODE_LIGHT: 1 }
     } },
-    '@kit.ArkUI': {}, '@kit.BasicServicesKit': { deviceInfo }, '@kit.UIDesignKit': { hdsMaterial },
-    '@kit.PerformanceAnalysisKit': { hilog: { ...logger.hilog, info: (...args) => reports.push(args.at(-1)) } },
+    '@kit.ArkUI': {}, '@kit.BasicServicesKit': { deviceInfo },
+    '@kit.PerformanceAnalysisKit': logger,
     'common/BuildFlags': {}, 'common/WindowSafeArea': { windowSafeArea: {
       refresh: nothing, systemBarProperties: () => ({})
     } },
@@ -375,7 +366,7 @@ async function testDesktopWindowTheme() {
   const ability = new Ability();
   const stage = { loadContent: async () => { assert.deepEqual(modes, [], 'no caption update before loadContent'); } };
   Object.assign(ability, { page: 'pages/Index', windowStage: stage, mainWindow: {
-    setWindowBackgroundColor: nothing,
+    setWindowBackgroundColor: color => backgrounds.push(color),
     setDecorButtonStyle: style => modes.push(plain(style)),
     setWindowSystemBarProperties: async () => { bars++; }
   } });
@@ -386,36 +377,25 @@ async function testDesktopWindowTheme() {
   ability.applyWindowTheme(false);
   caps.add('SystemCapability.Window.SessionManager');
   ability.contentLoaded = false;
+  backgrounds.length = 0;
+  storage.set('oopzGlassEnabled', false);
   await ability.loadWindowContent(stage, { loadUiPrefs: nothing });
   ability.applyWindowTheme(false);
+  storage.set('oopzGlassEnabled', true);
+  ability.applyWindowTheme(false);
   ability.applyWindowTheme(true);
-  assert.deepEqual(modes, [{ colorMode: 0 }, { colorMode: 1 }, { colorMode: 0 }]);
+  assert.deepEqual(modes, [{ colorMode: 0 }, { colorMode: 1 }, { colorMode: 1 }, { colorMode: 0 }]);
+  const { getTheme } = load('common/Theme');
+  assert.deepEqual(backgrounds, [true, false, false, true].map(dark => getTheme(dark).bg),
+    'desktop background and caption buttons depend only on the theme');
   assert.equal(bars, 0);
   ability.mainWindow.setDecorButtonStyle = () => { throw { code: 801 }; };
   assert.doesNotThrow(() => ability.applyWindowTheme(false));
   deviceInfo.deviceType = 'tablet';
   ability.mainWindow.setDecorButtonStyle = () => modes.push('tablet');
   ability.applyWindowTheme(false);
-  assert.equal(modes.length, 3);
+  assert.equal(modes.length, 4);
   assert.equal(bars, 1);
-
-  deviceInfo.deviceType = '2in1';
-  const hds = 'SystemCapability.UIDesign.HDSComponent.Core';
-  caps.add(hds);
-  deviceInfo.sdkApiVersion = 22;
-  await ability.reportDesktopMaterial();
-  deviceInfo.sdkApiVersion = 23;
-  caps.delete(hds);
-  await ability.reportDesktopMaterial();
-  assert.equal(probes, 0, 'both API level and HDS Core are required');
-  caps.add(hds);
-  await ability.reportDesktopMaterial();
-  types = [100, 101];
-  await ability.reportDesktopMaterial();
-  failed = true;
-  await ability.reportDesktopMaterial();
-  assert.equal(probes, 3);
-  assert.deepEqual(reports, [0, 1], 'ADAPTIVE alone is insufficient and probe errors are non-fatal');
 }
 
 async function testContinuationLaunch() {
