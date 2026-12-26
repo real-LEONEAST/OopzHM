@@ -1,4 +1,4 @@
-import { getTheme } from '../common/Theme';
+import { getTheme, nativeDialogOptions } from '../common/Theme';
 import {
   canModerateMember, hasAreaPrivilege, OopzAreaDetail, OopzAreaMember, OopzAreaMemberDetail, OopzPrivilege
 } from '../oopz/OopzAreaAdmin';
@@ -36,6 +36,7 @@ export struct AreaMemberAdmin {
   @Prop @Watch('resetArea') areaId: string = '';
   @Prop areaDetail?: OopzAreaDetail = undefined;
   @Prop isDark: boolean = true;
+  @StorageProp('oopzGlassEnabled') private glassEnabled: boolean = true;
   onDetailNavigation: (opened: boolean, back: () => void) => void = () => {};
   @State private members: OopzAreaMember[] = [];
   @State private pageOffset: number = 0;
@@ -193,14 +194,14 @@ export struct AreaMemberAdmin {
     const self = this.store.session.getCred()?.personUid ?? '';
     const channel = action === MemberAction.KickVoice ? this.voiceChannel : undefined;
     const context = channel ? '频道：' + channel.name : '域：' + (this.areaDetail?.name || this.areaId);
-    this.getUIContext().showAlertDialog({
+    this.getUIContext().showAlertDialog(nativeDialogOptions(this.isDark, this.glassEnabled, {
       title: action,
       message: context + '\n成员：' + this.name(member.uid) + '\nUID：' + member.uid,
       primaryButton: { value: '取消', action: () => {} },
       secondaryButton: { value: '确认', action: () => {
         if (this.current(revision, area, self)) this.apply(action, member, channel);
       } }
-    });
+    }));
   }
 
   private async apply(action: MemberAction, member: OopzAreaMember, channel?: OopzVoiceChannel): Promise<void> {

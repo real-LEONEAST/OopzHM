@@ -27,6 +27,7 @@ const CHAT_EMOJIS: ChatEmoji[] = [
 @Component
 export struct ChatEmojiPicker {
   @Prop isDark: boolean = true;
+  @StorageProp('oopzGlassEnabled') private glassEnabled: boolean = true;
   @Prop fontReady: boolean = false;
   @Prop fontLoading: boolean = false;
   @Prop compactPalette: boolean = false;
@@ -91,14 +92,16 @@ export struct ChatEmojiPicker {
   }
 
   private popupOptions(): CustomPopupOptions {
-    const material = nativePopupMaterial();
+    const material = nativePopupMaterial(this.glassEnabled);
+    const solid = !this.glassEnabled || material === undefined;
     return {
       builder: () => { this.emojiPalette(); },
       placement: Placement.Top,
       enableArrow: false,
       focusable: false,
       systemMaterial: material,
-      popupColor: material === undefined ? getTheme(this.isDark).surfaceSolid : undefined,
+      popupColor: solid ? getTheme(this.isDark).surfaceSolid : undefined,
+      backgroundBlurStyle: solid ? BlurStyle.NONE : undefined,
       onStateChange: (event) => {
         if (!event.isVisible) this.isOpen = false;
       }

@@ -7,7 +7,7 @@ import { http } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { IS_MATE90_EMULATOR } from '../common/BuildFlags';
 import { supportsApi, supportsHarmonyVersion } from '../common/PlatformCompat';
-import { getTheme } from '../common/Theme';
+import { getTheme, nativeDialogOptions, nativeMenuOptions } from '../common/Theme';
 import { NativeWebMicrophone } from '../voice/NativeWebMicrophone';
 import { VoiceBackgroundTest, VoiceTaskState } from '../voice/VoiceBackgroundTest';
 import {
@@ -39,6 +39,7 @@ class WebMicrophoneObserver implements AttributeModifier<WebAttribute> {
 @Component
 struct Index {
   @StorageProp('oopzIsDark') private isDark: boolean = true;
+  @StorageProp('oopzGlassEnabled') private glassEnabled: boolean = true;
   @StorageProp('oopzIndexLab') localLab: boolean = false;
   @StorageProp('oopzWebLabQuiet') quietLab: boolean = false;
   @State private webReady: boolean = false;
@@ -636,7 +637,9 @@ struct Index {
 
   private showStatus(): void {
     const lines = [this.webNotice, this.webDiagnostic, this.taskNotice, this.micNotice].filter((line: string) => line.length > 0);
-    this.getUIContext().showAlertDialog({ title: '测试状态', message: lines.join('\n') });
+    this.getUIContext().showAlertDialog(nativeDialogOptions(this.isDark, this.glassEnabled, {
+      title: '测试状态', message: lines.join('\n')
+    }));
   }
 
   build() {
@@ -662,7 +665,7 @@ struct Index {
             .fontSize(13)
             .fontColor(getTheme(this.isDark).text)
             .backgroundColor(getTheme(this.isDark).surfaceAlt)
-            .bindMenu(this.displayMenu())
+            .bindMenu(this.displayMenu(), nativeMenuOptions(this.isDark, this.glassEnabled))
           Button('原生语音')
             .height(30)
             .fontSize(13)

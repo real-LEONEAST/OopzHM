@@ -1,5 +1,6 @@
-import { uiMaterial } from '@kit.ArkUI';
-import { supportsHarmonyVersion } from './PlatformCompat';
+import { promptAction, uiMaterial } from '@kit.ArkUI';
+import { deviceInfo } from '@kit.BasicServicesKit';
+import { hasSystemCapability, supportsHarmonyVersion } from './PlatformCompat';
 
 // Application colors for light and dark themes.
 export interface ThemePalette {
@@ -80,7 +81,7 @@ export const LIGHT_THEME: ThemePalette = {
   accentSoft: '#D8EAE4',
   accentText: '#FFFFFF',
   speaking: '#23794B',
-  speakingSoft: '#E0EEE3',
+  speakingSoft: '#E2F0E5',
   text: '#202628',
   textSecondary: '#4A5553',
   textMuted: '#596360',
@@ -133,12 +134,61 @@ export function resolveIsDark(mode: string, systemIsDark: boolean): boolean {
   return systemIsDark;
 }
 
+const ARK_UI_FULL = 'SystemCapability.ArkUI.ArkUI.Full';
+
+export interface GlassCapabilities {
+  blur: boolean;
+  systemMaterial: boolean;
+}
+
+// backgroundEffect (API 11) is available throughout the app's API 13+ range.
+export const GLASS_CAPS: GlassCapabilities = {
+  blur: hasSystemCapability(ARK_UI_FULL),
+  systemMaterial: supportsHarmonyVersion('26.0.0', ARK_UI_FULL)
+};
+
+export type GlassRole = 'floatingBar' | 'miniBar' | 'selection' | 'header' | 'dock' | 'popup';
+
+export interface GlassSurface {
+  fill: string;
+  border: BorderOptions;
+  effect?: BackgroundEffectOptions;
+  shadow?: ShadowOptions;
+}
+
+export function glassSurface(role: GlassRole, isDark: boolean, enabled: boolean,
+  caps: GlassCapabilities = GLASS_CAPS): GlassSurface {
+  const theme = getTheme(isDark);
+  const selection = role === 'selection';
+  if (!enabled || !caps.blur) {
+    return {
+      fill: selection ? theme.accentSoft : theme.surfaceSolid,
+      border: { width: selection ? 0 : 1, color: theme.border }
+    };
+  }
+  if (selection) {
+    return { fill: theme.dockSelection, border: { width: 0.5, color: theme.dockSelectionEdge } };
+  }
+  return {
+    fill: theme.dockGlass,
+    border: { width: 0.75, color: theme.dockEdge },
+    effect: { radius: 22, saturation: 1.15 },
+    shadow: { radius: 20, color: theme.shadowColor, offsetY: 5, fill: false }
+  };
+}
+
+type NativeMaterialStyle = 'thick' | 'default';
+type NativeDialogOptions = AlertDialogParamWithConfirm | AlertDialogParamWithButtons;
+
 let popupMaterial: uiMaterial.Material | undefined;
 
-export function nativePopupMaterial(): uiMaterial.Material | undefined {
-  if (popupMaterial !== undefined) return popupMaterial;
-  if (!supportsHarmonyVersion('26.0.0', 'SystemCapability.ArkUI.ArkUI.Full')) return undefined;
+export function nativePopupMaterial(enabled: boolean, style: NativeMaterialStyle = 'thick'): uiMaterial.Material | undefined {
+  if (!GLASS_CAPS.systemMaterial) return undefined;
   try {
+    // With UIMaterial.state=enable, omitting the override can leave global material active.
+    if (!enabled) return uiMaterial.Material.empty;
+    if (style === 'default') return undefined;
+    if (popupMaterial !== undefined) return popupMaterial;
     if (uiMaterial.isImmersiveMaterialSupported()) {
       popupMaterial = new uiMaterial.ImmersiveMaterial({ style: uiMaterial.ImmersiveStyle.THICK });
     }
@@ -146,6 +196,57 @@ export function nativePopupMaterial(): uiMaterial.Material | undefined {
     return undefined;
   }
   return popupMaterial;
+}
+
+// Keep the API 26 attribute call itself off older Toggle and Slider implementations.
+export class GlassControlModifier implements AttributeModifier<ToggleAttribute | SliderAttribute> {
+  private readonly enabled: boolean;
+
+  constructor(enabled: boolean) {
+    this.enabled = enabled;
+  }
+
+  applyNormalAttribute(instance: ToggleAttribute | SliderAttribute): void {
+    if (!GLASS_CAPS.systemMaterial || typeof instance.systemMaterial !== 'function') return;
+    if (deviceInfo.apiAvailable('26.0.0')) {
+      // A Slider needs an explicit material to re-enable its preset after Material.empty.
+      instance.systemMaterial(nativePopupMaterial(this.enabled));
+    }
+  }
+}
+
+export function nativeMenuOptions(isDark: boolean, enabled: boolean, onDisappear?: () => void,
+  style: NativeMaterialStyle = 'default'): MenuOptions {
+  const material = nativePopupMaterial(enabled, style);
+  const solid = !enabled || (style === 'thick' && material === undefined);
+  return {
+    systemMaterial: material,
+    backgroundColor: solid ? getTheme(isDark).surfaceSolid : undefined,
+    backgroundBlurStyle: solid ? BlurStyle.NONE : undefined,
+    onDisappear: onDisappear
+  };
+}
+
+export function nativeDialogOptions(isDark: boolean, enabled: boolean, options: NativeDialogOptions): NativeDialogOptions {
+  if (enabled) return options;
+  options.backgroundColor = getTheme(isDark).surfaceSolid;
+  options.backgroundBlurStyle = BlurStyle.NONE;
+  if (!GLASS_CAPS.systemMaterial) return options;
+  if (deviceInfo.apiAvailable('26.0.0')) {
+    options.systemMaterial = nativePopupMaterial(false);
+  }
+  return options;
+}
+
+export function nativeToastOptions(message: string, isDark: boolean, enabled: boolean): promptAction.ShowToastOptions {
+  if (enabled) return { message: message };
+  return {
+    message: message,
+    systemMaterial: nativePopupMaterial(false),
+    backgroundColor: getTheme(isDark).surfaceSolid,
+    textColor: getTheme(isDark).text,
+    backgroundBlurStyle: BlurStyle.NONE
+  };
 }
 
 export class AppSpacing {

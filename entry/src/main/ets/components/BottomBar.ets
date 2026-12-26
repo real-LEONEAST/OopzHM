@@ -1,8 +1,8 @@
 import { BottomBarLayout } from '../common/LayoutBreakpoints';
-import { hasSystemCapability } from '../common/PlatformCompat';
-import { AppSpacing, getTheme } from '../common/Theme';
+import { AppSpacing, getTheme, glassSurface } from '../common/Theme';
 import { WindowSafeAreaState } from '../common/WindowSafeArea';
 import { AppStore } from '../store/AppStore';
+import { glassBackdrop } from './GlassBackdrop';
 
 @Component
 export struct BottomBar {
@@ -16,7 +16,7 @@ export struct BottomBar {
   @StorageProp('oopzCallChannelName') private callChannelName: string = '';
   @StorageProp('oopzCallMuted') private callMuted: boolean = false;
   @StorageProp('oopzHandGrip') private handGrip: string = 'center';
-  private readonly canBlur: boolean = hasSystemCapability('SystemCapability.ArkUI.ArkUI.Full');
+  @StorageProp('oopzGlassEnabled') private glassEnabled: boolean = true;
   private gripLockSource?: string;
 
   aboutToDisappear(): void {
@@ -87,28 +87,6 @@ export struct BottomBar {
   }
 
   @Builder
-  private glass(height: number) {
-    // A custom Stack is outside the systemMaterial title/tab bar subtrees.
-    // Tint separately so the labels stay legible even without backdrop filtering.
-    if (this.canBlur) {
-      Row()
-        .width('100%').height(height)
-        .borderRadius(height / 2)
-        .backgroundEffect({ radius: 22, saturation: 1.15 })
-        .hitTestBehavior(HitTestMode.None)
-        .accessibilityLevel('no')
-    }
-    Row()
-      .width('100%').height(height)
-      .borderRadius(height / 2)
-      .backgroundColor(getTheme(this.isDark).dockGlass)
-      .border({ width: 0.75, color: getTheme(this.isDark).dockEdge })
-      .shadow({ radius: 20, color: getTheme(this.isDark).shadowColor, offsetY: 5, fill: false })
-      .hitTestBehavior(HitTestMode.None)
-      .accessibilityLevel('no')
-  }
-
-  @Builder
   private tabItem(label: string, key: string) {
     Column({ space: 2 }) {
       SymbolGlyph(key === 'voice' ? $r('sys.symbol.waveform') : $r('sys.symbol.person'))
@@ -130,7 +108,8 @@ export struct BottomBar {
   @Builder
   private miniCall() {
     Stack() {
-      this.glass(BottomBarLayout.miniCallHeight)
+      glassBackdrop({ surface: glassSurface('miniBar', this.isDark, this.glassEnabled),
+        radius: BottomBarLayout.miniCallHeight / 2 })
       Row({ space: 8 }) {
         Row()
           .width(8)
@@ -164,17 +143,18 @@ export struct BottomBar {
   @Builder
   private capsule() {
     Stack() {
-      this.glass(BottomBarLayout.capsuleHeight)
+      glassBackdrop({ surface: glassSurface('floatingBar', this.isDark, this.glassEnabled),
+        radius: BottomBarLayout.capsuleHeight / 2 })
       Stack() {
-        Row()
-          .width('50%').height(BottomBarLayout.tabHeight)
-          .borderRadius(BottomBarLayout.tabHeight / 2)
-          .backgroundColor(getTheme(this.isDark).dockSelection)
-          .border({ width: 0.5, color: getTheme(this.isDark).dockSelectionEdge })
-          .translate({ x: this.active === 'account' ? '50%' : '-50%' })
-          .animation({ duration: 210, curve: Curve.EaseOut })
-          .hitTestBehavior(HitTestMode.None)
-          .accessibilityLevel('no')
+        Stack() {
+          glassBackdrop({ surface: glassSurface('selection', this.isDark, this.glassEnabled),
+            radius: BottomBarLayout.tabHeight / 2 })
+        }
+        .width('50%').height(BottomBarLayout.tabHeight)
+        .translate({ x: this.active === 'account' ? '50%' : '-50%' })
+        .animation({ duration: 210, curve: Curve.EaseOut })
+        .hitTestBehavior(HitTestMode.None)
+        .accessibilityLevel('no')
       }
       .width('100%').padding(BottomBarLayout.tabPadding)
       .hitTestBehavior(HitTestMode.None)

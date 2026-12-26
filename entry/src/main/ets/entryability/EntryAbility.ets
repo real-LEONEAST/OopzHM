@@ -279,10 +279,10 @@ export default class EntryAbility extends UIAbility {
   }
 
   private async loadWindowContent(windowStage: window.WindowStage, store: AppStore): Promise<void> {
+    await store.loadUiPrefs(this.context);
+    if (this.windowStage !== windowStage) return;
     const nativePage = this.page === 'pages/NativeVoice';
     if (nativePage) {
-      await store.loadUiPrefs(this.context);
-      if (this.windowStage !== windowStage) return;
       const mainWindow = this.mainWindow;
       if (deviceInfo.deviceType === 'phone' && mainWindow !== undefined) {
         try {

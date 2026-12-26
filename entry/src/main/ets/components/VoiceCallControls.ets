@@ -3,7 +3,7 @@ import { AVCastPicker, AVInputCastPicker, AVCastPickerState, AVCastPickerStyle }
 import { LengthMetrics } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { supportsApi } from '../common/PlatformCompat';
-import { AppSpacing, getTheme, nativePopupMaterial } from '../common/Theme';
+import { AppSpacing, getTheme, nativeMenuOptions, nativePopupMaterial, nativeToastOptions } from '../common/Theme';
 import { AppStore } from '../store/AppStore';
 import { voiceDeviceName, VoiceRouteStatus } from '../voice/VoiceAudioRoute';
 import { CallState, VoiceSessionController } from '../voice/VoiceSessionController';
@@ -23,6 +23,7 @@ export struct VoiceCallControls {
   @Link mediaInputMenuOpen: boolean;
   @State private hoverHint: string = '';
   @StorageProp('oopzIsDark') private isDark: boolean = true;
+  @StorageProp('oopzGlassEnabled') private glassEnabled: boolean = true;
   @StorageProp('oopzIsPc') private isPc: boolean = false;
   private readonly voice = VoiceSessionController.get();
   private readonly store = AppStore.get();
@@ -42,6 +43,16 @@ export struct VoiceCallControls {
     if (hovering) {
       this.hintTimer = setTimeout(() => { this.hoverHint = label; }, 550);
     }
+  }
+
+  private hintOptions(message: string): PopupOptions {
+    return {
+      message: message,
+      placement: Placement.Top,
+      systemMaterial: nativePopupMaterial(this.glassEnabled, 'default'),
+      popupColor: this.glassEnabled ? undefined : getTheme(this.isDark).surfaceSolid,
+      backgroundBlurStyle: this.glassEnabled ? undefined : BlurStyle.NONE
+    };
   }
 
   @Builder
@@ -74,11 +85,14 @@ export struct VoiceCallControls {
 
   private async switchOutput(): Promise<void> {
     const message = await this.voice.switchBuiltInOutput();
-    if (!message) return;
+    if (message) this.showRouteNotice(message);
+  }
+
+  private showRouteNotice(message: string): void {
     try {
-      this.getUIContext().getPromptAction().showToast({ message: message });
+      this.getUIContext().getPromptAction().showToast(nativeToastOptions(message, this.isDark, this.glassEnabled));
     } catch {
-      hilog.debug(0x0, 'OopzAudioRoute', 'Output prompt unavailable');
+      hilog.debug(0x0, 'OopzAudioRoute', 'Route prompt unavailable');
     }
   }
 
@@ -147,8 +161,7 @@ export struct VoiceCallControls {
     .enabled(this.state === CallState.CONNECTED || this.state === CallState.RECONNECTING)
     .hoverEffect(HoverEffect.Highlight)
     .onHover((hovering: boolean) => { this.showHint(hovering, '扬声器'); })
-    .bindPopup(this.hoverHint === '扬声器', { message: this.speakerMuted ? '恢复播放' : '播放静音',
-      placement: Placement.Top })
+    .bindPopup(this.hoverHint === '扬声器', this.hintOptions(this.speakerMuted ? '恢复播放' : '播放静音'))
     .onClick(() => { this.showHint(false, ''); this.voice.toggleSpeaker(); })
   }
 
@@ -157,7 +170,7 @@ export struct VoiceCallControls {
     try {
       await this.voice.selectMediaInput(device);
     } catch {
-      this.getUIContext().getPromptAction().showToast({ message: '系统未能切换麦克风设备' });
+      this.showRouteNotice('系统未能切换麦克风设备');
     }
   }
 
@@ -198,10 +211,8 @@ export struct VoiceCallControls {
       .hoverEffect(HoverEffect.Highlight)
       .accessibilityText(this.routes.mediaInput ? '选择麦克风设备' : '麦克风由系统选择')
       .onClick(() => { this.showHint(false, ''); this.mediaInputMenuOpen = !this.mediaInputMenuOpen; })
-      .bindMenu(this.mediaInputMenuOpen, this.mediaInputMenu, {
-        systemMaterial: nativePopupMaterial(),
-        onDisappear: () => { this.mediaInputMenuOpen = false; }
-      })
+      .bindMenu(this.mediaInputMenuOpen, this.mediaInputMenu,
+        nativeMenuOptions(this.isDark, this.glassEnabled, () => { this.mediaInputMenuOpen = false; }, 'thick'))
     }
   }
 
@@ -223,8 +234,7 @@ export struct VoiceCallControls {
         .enabled(this.state === CallState.CONNECTED || this.state === CallState.RECONNECTING)
         .hoverEffect(HoverEffect.Highlight)
         .onHover((hovering: boolean) => { this.showHint(hovering, '麦克风'); })
-        .bindPopup(this.hoverHint === '麦克风', { message: this.muted ? '打开麦克风' : '关闭麦克风',
-          placement: Placement.Top })
+        .bindPopup(this.hoverHint === '麦克风', this.hintOptions(this.muted ? '打开麦克风' : '关闭麦克风'))
         .onClick(() => { this.showHint(false, ''); this.voice.toggleMicrophone(); })
         if (this.isPc) {
           Divider().vertical(true).height(15).color(getTheme(this.isDark).borderSubtle)
@@ -232,7 +242,7 @@ export struct VoiceCallControls {
             this.inputDevicePicker()
           }
           .onHover((hovering: boolean) => { this.showHint(hovering, '输入设备'); })
-          .bindPopup(this.hoverHint === '输入设备', { message: '输入设备', placement: Placement.Top })
+          .bindPopup(this.hoverHint === '输入设备', this.hintOptions('输入设备'))
         }
       }
       .height(this.dock ? 30 : 42)
@@ -261,7 +271,7 @@ export struct VoiceCallControls {
             })
           }
           .onHover((hovering: boolean) => { this.showHint(hovering, '输出设备'); })
-          .bindPopup(this.hoverHint === '输出设备', { message: '输出设备', placement: Placement.Top })
+          .bindPopup(this.hoverHint === '输出设备', this.hintOptions('输出设备'))
         }
       }
       .height(this.dock ? 30 : 42)
@@ -282,7 +292,7 @@ export struct VoiceCallControls {
       .accessibilityText('调节麦克风发送音量')
       .hoverEffect(HoverEffect.Highlight)
       .onHover((hovering: boolean) => { this.showHint(hovering, '麦克风增益'); })
-      .bindPopup(this.hoverHint === '麦克风增益', { message: '麦克风增益', placement: Placement.Top })
+      .bindPopup(this.hoverHint === '麦克风增益', this.hintOptions('麦克风增益'))
       .onClick(() => { this.showHint(false, ''); this.showMicGain = !this.showMicGain; })
 
       Button({ type: ButtonType.Capsule }) {
@@ -301,7 +311,7 @@ export struct VoiceCallControls {
       .enabled(this.state !== CallState.IDLE && this.state !== CallState.LEAVING && this.state !== CallState.HANDING_OFF)
       .hoverEffect(HoverEffect.Highlight)
       .onHover((hovering: boolean) => { this.showHint(hovering, '离开语音'); })
-      .bindPopup(this.hoverHint === '离开语音', { message: '离开语音', placement: Placement.Top })
+      .bindPopup(this.hoverHint === '离开语音', this.hintOptions('离开语音'))
       .onClick(() => { this.showHint(false, ''); this.voice.leave(); })
     }
     .width('100%')
