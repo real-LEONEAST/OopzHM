@@ -290,6 +290,7 @@ export struct DiscoveryPanel {
             .onClick(() => { this.enter(area); })
         }.width('100%').alignItems(HorizontalAlign.Start).padding(18)
       }.width('90%').constraintSize({ maxWidth: 440, maxHeight: '92%' }).borderRadius(18)
+        .scrollBar(BarState.Off)
         .backgroundColor(getTheme(this.isDark).surfaceSolid)
     }.width('100%').height('100%').padding({ bottom: this.bottomInset })
       .hitTestBehavior(HitTestMode.None)
@@ -329,7 +330,7 @@ export struct DiscoveryPanel {
         }
         if (!this.directLookupOnly()) { this.resultsList() }
       }.width('100%').padding({ bottom: this.bottomInset + AppSpacing.card })
-    }.width('100%').layoutWeight(1).align(Alignment.Top)
+    }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
   }
 
   @Builder
