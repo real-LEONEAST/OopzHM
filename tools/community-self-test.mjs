@@ -384,12 +384,13 @@ async function testDiscoveryNavigation() {
     'COMPACT_DISCOVERY_SIZE + 2 * COMPACT_DISCOVERY_GAP : 12)', ".height('100%')");
   const discovery = readFileSync(join(sources, 'components/DiscoveryPanel.ets'), 'utf8');
   assert.match(pageMethodSource(source, 'discoveryPanel'), /bottomInset: this\.mobilePaneInset\('discover'\)/);
-  assertPageOrder(pageMethodSource(discovery, 'browse'), 'Scroll() { Column', 'this.find()', 'this.resultsList()',
-    'bottom: this.bottomInset + AppSpacing.card', '.layoutWeight(1)');
+  assertPageOrder(pageMethodSource(discovery, 'browse'), '.scrollable(ScrollDirection.Horizontal)', '.scrollBar(BarState.Off)',
+    'Scroll() { Column', 'this.find()', 'this.resultsList()', 'bottom: this.bottomInset + AppSpacing.card',
+    '.layoutWeight(1)', '.scrollBar(BarState.Off)');
   assertPageOrder(pageMethodSource(discovery, 'build'), 'this.browse()', 'if (this.preview)', 'DIALOG_SCRIM',
     'this.dismissPreview()', 'this.previewCard(');
   assertPageOrder(pageMethodSource(discovery, 'previewCard'), 'Scroll()', '加入该域', "maxHeight: '92%'",
-    '.padding({ bottom: this.bottomInset })');
+    '.scrollBar(BarState.Off)', '.padding({ bottom: this.bottomInset })');
   assert.match(pageMethodSource(source, 'mobileDestination'), /if \(name === 'admin'\) \{\s*this\.adminPanel\(\)\s*\} else/);
   assert.match(pageMethodSource(source, 'adminPanel'), /bottom: this\.isPc \? 0 : this\.safeArea\.contentBottom/);
   const admin = readFileSync(join(sources, 'components/AreaAdminPanel.ets'), 'utf8');
