@@ -229,7 +229,17 @@ export function nativeToastOptions(message: string, isDark: boolean): promptActi
   };
 }
 
+export class AppFont {
+  static readonly caption: number = 12;
+  static readonly body: number = 14;
+  static readonly title: number = 16;
+  static readonly icon: number = 20;
+}
+
 export class AppSpacing {
+  static readonly xs: number = 4;
+  static readonly sm: number = 8;
+  static readonly md: number = 12;
   static readonly page: number = 20;
   static readonly card: number = 16;
   static readonly gap: number = 14;
