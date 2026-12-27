@@ -1,6 +1,7 @@
 import type { OopzChatAttachment, OopzChatMessage } from './OopzSession';
 import { isMentionTokenBoundary, MentionName, readableMentions } from './OopzMentions';
-import { isChatImage } from '../components/ChatMessageDataSource';
+import { officialStickerExcerpt } from './OopzOfficialStickers';
+import { cleanChatContent, isChatImage } from '../components/ChatMessageDataSource';
 
 export interface MessageSearchQuery {
   keyword?: string;
@@ -139,7 +140,8 @@ export function searchMessages(messages: OopzChatMessage[], query: MessageSearch
     if (query.onlyImages === true && !hasImage(message)) return;
     if (query.onlyReferences === true && !hasReference(message)) return;
     if (query.onlyMentionMe === true && !hasMentionFor(message, selfUid)) return;
-    const content = readableMentions(message.content, name);
+    const raw = cleanChatContent(message.content, message.attachments.length > 0);
+    const content = officialStickerExcerpt(readableMentions(raw, name));
     if (keyword.length > 0 && !foldText(content).value.includes(keyword)) return;
     result.push({
       messageId: id,

@@ -1115,9 +1115,507 @@ function testChatPolish() {
   assert.match(row, /\.enableDataDetector\(true\)/);
   assert.match(row, /\.dataDetectorConfig\(\{ types: \[TextDataDetectorType\.URL\]/);
   assert.match(row, /markAttachmentFailed/);
+  assert.match(row, /retryAttachment/);
   assert.match(row, /attachmentPlaceholder/);
-  assert.match(row, /accessibilityText\(isChatImage\(att\) \? '图片加载失败' : '非图片附件，无法预览'\)/);
+  assert.match(row, /attachmentCard/);
+  assert.match(row, /sys\.symbol\.arrow_clockwise/);
+  assert.match(row, /accessibilityText\('重新加载图片'\)/);
+  assert.doesNotMatch(row, /非图片附件，无法预览/);
   console.log('Chat polish: per-channel drafts, reply target/account guard, attachment classification and row safeguards passed');
+}
+
+async function testAttachmentTransfer() {
+  const url = 'https://cdn.example/a.pdf?sign=private-test';
+  const file = { attachmentType: 'FILE', displayName: url, url };
+  const context = { cacheDir: '/cache' };
+  const seen = [];
+  const caps = new Set();
+  let result = new ArrayBuffer(3);
+  let pick = ['file://docs/a.pdf'];
+  let writeCount = 3;
+  let redirects = 0;
+  let previewOk = false;
+  let shareOk = false;
+  const deviceInfo = { sdkApiVersion: 13 };
+  const timer = clock();
+  timer.advance(600000);
+  let options;
+  const { load } = runtime({
+    '@kit.ArkTS': { util: { generateRandomUUID: () => 'a'.repeat(36) } },
+    '@kit.BasicServicesKit': { deviceInfo },
+    '@kit.AbilityKit': {},
+    '@kit.ArkData': { uniformTypeDescriptor: { UniformDataType: { AUDIO: 'audio', FILE: 'file' } } },
+    'common/PlatformCompat': { hasSystemCapability: (key) => caps.has(key) },
+    '@kit.NetworkKit': { http: {
+      HttpDataType: { ARRAY_BUFFER: 1 }, RequestMethod: { GET: 'GET' },
+      createHttp: () => ({
+        request: async (_, opts) => {
+          seen.push('get');
+          options = opts;
+          if (!result) throw new Error(url);
+          return { responseCode: 200, result, performanceTiming: { redirectTiming: redirects } };
+        },
+        destroy: () => seen.push('destroy')
+      })
+    } },
+    '@kit.CoreFileKit': {
+      fileIo: {
+        OpenMode: { CREATE: 1, WRITE_ONLY: 2, TRUNC: 4 },
+        listFile: async () => ['unrelated', 'chat-attachment-1-' + 'f'.repeat(36) + '.pdf'],
+        open: async (path) => { seen.push('open ' + path); return { fd: 1 }; },
+        write: async () => writeCount, close: async () => seen.push('close'),
+        unlink: async (path) => seen.push('unlink ' + path)
+      },
+      fileUri: { getUriFromPath: (path) => 'file://' + path },
+      picker: {
+        DocumentSaveOptions: class {},
+        DocumentViewPicker: class {
+          async save(opts) { seen.push('save ' + opts.newFileNames[0]); return pick; }
+        }
+      }
+    },
+    '@kit.PreviewKit': { filePreview: {
+      canPreview: async () => true,
+      openPreview: async () => { seen.push('preview'); if (!previewOk) throw new Error(url); }
+    } },
+    '@kit.ShareKit': { systemShare: {
+      SharedData: class {}, SharePreviewMode: { DETAIL: 1 }, SelectionMode: { SINGLE: 1 },
+      ShareController: class {
+        async show() { seen.push('share'); if (!shareOk) throw new Error(url); }
+      }
+    } }
+  }, { ...timer.platform, ArrayBuffer });
+  const { transferAttachment } = load('common/ChatAttachmentTransfer');
+  const { MAX_ATTACHMENT_BYTES } = load('oopz/OopzAttachments');
+  const run = async (saveOnly, overrides = {}, current = () => true) => {
+    seen.length = 0;
+    const status = await transferAttachment(context, { ...file, ...overrides }, saveOnly, current);
+    assert.doesNotMatch(status + seen.join(' '), /sign=|private-test|unrelated/);
+    return status;
+  };
+  assert.match(await run(true), /不支持保存/);
+  assert.equal(seen.length, 0);
+  caps.add('SystemCapability.FileManagement.UserFileService');
+  caps.add('SystemCapability.FileManagement.FilePreview.Core');
+  caps.add('SystemCapability.Collaboration.SystemShare');
+  assert.match(await run(true, { url: 'file:///secret' }), /不可用/);
+  assert.match(await run(true, { fileSize: MAX_ATTACHMENT_BYTES + 1 }), /上限/);
+  assert.equal(seen.length, 0);
+  assert.equal(await run(true), '附件已保存');
+  assert.deepEqual(seen.slice(1), ['get', 'destroy', 'save a.pdf', 'open file://docs/a.pdf', 'close']);
+  assert.equal(options.maxLimit, MAX_ATTACHMENT_BYTES);
+  assert.equal(options.maxRedirects, undefined);
+  assert.match(seen[0], /^unlink \/cache\/chat-attachment-1-/);
+  pick = [];
+  assert.equal(await run(true), '');
+  assert.equal(seen.at(-1), 'save a.pdf');
+  pick = ['file://docs/a.pdf'];
+  for (result of [undefined, new ArrayBuffer(0), new ArrayBuffer(MAX_ATTACHMENT_BYTES + 1)]) {
+    assert.match(await run(true), /下载失败/);
+    assert.equal(seen.at(-1), 'destroy');
+  }
+  result = new ArrayBuffer(3);
+  redirects = 1;
+  assert.match(await run(true), /下载失败/);
+  redirects = 0;
+  deviceInfo.sdkApiVersion = 26;
+  assert.equal(await run(false), '附件已保存');
+  assert.equal(options.maxRedirects, 0);
+  assert.equal(seen.filter(x => x === 'get').length, 1, 'fallback reuses bytes');
+  assert.deepEqual(seen.slice(5, 7), ['preview', 'share']);
+  assert.match(seen[7], /^unlink \/cache\/chat-attachment-/);
+  assert.equal(seen[8], 'save a.pdf');
+  writeCount = 1;
+  assert.match(await run(false), /保存附件失败/);
+  assert.match(seen[5], /^unlink \/cache\/chat-attachment-/);
+  assert.equal(seen.at(-1), 'close');
+  writeCount = 3;
+  shareOk = true;
+  assert.equal(await run(false, { attachmentType: 'AUDIO' }), '');
+  assert.equal(seen.at(-1), 'share');
+  assert.ok(!seen.includes('preview'));
+  timer.advance(600000);
+  assert.match(seen.at(-1), /^unlink \/cache\/chat-attachment-/);
+  previewOk = true;
+  assert.equal(await run(false), '');
+  assert.equal(seen.at(-1), 'preview');
+  assert.equal(await run(false, {}, () => !seen.includes('destroy')), '');
+  assert.equal(seen.at(-1), 'destroy', 'stale channel cannot open a provider');
+  console.log('Chat transfer: isolated save, limits, provider fallback, privacy and cache expiry passed');
+}
+
+async function testChatAttachmentsAndOfficialStickers() {
+  const { load } = runtime({ '@kit.ArkTS': {}, '@kit.PerformanceAnalysisKit': logger });
+  const A = load('oopz/OopzAttachments');
+  const O = load('oopz/OopzOfficialStickers');
+  const att = (fields = {}) => ({
+    attachmentType: '', url: '', fileKey: '', width: 0, height: 0, displayName: '',
+    fileSize: 0, hash: '', animated: false, previewFileKey: '', ...fields
+  });
+
+  for (const kind of ['IMAGE', 'RAWIMAGE', 'IMAGE/GIF', 'STICKER', 'custom_sticker', 'INTERACTION_STICKER', 'GIF', 'animated_image']) {
+    assert.equal(A.isImageChatAttachment(att({ attachmentType: kind, url: 'https://cdn.example/a.webp' })), true, kind);
+    assert.equal(A.isImageChatAttachment(att({ attachmentType: kind, url: 'https://cdn.example/s.opaque' })), true);
+    assert.equal(A.isImageChatAttachment(att({ attachmentType: kind, url: 'https://cdn.example/movie.mp4',
+      displayName: 'face.png' })), false, 'URL must also veto a conflicting name');
+    assert.equal(A.isImageChatAttachment(att({ attachmentType: kind, url: 'https://cdn.example/a.mp4' })), false, kind + ' video ext');
+    assert.equal(A.isImageChatAttachment(att({ attachmentType: kind, url: 'https://cdn.example/a', displayName: '报告.pdf' })), false,
+      kind + ' declaration ext');
+  }
+  assert.equal(A.isImageChatAttachment(att({ url: 'https://cdn.example/opaque', animated: true })), true, 'animated image');
+  assert.equal(A.isImageChatAttachment(att({ url: 'https://cdn.example/a.mp3', animated: true })), false, 'animated audio');
+  assert.equal(A.isImageChatAttachment(att({ attachmentType: 'IMAGE', url: '' })), false);
+  assert.equal(A.isImageChatAttachment(att({ attachmentType: 'FILE', url: 'https://cdn.example/a.png' })), false);
+  assert.equal(A.isImageChatAttachment(att({ url: 'https://cdn.example/a.png' })), true);
+  assert.equal(A.isImageChatAttachment(att({ attachmentType: 'IMAGE', url: 'https://cdn.example/file.pdf' })), false);
+
+  const video = A.chatAttachmentView(att({
+    attachmentType: 'SHORT_VIDEO', url: 'https://cdn.example/v.mp4', displayName: 'clip.mp4', fileSize: 5242880, duration: 65
+  }));
+  assert.equal(video.kind, 'video');
+  assert.equal(video.subtitle, '5 MB · 1:05');
+  assert.equal(video.actionable, true);
+  assert.equal(video.extension, 'mp4');
+  const audio = A.chatAttachmentView(att({
+    attachmentType: 'AUDIO', url: 'https://cdn.example/a.mp3', fileSize: 1024
+  }));
+  assert.equal(audio.kind, 'audio');
+  assert.equal(audio.title, '音频附件');
+  assert.equal(audio.subtitle, '1 KB');
+  assert.equal(audio.actionable, true);
+  const fileNoSize = A.chatAttachmentView(att({
+    attachmentType: 'FILE', url: 'https://cdn.example/download?id=1', displayName: '报告.pdf'
+  }));
+  assert.equal(fileNoSize.kind, 'file');
+  assert.equal(fileNoSize.title, '报告.pdf');
+  assert.equal(fileNoSize.subtitle, '', 'unknown file size must not be guessed');
+  assert.equal(fileNoSize.extension, 'pdf');
+  const fileSized = A.chatAttachmentView(att({
+    attachmentType: 'FILE', url: 'https://cdn.example/archive.zip', fileSize: 1572864
+  }));
+  assert.equal(fileSized.kind, 'file');
+  assert.equal(fileSized.title, '文件附件');
+  assert.equal(fileSized.subtitle, '1.5 MB');
+  const unknown = A.chatAttachmentView(att({ attachmentType: 'WEIRD', url: 'https://cdn.example/x' }));
+  assert.equal(unknown.kind, 'unknown');
+  assert.equal(unknown.subtitle, '附件类型暂不支持');
+  assert.equal(unknown.actionable, false);
+  const missingUrl = A.chatAttachmentView(att({ attachmentType: 'FILE', displayName: 'missing.pdf', fileKey: 'key' }));
+  assert.equal(missingUrl.kind, 'file');
+  assert.equal(missingUrl.subtitle, '附件地址不可用');
+  assert.equal(missingUrl.actionable, false);
+  const insecure = A.chatAttachmentView(att({ attachmentType: 'FILE', url: 'http://cdn.example/a.pdf', displayName: 'a.pdf' }));
+  assert.equal(insecure.subtitle, '附件地址不可用');
+  assert.equal(insecure.actionable, false);
+
+  assert.equal(A.formatAttachmentSize(0), '');
+  assert.equal(A.formatAttachmentSize(999), '999 B');
+  assert.equal(A.formatAttachmentSize(1024), '1 KB');
+  assert.equal(A.formatAttachmentSize(1572864), '1.5 MB');
+  assert.equal(A.formatAttachmentDuration(0), '');
+  assert.equal(A.formatAttachmentDuration(65), '1:05');
+  assert.equal(A.formatAttachmentDuration(3725), '1:02:05');
+  for (const value of ['https://cdn.example/a.png?x=1', 'https://cdn.example:8443/a']) {
+    assert.equal(A.isHttpsAttachmentUrl(value), true, value);
+  }
+  for (const value of ['http://cdn.example/a.png', 'https://a.cn@evil.com/a', 'file:///a.png', 'javascript:alert(1)',
+    ' https://cdn.example/a.png', 'https://cdn.example/a.png\n', 'https:///a.png', 'https://cdn.example:70000/a', 'https://-bad.example/a', 'https://cdn.example:bad/a', 'data:image/png;base64,AA']) {
+    assert.equal(A.isHttpsAttachmentUrl(value), false, value);
+  }
+  assert.equal(A.safeAttachmentFileName(att({ displayName: '../../evil.pdf', url: 'https://cdn.example/x.pdf' })), 'evil.pdf');
+  assert.equal(A.safeAttachmentFileName(att({ displayName: '..\\..\\evil.pdf', url: 'https://cdn.example/x.pdf' })), 'evil.pdf');
+  assert.equal(A.safeAttachmentFileName(att({ displayName: 'a:b*c?.pdf', url: 'https://cdn.example/x.pdf' })), 'a_b_c.pdf');
+  assert.equal(A.safeAttachmentFileName(att({ displayName: '..', url: 'https://cdn.example/%E6%8A%A5%E5%91%8A.pdf' })), '报告.pdf');
+  assert.equal(A.safeAttachmentFileName(att({ attachmentType: 'FILE', url: 'https://cdn.example/' })), '附件');
+  assert.equal(A.safeAttachmentFileName(att({ attachmentType: 'FILE', url: 'https://cdn.example/a' })), 'a');
+  assert.equal(A.safeAttachmentFileName(att({ displayName: '%2e%2e%2fsecret.pdf%3Fsign%3Dx' })), 'secret.pdf');
+  assert.ok(Buffer.byteLength(A.safeAttachmentFileName(att({ displayName: '汉'.repeat(100) + '.pdf' }))) < 256);
+  const primary = att({ attachmentType: 'STICKER', url: 'https://cdn.example/a.webp', fileKey: 'k', fileSize: 0 });
+  const fallback = att({
+    attachmentType: 'STICKER', url: 'https://cdn.example/a.webp', fileKey: 'k', fileSize: 1234, hash: 'abc',
+    animated: true, previewFileKey: 'preview', mimeType: 'image/webp', duration: 8, poster: 'https://cdn.example/p.jpg',
+    cover: 'https://cdn.example/c.jpg'
+  });
+  const merged = A.mergeChatAttachments([primary], [fallback]);
+  assert.equal(merged[0].fileSize, 1234);
+  assert.equal(merged[0].hash, 'abc');
+  assert.equal(merged[0].animated, true);
+  assert.equal(merged[0].previewFileKey, 'preview');
+  assert.equal(merged[0].mimeType, 'image/webp');
+  assert.equal(merged[0].duration, 8);
+  assert.equal(merged[0].poster, 'https://cdn.example/p.jpg');
+  assert.equal(merged[0].cover, 'https://cdn.example/c.jpg');
+  assert.equal(A.mergeChatAttachments([primary], [primary])[0].fileSize, 0);
+  assert.equal(A.mergeChatAttachments([primary], [{ ...fallback, fileKey: 'other' }])[0].fileSize, 0);
+  assert.equal(A.mergeChatAttachments([primary], [att({ fileKey: 'other' }), fallback])[0].fileSize, 1234);
+  const completePrimary = A.mergeChatAttachments([fallback], [primary]);
+  assert.equal(completePrimary, completePrimary, 'complete primary stays stable');
+  assert.equal(completePrimary[0].fileSize, 1234);
+
+  const markerText = "a ![STICKER]('008') ![STICKER](\"009\") ![STICKER](010) ![STICKER]('')";
+  assert.deepEqual(Array.from(O.parseOfficialStickerMarkers(markerText), (m) => m.id), ['008', '009', '010', '']);
+  assert.equal(O.readableOfficialStickerText(markerText), 'a [表情 008] [表情 009] [表情 010] [表情]');
+  assert.equal(O.stripOfficialStickerText("a ![STICKER]('008') b"), 'a b');
+  assert.equal(O.officialStickerExcerpt("![STICKER]('008')"), '[表情]');
+  assert.equal(O.officialStickerFallback('008'), '[表情 008]');
+  assert.equal(O.officialStickerFallback(''), '[表情]');
+  assert.equal(O.readableOfficialStickerText("![STICKER]() ![STICKER]('bad name')"), '[表情] [表情]');
+  assert.equal(O.hasOfficialStickerMarker("![sticker](008)"), true);
+
+  const entries = O.parseOfficialStickerList({ data: [
+    null, 'bad', {}, { id: '008', url: 'https://cdn.example/008.gif', animated: true, animatedUrl: 'https://cdn.example/008.gif',
+      width: 128, height: '128', name: '官方表情' },
+    { stickerId: '009', imageUrl: 'http://insecure.example/9.png' },
+    { stickerId: '010', imageUrl: 'https://cdn.example/10.png', displayName: '第二' },
+    { id: '010', url: 'https://cdn.example/duplicate.png' }
+  ] });
+  assert.equal(entries.length, 2);
+  assert.equal(entries[0].id, '008');
+  assert.equal(entries[0].url, 'https://cdn.example/008.gif');
+  assert.equal(entries[0].width, 128);
+  assert.equal(entries[0].height, 128);
+  assert.equal(entries[0].animated, true);
+  assert.equal(entries[1].id, '010');
+  assert.equal(entries[1].displayName, '第二');
+  const grouped = O.parseOfficialStickerList({ status: true, data: { groups: [
+    { name: '分组', stickers: [{ key: 'g1', src: 'https://cdn.example/g1.webp' }] },
+    { list: [{ id: 42, image: { url: 'https://cdn.example/42.png' } }] }
+  ] } });
+  assert.deepEqual(Array.from(grouped, (entry) => entry.id), ['g1', '42']);
+  assert.equal(grouped[1].id, '42');
+  assert.deepEqual(Array.from(O.parseOfficialStickerList([{ id: 'top', url: 'https://cdn.example/top.png' }]),
+    (entry) => entry.id), ['top']);
+  assert.deepEqual(Array.from(O.parseOfficialStickerList({ stickerList: { list: [{ code: 's1', previewUrl: 'https://cdn.example/s1.gif' }] } }),
+    (entry) => entry.id), ['s1']);
+  for (const raw of [null, true, 'bad', {}, { data: [] }, { status: false, data: [{ id: 'x', url: 'https://cdn.example/x.png' }] }]) {
+    assert.equal(O.parseOfficialStickerList(raw).length, 0);
+  }
+  const cache = new O.OopzOfficialStickerCache();
+  cache.replace(entries);
+  assert.equal(cache.size(), 2);
+  assert.equal(cache.urlFor('008'), 'https://cdn.example/008.gif');
+  assert.equal(cache.urlFor('missing'), '');
+  assert.equal(cache.urlFor('010'), 'https://cdn.example/10.png');
+  cache.replace(O.parseOfficialStickerList({ data: { groups: [{ id: 'group', icon: 'https://cdn.example/g.png',
+    stickers: [{ id: 8, url: 'https://cdn.example/8.png' }] }] } }));
+  assert.equal(cache.urlFor('008'), 'https://cdn.example/8.png');
+  cache.clear();
+  assert.equal(cache.urlFor('008'), '');
+
+  const protocolMocks = {
+    '@kit.ArkTS': {}, '@kit.PerformanceAnalysisKit': logger,
+    'oopz/OopzKeyMaterial': {}, 'oopz/OopzCrypto': {}, 'oopz/Md5': {}, 'oopz/OopzHttp': {}, 'oopz/OopzToken': {}
+  };
+  const protocol = runtime(protocolMocks).load('oopz/OopzSession');
+  const parsed = protocol.parseChatMessageRaw({
+    messageId: 'att', content: 'x', attachments: [{
+      attachmentType: 'STICKER', url: 'https://cdn.example/s.webp', fileKey: 'fk', width: '64', height: 80,
+      displayName: 's.webp', fileSize: '12345', hash: 'hash', animated: true, previewFileKey: 'preview-key',
+      mimeType: 'image/webp', duration: '12', poster: 'https://cdn.example/poster.jpg', cover: 'https://cdn.example/cover.jpg'
+    }, { attachmentType: 'FILE', fileKey: 'missing-key', displayName: 'missing.pdf' }, {}]
+  });
+  assert.equal(parsed.attachments.length, 2, 'metadata without URL is retained; empty record is dropped');
+  const parsedAtt = parsed.attachments[0];
+  assert.equal(parsedAtt.width, 64);
+  assert.equal(parsedAtt.height, 80);
+  assert.equal(parsedAtt.fileSize, 12345);
+  assert.equal(parsedAtt.hash, 'hash');
+  assert.equal(parsedAtt.animated, true);
+  assert.equal(parsedAtt.previewFileKey, 'preview-key');
+  assert.equal(parsedAtt.mimeType, 'image/webp');
+  assert.equal(parsedAtt.duration, 12);
+  assert.equal(parsedAtt.poster, 'https://cdn.example/poster.jpg');
+  assert.equal(parsedAtt.cover, 'https://cdn.example/cover.jpg');
+  assert.equal(parsed.attachments[1].url, '');
+  assert.equal(parsed.attachments[1].fileKey, 'missing-key');
+  const rawOnly = protocol.parseChatMessageRaw({ content: 'raw', rawImage: { url: 'https://cdn.example/r.png' } });
+  assert.equal(rawOnly.attachments[0].attachmentType, 'IMAGE');
+  assert.equal(rawOnly.attachments[0].previewFileKey, '');
+  assert.equal(rawOnly.attachments[0].animated, false);
+  const session = new protocol.OopzSession();
+  session.setCred({ personUid: 'account' });
+  let stickerPath = '';
+  session.requestJson = async (path, method) => {
+    stickerPath = method + ' ' + path;
+    return { data: [{ id: '008', url: 'https://cdn.example/008.gif' }] };
+  };
+  const loaded = await session.getOfficialStickers();
+  assert.equal(stickerPath, 'GET /uni/officialSticker/v2/list');
+  assert.equal(loaded[0].id, '008');
+
+  const dataRuntime = runtime({ ...protocolMocks, 'oopz/OopzSession': protocol });
+  const D = dataRuntime.load('components/ChatMessageDataSource');
+  const M = dataRuntime.load('oopz/MessageSearch');
+  assert.equal(D.chatMessageExcerpt("![STICKER]('008')", []), '[表情]');
+  const source = new D.ChatMessageDataSource();
+  const stickerMessage = {
+    messageId: 's1', clientMessageId: '', areaId: 'a', channelId: 'c', senderUid: 'u', timestampMs: 5,
+    content: "看 ![STICKER]('008') ![STICKER](\"009\") 文字", attachments: []
+  };
+  let stickerUrl = 'https://cdn.example/008.gif';
+  const context = {
+    selfUid: 'me', findPerson: () => undefined, isRecalled: () => false,
+    stickerUrl: (id) => id === '008' ? stickerUrl : ''
+  };
+  source.update([stickerMessage], context);
+  let rowContent = source.getData(0).content;
+  assert.equal(rowContent.stickers.length, 2);
+  assert.equal(rowContent.stickers[0].url, 'https://cdn.example/008.gif');
+  assert.equal(rowContent.stickers[1].url, '');
+  assert.equal(rowContent.stickers[1].fallback, '[表情 009]');
+  assert.equal(rowContent.bodyText, '看 文字');
+  assert.equal(rowContent.cleanText, '看 [表情 008] [表情 009] 文字');
+  assert.equal(rowContent.textRuns.length, 0);
+  const redacted = { ...stickerMessage, content: '文件 https://cdn.example/a.pdf?x=2&sign=private-test' };
+  assert.equal(D.chatReferenceView(redacted, false, () => undefined).excerpt, '文件 [附件]');
+  assert.equal(M.searchMessages([redacted], { keyword: '文件' }, 'me')[0].content, '文件 [附件]');
+  const referenceMessage = { messageId: 'r', senderUid: 'u', content: "![STICKER]('008')", attachments: [] };
+  assert.equal(D.chatReferenceView(referenceMessage, false, () => undefined).excerpt, '[表情]');
+  const search = M.searchMessages([{ ...stickerMessage, content: "![STICKER]('008')" }], { keyword: '表情' }, 'me');
+  assert.equal(search.length, 1);
+  assert.equal(search[0].content, '[表情]');
+  assert.doesNotMatch(search[0].content, /STICKER/);
+  stickerUrl = 'https://cdn.example/008-new.gif';
+  assert.equal(source.update([stickerMessage], context), false);
+  rowContent = source.getData(0).content;
+  assert.equal(rowContent.stickers[0].url, 'https://cdn.example/008-new.gif', 'resolved sticker URL refreshes row');
+  const attMessage = {
+    messageId: 's2', clientMessageId: '', areaId: 'a', channelId: 'c', senderUid: 'u', timestampMs: 6,
+    content: '', attachments: [att({ attachmentType: 'STICKER', url: 'https://cdn.example/a.webp', fileKey: 'k', fileSize: 1 })]
+  };
+  source.update([attMessage], context);
+  assert.equal(source.getData(0).content.attachments[0].fileSize, 1);
+  source.update([{ ...attMessage, attachments: [att({ attachmentType: 'STICKER', url: 'https://cdn.example/a.webp', fileKey: 'k', fileSize: 2, previewFileKey: 'p' })] }], context);
+  assert.equal(source.getData(0).content.attachments[0].fileSize, 2, 'attachment fields refresh row');
+  assert.equal(source.getData(0).content.attachments[0].previewFileKey, 'p');
+  for (const [key, value] of Object.entries(parsedAtt)) {
+    const before = { ...attMessage, attachments: [parsedAtt] };
+    source.update([before], context);
+    const rev = source.getData(0).content.mediaRevision;
+    const next = typeof value === 'number' ? value + 1 : typeof value === 'boolean' ? !value : value + 'x';
+    source.update([{ ...before, attachments: [{ ...parsedAtt, [key]: next }] }], context);
+    assert.ok(source.getData(0).content.mediaRevision > rev, key + ' invalidates cached media');
+  }
+
+  const adminMocks = {
+    'oopz/OopzSession': { OopzSession: class {} },
+    '@kit.PerformanceAnalysisKit': logger
+  };
+  const adminModule = runtime(adminMocks).load('oopz/OopzAreaAdmin');
+  for (const [isOwner, privilegeKeys, allowed] of [[true, [], true], [false, ['MANAGE_ROLE_MEMBER'], true],
+    [false, [], false]]) {
+    const session = new MockSession();
+    const store = {
+      session,
+      async loadAreaDetail(areaId, forceRefresh) {
+        assert.equal(forceRefresh, true);
+        return { areaId, isOwner, privilegeKeys, roleList: [{ roleId: 1, name: '测试' }] };
+      }
+    };
+    const panel = pageMethods(ts, 'components/RoleGrantPanel', ['loadRoles'], {
+      ...adminModule, AppStore: { get: () => store }
+    });
+    Object.assign(panel, { areaId: 'area', active: true, roles: [] });
+    await panel.loadRoles();
+    assert.equal(panel.roles.length, allowed ? 1 : 0);
+    if (!allowed) assert.match(panel.status, /权限/);
+    panel.roles = [];
+    const stale = panel.loadRoles();
+    session.clearCred();
+    await stale;
+    assert.equal(panel.roles.length, 0);
+  }
+  const src = name => readFileSync(join(sources, name + '.ets'), 'utf8');
+  const rolePanel = src('components/RoleGrantPanel');
+  const native = src('pages/NativeVoice');
+  const row = src('components/ChatMessageRow');
+  const card = pageMethodSource(row, 'attachmentCard');
+  const target = pageMethodSource(row, 'attachmentOpenTarget');
+  assert.match(card, /this\.attachmentOpenTarget\(att, view\)\s+if [^]*?Button\([^]*?this\.onSaveAttachment/);
+  assert.doesNotMatch(card, /this\.onPreview|\.gesture\(|\.onTap\(|stopPropagation/);
+  assert.equal(card.match(/\.onClick\(/g).length, 1, 'only the save button has a click inside the card');
+  assert.match(target, /TapGesture\(\)[^]*?this\.onPreview/);
+  assert.match(target, /\.onClick\([^]*?this\.onPreview/);
+  assert.doesNotMatch(target, /onSaveAttachment/);
+  assert.doesNotMatch(pageMethodSource(row, 'attachment'), /this\.attachmentCard[^\n]*\n\s*\.(gesture|onClick)/);
+  const videoPreview = src('components/ChatVideoPreview');
+  assert.match(videoPreview, /Video\(\{ src: this\.videoUrl, controller: this\.controller \}\)/);
+  assert.match(videoPreview, /this\.controller\.stop\(\)/);
+  assert.match(videoPreview, /setMediaPreview\(true\)/);
+  assert.match(videoPreview, /setMediaPreview\(false\)/);
+  assert.doesNotMatch(videoPreview, /[Aa][Vv]Session/);
+  for (const ui of [rolePanel, videoPreview, card, target, pageMethodSource(native, 'chatActionTool')]) {
+    assert.doesNotMatch(ui, /#[0-9a-f]{6}|glassSurface|backgroundEffect|\.fontSize\(\d|\.borderRadius\(\d/i);
+  }
+  assert.match(rolePanel, /发放、收回身份和机器人发卡待核实协议/);
+  assert.match(rolePanel, /scrollBar\(BarState\.Off\)/);
+  assert.match(pageMethodSource(native, 'openLotteryNotice'), /待核实协议/);
+  assert.doesNotMatch([rolePanel, native, src('oopz/OopzAreaAdmin'), src('store/AppStore')].join('\n'),
+    /\/role\/(list|editUserRole|robotSendRole)|editUserRoles|sendRoleCard|updateMemberRoles/);
+  assert.match(native, /ensureOfficialStickers/);
+  const page = pageMethods(ts, 'pages/NativeVoice', ['openChatAttachment', 'hasChatAction', 'narrowChatTools',
+    'updateForeground', 'onPageHide'], { ...A, CallState: { IDLE: 0 } });
+  Object.assign(page, {
+    foreground: true, state: 1, shortcutKeys: { reset() {} }, beginChatAction() {},
+    closeChatAction() { this.previewVideo = undefined; }, showChatError(text) { this.error = text; }
+  });
+  const movie = att({ attachmentType: 'VIDEO', url: 'https://cdn.example/movie.mp4' });
+  page.openChatAttachment({}, movie);
+  assert.match(page.error, /通话中/);
+  assert.equal(page.previewVideo, undefined);
+  page.state = 0;
+  page.openChatAttachment({}, movie);
+  assert.equal(page.previewVideo, movie);
+  page.onPageHide();
+  assert.equal(page.previewVideo, undefined);
+  page.openChatAttachment({}, movie);
+  page.foreground = false;
+  page.updateForeground();
+  assert.equal(page.previewVideo, undefined);
+  assert.match(pageMethodSource(native, 'syncVoiceSession'), /roomChanged \|\| snapshot\.state !== CallState\.IDLE[^]*?closeChatAction/);
+  const { resolveWindowLayout } = load('common/LayoutBreakpoints');
+  for (const [device, contentWidth, narrow] of [['phone', 360, true], ['tablet', 640, false],
+    ['2in1', 600, true], ['2in1', 1200, false]]) {
+    page.layout = resolveWindowLayout(device, contentWidth, 600);
+    page.safeArea = { contentWidth };
+    assert.equal(page.narrowChatTools(), narrow);
+  }
+
+  let stickerCalls = 0;
+  const storeRuntime = runtime({
+    ...storeMocks(),
+    'oopz/OopzSession': {
+      OopzSession: class extends MockSession {
+        async getOfficialStickers() {
+          stickerCalls++;
+          return [{ id: '008', url: 'https://cdn.example/008.gif', displayName: '官方', width: 1, height: 1, animated: true }];
+        }
+      }
+    }
+  });
+  const store = storeRuntime.load('store/AppStore').AppStore.get();
+  const first = store.ensureOfficialStickers();
+  assert.equal(store.ensureOfficialStickers(), first, 'concurrent list requests share one promise');
+  await first;
+  await store.ensureOfficialStickers();
+  assert.equal(stickerCalls, 1, 'official sticker list is fetched once');
+  assert.equal(store.getOfficialStickerUrl('008'), 'https://cdn.example/008.gif');
+  store.resetOfficialStickers();
+  let failures = 0;
+  store.session.getOfficialStickers = async () => { failures++; throw new Error('offline'); };
+  assert.equal(await store.ensureOfficialStickers(), false);
+  assert.equal(await store.ensureOfficialStickers(), false);
+  assert.equal(failures, 1, 'temporary failures do not retry on every render');
+  store.officialStickersRetryAt = 0;
+  const pending = deferred();
+  store.session.getOfficialStickers = () => pending.promise;
+  const stale = store.ensureOfficialStickers();
+  store.session.clearCred();
+  store.resetOfficialStickers();
+  pending.resolve(entries);
+  assert.equal(await stale, false);
+  assert.equal(store.getOfficialStickerUrl('008'), '');
+  console.log('Chat attachments: sticker/animated image types, field parsing/merge, official sticker markers/list cache, tiered cards, transfer guards and role boundary passed');
 }
 
 async function testCommunityRequests() {
@@ -1424,6 +1922,22 @@ async function testChatTimeline() {
   source.unregisterDataChangeListener(changes);
   sync();
   assert.deepEqual(events, []);
+  const media = (url, fields) => protocol.parseChatMessageRaw({
+    messageId: 'media', person: 'self', channel, area: 'area', timestamp: 50,
+    attachments: [{ fileKey: 'k', url, attachmentType: 'CUSTOM_STICKER', ...fields }]
+  });
+  store.appendMessage(channel, media('https://cdn.example/first', { hash: 'abc', fileSize: 123 }));
+  store.appendMessage(channel, media('https://cdn.example/second', { animated: true }));
+  let merged = store.getChatMessage(channel, 'media').attachments[0];
+  assert.equal(merged.url, 'https://cdn.example/second');
+  assert.equal(merged.hash, 'abc');
+  assert.equal(merged.fileSize, 123);
+  store.session.getChannelMessages = async () => [media('https://cdn.example/history', { previewFileKey: 'p' })];
+  await store.loadChannelMessages('area', channel);
+  merged = store.getChatMessage(channel, 'media').attachments[0];
+  assert.equal(merged.url, 'https://cdn.example/history');
+  assert.equal(merged.previewFileKey, 'p');
+  assert.equal(merged.animated, true);
   console.log('ChatMessageDataSource: append/update/delete/reload, client-to-server key, theme/font, history and recall passed');
 }
 
@@ -1584,9 +2098,9 @@ function testWindowLayout() {
   assert.match(page, /if \(this\.mobileDockVisible\(\$\$\.pane\)\) \{\s*BottomBar\(\{[\s\S]*?showMiniBar: false/);
   assert.match(page, /private showsMobileBottomBar\(pane: MobilePane\): boolean \{\s*return pane !== 'room' \|\| this\.selectedChannelObj\?\.type !== 'TEXT';/);
   const mobile = page.slice(page.indexOf('private mobileShell('), page.indexOf('private mobileDestination('));
-  assert.match(page, /if \(this\.layout\.compactComposer && this\.chatToolsOpen\) \{\s*Row[^\n]*\{\s*this\.chatImageTools\(\)\s*this\.chatEmojiTool\(\)/);
+  assert.match(page, /if \(this\.chatToolsOpen\) \{\s*Scroll\(\)[^]*?if \(this\.narrowChatTools\(\)\) \{\s*this\.chatImageTools\(\)\s*this\.chatEmojiTool\(\)/);
   assert.match(page, /placeholder: this\.layout\.compactComposer \? '发消息…' : `发消息到 #/);
-  assert.match(page, /if \(this\.layout\.compactComposer && this\.chatToolsOpen\)[\s\S]*?this\.chatEmojiTool\(\)\s*this\.mentionTool\(\)/);
+  assert.match(page, /this\.chatEmojiTool\(\)\s*this\.mentionTool\(\)\s*}\s*this\.chatActionTool\(true\)\s*this\.chatActionTool\(false\)[^]*?scrollBar\(BarState\.Off\)/);
   const composer = page.slice(page.indexOf('Row({ space: this.layout.compactComposer ||'), page.indexOf('private desktopRoomHeader'));
   assert.doesNotMatch(composer, /this\.mentionTool\(\)/, 'the phone input row keeps its full width');
   assert.match(composer, /\.onTextSelectionChange\(/);
@@ -1828,7 +2342,7 @@ function testThemeContrast() {
       }
     }
     for (const [text, surface] of [[theme.text, theme.surface], [theme.text, theme.tint],
-      [theme.speaking, theme.speakingSoft], [theme.warn, theme.warnSoft], [theme.textSecondary, theme.surfaceSolid],
+      [theme.speaking, theme.speakingSoft], [theme.warn, theme.warnSoft], [theme.warn, theme.surfaceSolid], [theme.textSecondary, theme.surfaceSolid],
       [theme.textMuted, theme.surfaceAlt], [theme.dangerForeground, theme.surfaceSolid],
       [theme.accentText, theme.accent], [theme.dangerText, theme.dangerFill]]) {
       assert.ok(ratio(text, surface) >= 4.5, `${text} on ${surface}`);
@@ -1838,6 +2352,7 @@ function testThemeContrast() {
   assert.ok(ratio(RoomCoverColors.detail, RoomCoverColors.surface) >= 4.5);
   assert.ok(ratio(RoomCoverColors.speaking, RoomCoverColors.surface) >= 4.5);
   assert.ok(ratio(MediaViewerColors.text, MediaViewerColors.control) >= 4.5);
+  assert.ok(ratio(MediaViewerColors.text, MediaViewerColors.surface) >= 4.5);
   console.log('Theme: normal surfaces, destructive actions, cover text and media viewer contrast passed');
 }
 
@@ -1915,6 +2430,8 @@ await testAppStore();
 await testVoiceRoute();
 await testNativeCallOutput();
 testChatPolish();
+await testChatAttachmentsAndOfficialStickers();
+await testAttachmentTransfer();
 await testCommunityRequests();
 await testMembership();
 await testChatTimeline();

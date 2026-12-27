@@ -10,6 +10,8 @@ import { supportsApi } from '../common/PlatformCompat';
 import { resolveIsDark } from '../common/Theme';
 import { DEFAULT_VOICE_MODE, resolveVoiceMode, VoiceMode } from '../common/VoiceMode';
 import { chatClientMessageKey, OopzSession } from '../oopz/OopzSession';
+import { mergeChatAttachments } from '../oopz/OopzAttachments';
+import { OopzOfficialStickerCache } from '../oopz/OopzOfficialStickers';
 import { DiscoveryArea, joinedArea } from '../oopz/OopzDiscovery';
 import { OopzCredStore } from '../oopz/OopzCredStore';
 import { UnreadPersistence } from './UnreadPersistence';
@@ -87,6 +89,9 @@ export class AppStore {
   private readonly pendingRecalls: Map<string, OopzCred> = new Map<string, OopzCred>();
   readonly personByUid: Map<string, OopzPersonInfo> = new Map<string, OopzPersonInfo>();
   readonly personByPid: Map<number, OopzPersonInfo> = new Map<number, OopzPersonInfo>();
+  private readonly officialStickers: OopzOfficialStickerCache = new OopzOfficialStickerCache();
+  private officialStickersRetryAt: number = 0;
+  private officialStickersLoading?: Promise<boolean>;
 
   private credStore?: OopzCredStore;
   private unreadPersistence?: UnreadPersistence;
@@ -430,6 +435,42 @@ export class AppStore {
   private syncCredStorage(cred?: OopzCred): void {
     AppStorage.setOrCreate<string>('oopzAccountUid', cred !== undefined ? cred.personUid : '');
     AppStorage.setOrCreate<string>('oopzDeviceId', cred !== undefined ? cred.deviceId : '');
+    this.resetOfficialStickers();
+  }
+
+  private resetOfficialStickers(): void {
+    this.officialStickers.clear();
+    this.officialStickersRetryAt = 0;
+    this.officialStickersLoading = undefined;
+  }
+
+  getOfficialStickerUrl(id: string): string {
+    return this.officialStickers.urlFor(id);
+  }
+
+  ensureOfficialStickers(): Promise<boolean> {
+    if (this.officialStickersLoading !== undefined) return this.officialStickersLoading;
+    const cred = this.session.getCred();
+    if (!cred || this.logoutWork !== undefined || this.officialStickers.size() > 0 ||
+      Date.now() < this.officialStickersRetryAt) return Promise.resolve(false);
+    this.officialStickersLoading = this.loadOfficialStickers(cred);
+    return this.officialStickersLoading;
+  }
+
+  private async loadOfficialStickers(cred: OopzCred): Promise<boolean> {
+    try {
+      const entries = await this.session.getOfficialStickers();
+      if (this.session.getCred() !== cred || entries.length === 0) return false;
+      this.officialStickers.replace(entries);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      if (this.session.getCred() === cred) {
+        this.officialStickersRetryAt = Date.now() + 60000;
+        this.officialStickersLoading = undefined;
+      }
+    }
   }
 
   private cachePerson(person: OopzPersonInfo): void {
@@ -859,7 +900,7 @@ export class AppStore {
     if (known || this.isChatMessageRecalled(channelId, msg.messageId) ||
       this.isChatMessageRecalled(channelId, chatClientMessageKey(msg)) ||
       (last !== undefined && msg.timestampMs < last.timestampMs)) {
-      this.updateChatCache(channelId, messages.concat([msg]));
+      this.updateChatCache(channelId, messages.concat([msg]), msg);
       return known ? 'known' : 'merged';
     }
     messages.push(msg);
@@ -898,7 +939,8 @@ export class AppStore {
     return this.recalledIds.get(channelId)?.has(messageId) ?? false;
   }
 
-  private updateChatCache(channelId: string, messages: OopzChatMessage[]): OopzChatMessage[] {
+  private updateChatCache(channelId: string, messages: OopzChatMessage[],
+    latest?: OopzChatMessage): OopzChatMessage[] {
     const recalled = this.recalledIds.get(channelId);
     const serverByClient = new Map<string, string>();
     // A recall can arrive before the send acknowledgement that links the two IDs.
@@ -931,7 +973,10 @@ export class AppStore {
         const mentions = !primary.mentionList?.length && fallback.mentionList?.length ?
           fallback.mentionList : primary.mentionList;
         const all = fallback.isMentionAll === true ? true : primary.isMentionAll;
-        const attachments = primary.attachments.length > 0 ? primary.attachments : fallback.attachments;
+        // History is prepended, live echoes are appended. Prefer the fresh media URL even when
+        // the other message has the more complete client/server identity.
+        const attachments = msg === latest ? mergeChatAttachments(msg.attachments, cached.attachments) :
+          mergeChatAttachments(cached.attachments, msg.attachments);
         if (referenceId !== primary.referenceMessageId || reference !== primary.reference ||
           mentions !== primary.mentionList || all !== primary.isMentionAll ||
           content !== primary.content || attachments !== primary.attachments) {

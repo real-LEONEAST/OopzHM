@@ -11,6 +11,8 @@ import type {
   OopzArea, OopzChannelMember, OopzChatAttachment, OopzChatImage, OopzChatMessage, OopzChatReference, OopzPersonInfo,
   OopzUploadedChatImage, OopzVoiceChannel
 } from '../oopz/OopzSession';
+import { chatAttachmentView } from '../oopz/OopzAttachments';
+import { hasOfficialStickerMarker } from '../oopz/OopzOfficialStickers';
 import { rsaEncryptPassword, rsaSignBase64 } from '../oopz/OopzCrypto';
 import { ensureOopzEmojiFont, OOPZ_EMOJI_FONT_FAMILY } from '../oopz/OopzEmojiFont';
 import { extractAppId } from '../oopz/OopzToken';
@@ -35,6 +37,9 @@ import {
   ChatImageDraft, discardChatImage, pasteChatImage, pickChatImage, prepareChatImageFromUri
 } from '../components/ChatImagePicker';
 import { ChatImagePreview } from '../components/ChatImagePreview';
+import { ChatVideoPreview } from '../components/ChatVideoPreview';
+import { RoleGrantPanel } from '../components/RoleGrantPanel';
+import { transferAttachment } from '../common/ChatAttachmentTransfer';
 import { LoginForm } from '../components/LoginForm';
 import { PageNotice } from '../components/PageNotice';
 import { StartupCover } from '../components/StartupCover';
@@ -53,7 +58,7 @@ import type { MessageSearchResult } from '../oopz/MessageSearch';
 import { extractDroppedImageCandidates, FILE_URI_UTD, filterDroppedImages } from '../common/DropImageHelper';
 import { BottomBarLayout, MOBILE_DOMAIN_RAIL_WIDTH, resolveWindowLayout, WindowLayout } from '../common/LayoutBreakpoints';
 import {
-  AppSpacing, getTheme, nativeDialogOptions, nativeMenuOptions, nativeToastOptions, RoomCoverColors
+  AppFont, AppSpacing, getTheme, nativeDialogOptions, nativeMenuOptions, nativeToastOptions, RoomCoverColors
 } from '../common/Theme';
 import { windowSafeArea, WindowSafeAreaState } from '../common/WindowSafeArea';
 import { isContextMenuKey, WorkspaceShortcutKeys } from '../common/WorkspaceShortcuts';
@@ -199,6 +204,9 @@ struct NativeVoice {
   private uploadedChatImage?: OopzUploadedChatImage;
   private chatSendAttempt?: ChatSendAttempt;
   @State private previewImage?: OopzChatAttachment = undefined;
+  @State private previewVideo?: OopzChatAttachment = undefined;
+  @State private rolePanelOpen: boolean = false;
+  private attachmentWork: boolean = false;
   @State private recallConfirming: boolean = false;
   @State private recallBusy: boolean = false;
   private menuX: number = 0;
@@ -322,6 +330,7 @@ struct NativeVoice {
       this.setMobilePane('channels', false);
       this.chatDrafts.clearAll();
       this.clearComposer();
+      this.closeChatAction(false);
       this.resetChatAttachments();
       this.resetChatTimeline();
     }));
@@ -329,6 +338,7 @@ struct NativeVoice {
       if (!this.activePage || areaId !== this.selectedAreaId) return;
       if (reason === 'area' || reason === 'role') {
         this.mentionQuery = undefined;
+        this.rolePanelOpen = false;
         this.adminPermissionRead++;
         this.canManageArea = canOpenAreaAdmin(this.store.getAreaDetail(areaId));
         if (!this.canManageArea) this.setAreaAdminOpen(false);
@@ -368,6 +378,7 @@ struct NativeVoice {
 
   onPageHide(): void {
     this.shortcutKeys.reset();
+    if (this.previewVideo !== undefined) this.closeChatAction();
     if (this.isPc) windowSafeArea.setMergedCaption(false);
   }
 
@@ -404,9 +415,9 @@ struct NativeVoice {
   }
 
   private workspaceLayerOpen(): boolean {
-    return this.hasChatAction() || this.channelMenuId.length > 0 || this.domainMenuOpen || this.emojiPickerOpen ||
-      this.chatToolsOpen || this.mentionQuery !== undefined || this.mediaInputMenuOpen || this.areaAdminOpen ||
-      (this.mobilePane === 'discover' && this.desktopPane === 'room');
+    return this.hasChatAction() || this.rolePanelOpen || this.channelMenuId.length > 0 || this.domainMenuOpen ||
+      this.emojiPickerOpen || this.chatToolsOpen || this.mentionQuery !== undefined || this.mediaInputMenuOpen ||
+      this.areaAdminOpen || (this.mobilePane === 'discover' && this.desktopPane === 'room');
   }
 
   private micGainVisible(): boolean {
@@ -447,6 +458,10 @@ struct NativeVoice {
     }
     if (this.chatToolsOpen) {
       this.chatToolsOpen = false;
+      return true;
+    }
+    if (this.rolePanelOpen) {
+      this.rolePanelOpen = false;
       return true;
     }
     if (this.mediaInputMenuOpen) {
@@ -526,7 +541,10 @@ struct NativeVoice {
       this.discoveryBack = undefined;
       this.paneBeforeAccount = pane;
     }
-    if (pane !== 'room') this.chatToolsOpen = false;
+    if (pane !== 'room') {
+      this.chatToolsOpen = false;
+      this.rolePanelOpen = false;
+    }
     this.mobilePane = pane;
     this.syncMobileNavigation(animate);
   }
@@ -623,7 +641,10 @@ struct NativeVoice {
   }
 
   private updateForeground(): void {
-    if (!this.foreground) this.shortcutKeys.reset();
+    if (!this.foreground) {
+      this.shortcutKeys.reset();
+      if (this.previewVideo !== undefined) this.closeChatAction();
+    }
     if (this.activePage && this.foreground) this.alignChatAfterLayout();
   }
 
@@ -957,6 +978,7 @@ struct NativeVoice {
     if (this.selectedAreaId !== areaId) this.canManageArea = false;
     this.closeChatAction(false);
     this.setAreaAdminOpen(false);
+    this.rolePanelOpen = false;
     if (advanceMobile) this.setMobilePane('channels');
     this.selectedAreaId = areaId;
     if (prepared && this.store.getAreaDetail(areaId)) {
@@ -999,6 +1021,7 @@ struct NativeVoice {
   private selectChannel(channelId: string): void {
     this.closeChatAction(false);
     this.setAreaAdminOpen(false);
+    this.rolePanelOpen = false;
     this.rememberChannelPosition();
     this.emojiPickerOpen = false;
     this.selectedChannelId = channelId;
@@ -1077,7 +1100,16 @@ struct NativeVoice {
     this.chatToolsOpen = false;
     this.chatReply = undefined;
     this.chatSendAttempt = undefined;
+    this.previewVideo = undefined;
+    this.rolePanelOpen = false;
     this.clearChatImage();
+  }
+
+  private requestOfficialStickersIfNeeded(messages: OopzChatMessage[]): void {
+    if (!messages.some((message: OopzChatMessage): boolean => hasOfficialStickerMarker(message.content))) return;
+    this.store.ensureOfficialStickers().then((loaded: boolean) => {
+      if (loaded && this.activePage && this.selectedChannelId) this.syncChatMessages(false, true);
+    });
   }
 
   private syncContinuationState(): void {
@@ -1431,8 +1463,10 @@ struct NativeVoice {
     const context: ChatMessageContext = {
       selfUid: this.store.session.getCred()?.personUid ?? '',
       findPerson: (uid: string): OopzPersonInfo | undefined => this.chatPerson(uid),
-      isRecalled: (messageId: string): boolean => this.store.isChatMessageRecalled(channel, messageId)
+      isRecalled: (messageId: string): boolean => this.store.isChatMessageRecalled(channel, messageId),
+      stickerUrl: (id: string): string => this.store.getOfficialStickerUrl(id)
     };
+    this.requestOfficialStickersIfNeeded(appended ? [appended] : messages);
     const atTail = appended !== undefined && messages[messages.length - 1] === appended &&
       messages.length === this.chatMessages.totalCount() + 1 && (messages === this.chatCache || messages.length === 1);
     const added = atTail && appended !== undefined ? this.chatMessages.append(appended, context) : undefined;
@@ -1623,7 +1657,7 @@ struct NativeVoice {
   }
 
   private hasChatAction(): boolean {
-    return this.actionItem !== undefined || this.previewImage !== undefined;
+    return this.actionItem !== undefined || this.previewImage !== undefined || this.previewVideo !== undefined;
   }
 
   private beginChatAction(msg: ChatMessageItem): void {
@@ -1704,10 +1738,67 @@ struct NativeVoice {
     this.notice = message;
   }
 
-  private openChatImage(msg: ChatMessageItem, image: OopzChatAttachment): void {
-    if (this.hasChatAction() || !image.url) return;
-    this.beginChatAction(msg);
-    this.previewImage = image;
+  private openChatAttachment(msg: ChatMessageItem, attachment: OopzChatAttachment): void {
+    if (this.hasChatAction() || this.rolePanelOpen || !this.foreground) return;
+    const view = chatAttachmentView(attachment);
+    if (!view.actionable) {
+      this.showChatError(view.subtitle);
+      return;
+    }
+    if (view.kind === 'image') {
+      this.beginChatAction(msg);
+      this.previewImage = attachment;
+    } else if (view.kind === 'video') {
+      if (this.state !== CallState.IDLE) {
+        this.showChatError('通话中暂不支持播放视频附件');
+        return;
+      }
+      this.beginChatAction(msg);
+      this.previewVideo = attachment;
+    } else {
+      this.transferChatAttachment(msg, attachment, false);
+    }
+  }
+
+  private async transferChatAttachment(msg: ChatMessageItem, attachment: OopzChatAttachment,
+    saveOnly: boolean): Promise<void> {
+    const context = this.getAbilityContext();
+    const cred = this.store.session.getCred();
+    const channel = this.selectedChannelId;
+    const area = this.selectedAreaId;
+    if (!context || !cred || this.attachmentWork) return;
+    const current = (): boolean => this.activePage && this.store.session.getCred() === cred &&
+      this.selectedChannelId === channel && this.selectedAreaId === area &&
+      !this.store.isChatMessageRecalled(channel, msg.content.messageId);
+    this.attachmentWork = true;
+    try {
+      const status = await transferAttachment(context, attachment, saveOnly, current);
+      if (status && current()) this.showChatError(status);
+    } catch {
+      if (current()) this.showChatError('附件处理失败');
+    } finally {
+      this.attachmentWork = false;
+    }
+  }
+
+  private openRolePanel(): void {
+    if (!this.selectedAreaId) {
+      this.showChatError('请先选择域');
+      return;
+    }
+    this.mentionQuery = undefined;
+    this.emojiPickerOpen = false;
+    this.rolePanelOpen = true;
+  }
+
+  private openLotteryNotice(): void {
+    this.mentionQuery = undefined;
+    this.emojiPickerOpen = false;
+    this.getUIContext().showAlertDialog(nativeDialogOptions(this.isDark, {
+      title: '发起抽奖',
+      message: '待核实协议，暂不可用',
+      primaryButton: { value: '知道了', action: () => {} }
+    }));
   }
 
   private closeChatAction(restore: boolean = true, focusComposer: boolean = false): void {
@@ -1719,6 +1810,7 @@ struct NativeVoice {
     this.recallConfirming = false;
     this.recallBusy = false;
     this.previewImage = undefined;
+    this.previewVideo = undefined;
     if (!restore || channelId !== this.selectedChannelId || this.actionArea !== this.selectedAreaId) return;
     const saved = this.anchors;
     this.syncChatMessages();
@@ -1983,6 +2075,9 @@ struct NativeVoice {
     const roomChanged = this.callAreaId !== snapshot.areaId || this.callChannelId !== snapshot.channelId;
     const refreshChannels = roomChanged || this.state !== snapshot.state || this.peers !== snapshot.peers;
     if (roomChanged) this.expandedUids.clear();
+    if ((roomChanged || snapshot.state !== CallState.IDLE) && this.previewVideo !== undefined) {
+      this.closeChatAction();
+    }
     if (snapshot.state === CallState.IDLE && this.state !== CallState.IDLE) {
       this.showMicGain = false;
       this.mediaInputMenuOpen = false;
@@ -2908,7 +3003,7 @@ struct NativeVoice {
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start)
 
-      if (!this.layout.compactComposer) { this.mentionTool() }
+      if (!this.narrowChatTools()) { this.mentionTool() }
       Button({ type: ButtonType.Normal }) {
         SymbolGlyph($r('sys.symbol.magnifyingglass')).fontSize(17)
           .fontColor([this.chatSearchOpen ? getTheme(this.isDark).accent : getTheme(this.isDark).textSecondary])
@@ -3121,6 +3216,27 @@ struct NativeVoice {
   }
 
   @Builder
+  private chatActionTool(role: boolean) {
+    Button({ type: ButtonType.Normal }) {
+      SymbolGlyph(role ? $r('sys.symbol.person') : $r('sys.symbol.gift'))
+        .fontSize(AppFont.icon).fontColor([getTheme(this.isDark).text])
+    }.width(this.layout.compactChat ? 36 : 46).height(42).padding(0).borderRadius(AppSpacing.radiusSm)
+      .backgroundColor(getTheme(this.isDark).surfaceAlt)
+      .accessibilityText(role ? '发放身份' : '发起抽奖')
+      .hoverEffect(HoverEffect.Highlight)
+      .onClick(() => {
+        this.chatToolsOpen = false;
+        if (role) this.openRolePanel();
+        else this.openLotteryNotice();
+      })
+  }
+
+  private narrowChatTools(): boolean {
+    return this.layout.compactComposer || this.safeArea.contentWidth - this.layout.domainRailWidth -
+      this.layout.channelPaneWidth < 420;
+  }
+
+  @Builder
   private chatHistory() {
     Column({ space: this.layout.compactChat ? 4 : 10 }) {
       if (this.chatSearchOpen) {
@@ -3154,7 +3270,10 @@ struct NativeVoice {
           onHistory: () => { this.loadOlderMessages(true); },
           onJumpToEnd: () => { this.jumpToChatEnd(); },
           onMessageMenu: (item: ChatMessageItem, x: number, y: number) => { this.openMessageMenu(item, x, y); },
-          onPreview: (item: ChatMessageItem, image: OopzChatAttachment) => { this.openChatImage(item, image); }
+          onPreview: (item: ChatMessageItem, attachment: OopzChatAttachment) => { this.openChatAttachment(item, attachment); },
+          onSaveAttachment: (item: ChatMessageItem, attachment: OopzChatAttachment) => {
+            this.transferChatAttachment(item, attachment, true);
+          }
         }).width('100%').height('100%')
         if (this.mentionQuery !== undefined) {
           ChatMentionPicker({
@@ -3194,30 +3313,36 @@ struct NativeVoice {
         this.chatImageDraft()
       }
 
-      if (this.layout.compactComposer && this.chatToolsOpen) {
-        Row({ space: 8 }) {
-          this.chatImageTools()
-          this.chatEmojiTool()
-          this.mentionTool()
+      if (this.chatToolsOpen) {
+        Scroll() {
+          Row({ space: AppSpacing.sm }) {
+            if (this.narrowChatTools()) {
+              this.chatImageTools()
+              this.chatEmojiTool()
+              this.mentionTool()
+            }
+            this.chatActionTool(true)
+            this.chatActionTool(false)
+          }.padding({ left: AppSpacing.sm, right: AppSpacing.sm })
         }
-        .width('100%')
-        .padding({ left: 6, right: 6 })
+        .width('100%').height(42).align(Alignment.Start)
+        .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
       }
 
       Row({ space: this.layout.compactComposer || this.layout.compactChat ? 4 : 8 }) {
-        if (this.layout.compactComposer) {
-          Button({ type: ButtonType.Normal }) {
-            SymbolGlyph(this.chatToolsOpen ? $r('sys.symbol.xmark') : $r('sys.symbol.plus'))
-              .fontSize(20).fontColor([getTheme(this.isDark).text])
-          }
-          .width(42).height(42).padding(0).borderRadius(14)
-          .backgroundColor(this.chatToolsOpen ? getTheme(this.isDark).accentSoft : getTheme(this.isDark).surfaceAlt)
-          .accessibilityText(this.chatToolsOpen ? '收起聊天工具' : '展开聊天工具，粘贴图片、选图、表情和提及')
-          .onClick(() => {
-            this.mentionQuery = undefined;
-            this.chatToolsOpen = !this.chatToolsOpen;
-          })
-        } else {
+        Button({ type: ButtonType.Normal }) {
+          SymbolGlyph(this.chatToolsOpen ? $r('sys.symbol.xmark') : $r('sys.symbol.plus'))
+            .fontSize(AppFont.icon).fontColor([getTheme(this.isDark).text])
+        }
+        .width(42).height(42).padding(0).borderRadius(AppSpacing.radiusSm)
+        .backgroundColor(this.chatToolsOpen ? getTheme(this.isDark).accentSoft : getTheme(this.isDark).surfaceAlt)
+        .accessibilityText(this.chatToolsOpen ? '收起聊天工具' : '展开聊天工具')
+        .onClick(() => {
+          this.mentionQuery = undefined;
+          this.emojiPickerOpen = false;
+          this.chatToolsOpen = !this.chatToolsOpen;
+        })
+        if (!this.narrowChatTools()) {
           this.chatImageTools()
         }
 
@@ -3259,7 +3384,7 @@ struct NativeVoice {
           })
           .onSubmit(() => { this.sendChatMessage(); })
 
-        if (!this.layout.compactComposer) {
+        if (!this.narrowChatTools()) {
           this.chatEmojiTool()
         }
 
@@ -3756,11 +3881,17 @@ struct NativeVoice {
         .padding({ top: this.showLogin ? 0 : this.safeArea.contentTop,
           left: this.isPc && !this.showLogin ? this.safeArea.contentLeft : 0,
           right: this.isPc && !this.showLogin ? this.safeArea.contentRight : 0 })
-        .enabled(!this.hasChatAction() && !this.quittingArea)
-        .accessibilityLevel(this.hasChatAction() ? 'no-hide-descendants' : 'auto')
+        .enabled(!this.hasChatAction() && !this.rolePanelOpen && !this.quittingArea)
+        .accessibilityLevel(this.hasChatAction() || this.rolePanelOpen ? 'no-hide-descendants' : 'auto')
       if (this.previewImage !== undefined) {
         ChatImagePreview({
-          imageUrl: this.previewImage.url, imageName: this.previewImage.displayName || '图片',
+          imageUrl: this.previewImage.url, imageName: chatAttachmentView(this.previewImage).title,
+          isDesktop: this.isPc, compactWidth: this.layout.widthClass === 'compact',
+          compactHeight: this.layout.compactHeight, onClose: () => { this.closeChatAction(); }
+        })
+      } else if (this.previewVideo !== undefined) {
+        ChatVideoPreview({
+          videoUrl: this.previewVideo.url, videoTitle: chatAttachmentView(this.previewVideo).title,
           isDesktop: this.isPc, compactWidth: this.layout.widthClass === 'compact',
           compactHeight: this.layout.compactHeight, onClose: () => { this.closeChatAction(); }
         })
@@ -3773,6 +3904,12 @@ struct NativeVoice {
           onCopy: () => { this.copyChatMessage(); },
           onChooseRecall: () => { this.recallConfirming = true; },
           onSubmit: () => { this.submitChatRecall(); }
+        })
+      }
+      if (this.rolePanelOpen) {
+        RoleGrantPanel({
+          areaId: this.selectedAreaId, isDark: this.isDark, compactHeight: this.layout.compactHeight,
+          onClose: () => { this.rolePanelOpen = false; }
         })
       }
       if (this.startupCoverEnabled) {

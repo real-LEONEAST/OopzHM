@@ -1,12 +1,15 @@
 import { KeyCode } from '@kit.InputKit';
-import { AppSpacing, DIALOG_SCRIM, getTheme } from '../common/Theme';
+import { AppFont, AppSpacing, DIALOG_SCRIM, getTheme } from '../common/Theme';
 import { WindowSafeAreaState } from '../common/WindowSafeArea';
 import { isContextMenuKey } from '../common/WorkspaceShortcuts';
 import { OOPZ_EMOJI_FONT_FAMILY } from '../oopz/OopzEmojiFont';
 import { OopzChatAttachment } from '../oopz/OopzSession';
+import { chatAttachmentView, ChatAttachmentView } from '../oopz/OopzAttachments';
 import { WindowBackground } from './WindowBackground';
 
-import { chatMessageExcerpt, ChatMessageItem, ChatReferenceView, ChatTextRun, isChatImage } from './ChatMessageDataSource';
+import {
+  chatMessageExcerpt, ChatMessageItem, ChatReferenceView, ChatStickerView, ChatTextRun, isChatImage
+} from './ChatMessageDataSource';
 
 @Component
 export struct ChatReferenceStrip {
@@ -50,8 +53,10 @@ export struct ChatMessageRow {
   @Prop isDesktop: boolean = false;
   onMessageMenu: (item: ChatMessageItem, windowX: number, windowY: number) => void = () => {};
   onPreview: (item: ChatMessageItem, att: OopzChatAttachment) => void = () => {};
+  onSaveAttachment: (item: ChatMessageItem, att: OopzChatAttachment) => void = () => {};
   @State private hovered: boolean = false;
   @State private failedAttachmentUrls: string[] = [];
+  @State private failedStickerKeys: string[] = [];
   private readonly textController: TextController = new TextController();
   private selectionMenuTimer: number = -1;
 
@@ -83,8 +88,27 @@ export struct ChatMessageRow {
     }
   }
 
-  private canShowImage(att: OopzChatAttachment): boolean {
-    return isChatImage(att) && !this.attachmentFailed(att);
+  private retryAttachment(att: OopzChatAttachment): void {
+    this.failedAttachmentUrls = this.failedAttachmentUrls.filter((url: string): boolean => url !== att.url);
+  }
+
+  private stickerKey(sticker: ChatStickerView): string {
+    return sticker.id + '|' + sticker.url;
+  }
+
+  private stickerFailed(sticker: ChatStickerView): boolean {
+    return this.failedStickerKeys.includes(this.stickerKey(sticker));
+  }
+
+  private markStickerFailed(sticker: ChatStickerView): void {
+    const key = this.stickerKey(sticker);
+    if (!this.failedStickerKeys.includes(key)) {
+      this.failedStickerKeys = this.failedStickerKeys.concat(key);
+    }
+  }
+
+  private canShowSticker(sticker: ChatStickerView): boolean {
+    return sticker.url.length > 0 && !this.stickerFailed(sticker);
   }
 
   private handleMouse(event: MouseEvent): void {
@@ -106,7 +130,7 @@ export struct ChatMessageRow {
   private textBubble() {
     Text(undefined, { controller: this.textController }) {
       if (this.item.content.textRuns.length === 0) {
-        Span(this.item.content.cleanText)
+        Span(this.item.content.bodyText)
       } else {
         ForEach(this.item.content.textRuns, (run: ChatTextRun) => {
           if (run.isMention) {
@@ -134,65 +158,134 @@ export struct ChatMessageRow {
   }
 
   @Builder
+  private sticker(sticker: ChatStickerView) {
+    if (this.canShowSticker(sticker)) {
+      Image(sticker.url)
+        .constraintSize({ maxWidth: 150, maxHeight: 150 })
+        .objectFit(ImageFit.Contain).borderRadius(AppSpacing.radiusSm).draggable(false)
+        .onError(() => { this.markStickerFailed(sticker); })
+        .accessibilityText(sticker.fallback)
+    } else {
+      Text(sticker.fallback)
+        .fontSize(AppFont.body).fontColor(getTheme(this.isDark).text)
+        .padding(AppSpacing.sm).borderRadius(AppSpacing.radiusSm)
+        .backgroundColor(getTheme(this.isDark).surface)
+    }
+  }
+
+  @Builder
   private thumbnail(att: OopzChatAttachment) {
     Image(att.url)
       .constraintSize({ maxWidth: 260, maxHeight: 200 })
-      .borderRadius(12)
+      .borderRadius(AppSpacing.radiusSm)
       .objectFit(ImageFit.Cover)
       .border({ width: 1, color: getTheme(this.isDark).borderSubtle })
       .draggable(false)
       .onError(() => { this.markAttachmentFailed(att); })
-      .accessibilityText(att.displayName || '图片附件')
+      .accessibilityText(chatAttachmentView(att).title)
   }
 
   @Builder
   private attachmentPlaceholder(att: OopzChatAttachment) {
-    Row({ space: 8 }) {
-      SymbolGlyph($r('sys.symbol.doc_text')).fontSize(18)
-        .fontColor([getTheme(this.isDark).textSecondary])
-      Column({ space: 2 }) {
-        Text(att.displayName || (isChatImage(att) ? '图片附件' : '非图片附件'))
-          .fontSize(13).fontColor(getTheme(this.isDark).text)
-          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text(isChatImage(att) ? '图片加载失败' : '暂不支持在消息内预览')
-          .fontSize(11).fontColor(getTheme(this.isDark).textMuted)
-          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+    Row({ space: AppSpacing.sm }) {
+      Text('图片加载失败').fontSize(AppFont.body).fontColor(getTheme(this.isDark).textSecondary)
+      Button({ type: ButtonType.Normal }) {
+        SymbolGlyph($r('sys.symbol.arrow_clockwise')).fontSize(AppFont.icon)
+          .fontColor([getTheme(this.isDark).text])
+      }
+        .width(36).height(36).padding(0).borderRadius(AppSpacing.radiusSm)
+        .backgroundColor(getTheme(this.isDark).surfaceAlt)
+        .accessibilityText('重新加载图片')
+        .onClick(() => { this.retryAttachment(att); })
     }
-      .constraintSize({ maxWidth: 260 })
-      .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-      .borderRadius(10)
+      .padding(AppSpacing.sm).borderRadius(AppSpacing.radiusSm)
       .backgroundColor(getTheme(this.isDark).surface)
-      .border({ width: 1, color: getTheme(this.isDark).borderSubtle })
-      .accessibilityText(isChatImage(att) ? '图片加载失败' : '非图片附件，无法预览')
   }
 
   @Builder
-  private attachmentBody(att: OopzChatAttachment) {
-    if (this.canShowImage(att)) {
-      this.thumbnail(att)
+  private attachmentSummary(view: ChatAttachmentView) {
+    Row({ space: AppSpacing.sm }) {
+      if (view.kind === 'file' && view.extension) {
+        Text(view.extension.toUpperCase().slice(0, 4))
+          .fontSize(AppFont.caption).fontWeight(FontWeight.Bold).fontColor(getTheme(this.isDark).accent)
+          .width(40).height(36).textAlign(TextAlign.Center)
+          .backgroundColor(getTheme(this.isDark).surfaceAlt).borderRadius(AppSpacing.radiusSm)
+      } else {
+        SymbolGlyph(view.kind === 'video' ? $r('sys.symbol.play_circle') :
+          (view.kind === 'audio' ? $r('sys.symbol.music') : $r('sys.symbol.doc_text')))
+          .fontSize(AppFont.icon).fontColor([getTheme(this.isDark).textSecondary])
+      }
+      Column({ space: AppSpacing.xs }) {
+        Text(view.title).fontSize(AppFont.body).fontColor(getTheme(this.isDark).text)
+          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (view.subtitle) {
+          Text(view.subtitle).fontSize(AppFont.caption).fontColor(getTheme(this.isDark).textSecondary)
+        }
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+    }.width('100%')
+  }
+
+  @Builder
+  private attachmentOpenTarget(att: OopzChatAttachment, view: ChatAttachmentView) {
+    if (!this.isDesktop && this.hasActions()) {
+      Stack() { this.attachmentSummary(view) }
+        .layoutWeight(1)
+        .gesture(GestureGroup(GestureMode.Exclusive,
+          LongPressGesture({ duration: 470 }).onAction(() => { this.onMessageMenu(this.item, 0, 0); }),
+          TapGesture().onAction(() => { if (view.actionable) this.onPreview(this.item, att); })
+        ))
+    } else if (view.actionable) {
+      Stack() { this.attachmentSummary(view) }
+        .layoutWeight(1).focusable(true).borderRadius(AppSpacing.radiusSm)
+        .accessibilityText('打开附件 ' + view.title)
+        .hoverEffect(HoverEffect.Highlight)
+        .onClick(() => { this.onPreview(this.item, att); })
     } else {
-      this.attachmentPlaceholder(att)
+      Stack() { this.attachmentSummary(view) }.layoutWeight(1)
     }
+  }
+
+  @Builder
+  private attachmentCard(att: OopzChatAttachment, view: ChatAttachmentView) {
+    // Keep the save button outside both the touch gesture group and the desktop click target.
+    Row({ space: AppSpacing.sm }) {
+      this.attachmentOpenTarget(att, view)
+      if (view.actionable && (view.kind === 'audio' || view.kind === 'file')) {
+        Button({ type: ButtonType.Normal }) {
+          SymbolGlyph($r('sys.symbol.download')).fontSize(AppFont.icon)
+            .fontColor([getTheme(this.isDark).textSecondary])
+        }
+          .width(36).height(36).padding(0).borderRadius(AppSpacing.radiusSm)
+          .backgroundColor(getTheme(this.isDark).surfaceAlt)
+          .accessibilityText('保存附件 ' + view.title)
+          .hoverEffect(HoverEffect.Highlight)
+          .onClick(() => { this.onSaveAttachment(this.item, att); })
+      }
+    }
+      .width('100%').constraintSize({ maxWidth: 280 })
+      .padding(AppSpacing.sm).borderRadius(AppSpacing.radiusSm)
+      .backgroundColor(getTheme(this.isDark).surface)
+      .border({ width: 1, color: getTheme(this.isDark).borderSubtle })
   }
 
   @Builder
   private attachment(att: OopzChatAttachment) {
-    if (!this.isDesktop && this.hasActions()) {
-      Stack() { this.attachmentBody(att) }
+    if (!isChatImage(att) || !chatAttachmentView(att).hasValidUrl) {
+      this.attachmentCard(att, chatAttachmentView(att))
+    } else if (this.attachmentFailed(att)) {
+      this.attachmentPlaceholder(att)
+    } else if (!this.isDesktop && this.hasActions()) {
+      Stack() { this.thumbnail(att) }
         .gesture(GestureGroup(GestureMode.Exclusive,
           LongPressGesture({ duration: 470 }).onAction(() => { this.onMessageMenu(this.item, 0, 0); }),
-          TapGesture().onAction(() => { if (this.canShowImage(att)) this.onPreview(this.item, att); })
+          TapGesture().onAction(() => { this.onPreview(this.item, att); })
         ))
-    } else if (this.canShowImage(att)) {
-      Stack() { this.thumbnail(att) }
-        .focusable(true).borderRadius(12)
-        .accessibilityText('查看大图：' + (att.displayName || '图片附件'))
-        .hoverEffect(HoverEffect.Highlight)
-        .onMouse((event: MouseEvent) => { this.handleMouse(event); })
-        .onClick(() => { this.onPreview(this.item, att); })
     } else {
-      this.attachmentPlaceholder(att)
+      Stack() { this.thumbnail(att) }
+        .focusable(true).borderRadius(AppSpacing.radiusSm)
+        .accessibilityText('查看大图 ' + chatAttachmentView(att).title)
+        .hoverEffect(HoverEffect.Highlight)
+        .onClick(() => { this.onPreview(this.item, att); })
     }
   }
 
@@ -239,7 +332,7 @@ export struct ChatMessageRow {
           ChatReferenceStrip({ reference: this.item.content.reference, isDark: this.isDark })
         }
 
-        if (this.item.content.cleanText.length > 0) {
+        if (this.item.content.bodyText.length > 0) {
           if (!this.isDesktop && this.hasActions()) {
             Stack() { this.textBubble() }
               .gesture(LongPressGesture({ duration: 470 }).onAction(() => { this.onMessageMenu(this.item, 0, 0); }))
@@ -248,11 +341,23 @@ export struct ChatMessageRow {
           }
         }
 
+        if (this.item.content.stickers.length > 0) {
+          Column({ space: AppSpacing.sm }) {
+            ForEach(this.item.content.stickers, (sticker: ChatStickerView) => {
+              this.sticker(sticker)
+            }, (sticker: ChatStickerView, idx: number) => this.item.content.mediaRevision + '_s' + idx)
+          }
+          .alignItems(HorizontalAlign.Start)
+          .gesture(LongPressGesture({ duration: 470 }).onAction(() => {
+            if (!this.isDesktop && this.hasActions()) this.onMessageMenu(this.item, 0, 0);
+          }))
+        }
+
         if (this.item.content.attachments.length > 0) {
-          Column({ space: 6 }) {
+          Column({ space: AppSpacing.sm }) {
             ForEach(this.item.content.attachments, (att: OopzChatAttachment, idx: number) => {
               this.attachment(att)
-            }, (att: OopzChatAttachment, idx: number) => `${att.fileKey}_${idx}_${att.url}`)
+            }, (att: OopzChatAttachment, idx: number) => this.item.content.mediaRevision + '_a' + idx)
           }
           .alignItems(HorizontalAlign.Start)
         }
