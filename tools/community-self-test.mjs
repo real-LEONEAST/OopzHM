@@ -327,6 +327,16 @@ async function testSearch() {
   ];
   assert.equal(S.searchMessages(messages, { onlyMentionMe: true }, 'me').length, 1);
   assert.equal(S.searchMessages(messages, { onlyMentionMe: true }, 'me')[0].messageId, 'm1');
+  const stickerMessages = messages.concat([
+    { messageId: 'm5', clientMessageId: '', areaId: 'a', channelId: 'c', senderUid: 'u2',
+      content: "![STICKER]('008')", timestampMs: 50, attachments: [], referenceMessageId: undefined },
+    { messageId: 'm6', clientMessageId: '', areaId: 'a', channelId: 'c', senderUid: 'u2', content: '贴纸',
+      timestampMs: 60, attachments: [{ attachmentType: 'CUSTOM_STICKER', url: 'https://cdn.example/s.webp',
+        fileKey: '', width: 1, height: 1, displayName: '' }], referenceMessageId: undefined }
+  ]);
+  assert.equal(S.searchMessages(stickerMessages, { keyword: '表情' }, 'me')[0].content, '[表情]');
+  assert.doesNotMatch(S.searchMessages(stickerMessages, { keyword: '表情' }, 'me')[0].content, /STICKER/);
+  assert.equal(S.searchMessages(stickerMessages, { onlyImages: true }, 'me').some((item) => item.messageId === 'm6'), true);
   assert.equal(S.searchMessages(messages, { onlyImages: true }, 'me').length, 1);
   assert.equal(S.searchMessages(messages, { onlyImages: true }, 'me')[0].messageId, 'm3');
   assert.equal(S.searchMessages(messages, { onlyReferences: true }, 'me')[0].messageId, 'm3');

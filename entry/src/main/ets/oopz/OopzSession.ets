@@ -17,6 +17,7 @@ import {
 } from './OopzDiscovery';
 import { parseInvite } from './OopzInvite';
 import { cleanMentionUid, encodeMentions, MentionDraft, parseMentionMembers, wireMentionRuns, WireMention } from './OopzMentions';
+import { OfficialStickerEntry, parseOfficialStickerList } from './OopzOfficialStickers';
 
 const LOGIN_PATH: string = '/client/v1/login/v2/login';
 const SMS_SEND_CODE_PATH: string = '/client/v1/sms/v2/sendSmsCode';
@@ -84,6 +85,14 @@ export interface OopzChatAttachment {
   width: number;
   height: number;
   displayName: string;
+  fileSize: number;
+  hash: string;
+  animated: boolean;
+  previewFileKey?: string;
+  mimeType?: string;
+  duration?: number;
+  poster?: string;
+  cover?: string;
 }
 
 export const MAX_CHAT_IMAGE_BYTES = 8 * 1024 * 1024;
@@ -95,11 +104,7 @@ export interface OopzChatImage {
   bytes: ArrayBuffer;
 }
 
-export interface OopzUploadedChatImage extends OopzChatAttachment {
-  fileSize: number;
-  hash: string;
-  animated: boolean;
-}
+export type OopzUploadedChatImage = OopzChatAttachment;
 
 export interface OopzChatReference {
   mentionList?: string[];
@@ -392,9 +397,18 @@ interface ChatAttachmentRaw {
   attachmentType?: string;
   url?: string;
   fileKey?: string;
-  width?: number;
-  height?: number;
+  width?: number | string;
+  height?: number | string;
   displayName?: string;
+  fileSize?: number | string;
+  hash?: string;
+  animated?: boolean;
+  previewFileKey?: string;
+  mimeType?: string;
+  duration?: number | string;
+  audioDuration?: number | string;
+  poster?: string;
+  cover?: string;
 }
 
 export interface ChatMessageRaw {
@@ -555,14 +569,29 @@ export function parseChatMessageRaw(item: ChatMessageRaw, areaFallback: string =
   const rawImageOnly = explicitAttachments.length === 0;
   const rawAttachments = rawImageOnly ? (item.rawImage ? [item.rawImage] : []) : explicitAttachments;
   for (const att of rawAttachments) {
-    if (!att || !asString(att.url)) continue;
+    if (!att) continue;
+    const attachmentUrl = asString(att.url).trim();
+    const hasMetadata = attachmentUrl.length > 0 || asString(att.fileKey).length > 0 ||
+      asString(att.displayName).length > 0 || asString(att.attachmentType).length > 0 ||
+      asNumber(att.fileSize) > 0 || !!asString(att.hash) || !!asString(att.previewFileKey) ||
+      !!asString(att.mimeType) || att.animated === true;
+    if (!hasMetadata) continue;
+    const durationRaw = att.duration !== undefined ? att.duration : att.audioDuration;
     attachments.push({
       attachmentType: asString(att.attachmentType) || (rawImageOnly ? 'IMAGE' : ''),
-      url: asString(att.url),
+      url: attachmentUrl,
       fileKey: asString(att.fileKey),
-      width: Number(att.width) || 0,
-      height: Number(att.height) || 0,
-      displayName: asString(att.displayName)
+      width: asNumber(att.width),
+      height: asNumber(att.height),
+      displayName: asString(att.displayName),
+      fileSize: asNumber(att.fileSize),
+      hash: asString(att.hash),
+      animated: att.animated === true,
+      previewFileKey: asString(att.previewFileKey),
+      mimeType: asString(att.mimeType),
+      duration: asNumber(durationRaw),
+      poster: asString(att.poster),
+      cover: asString(att.cover)
     });
   }
   const referenceId = asString(item.referenceMessageId);
@@ -1384,6 +1413,15 @@ export class OopzSession {
       hash: md5Hex(new Uint8Array(image.bytes)),
       animated: false
     };
+  }
+
+  async getOfficialStickers(): Promise<OfficialStickerEntry[]> {
+    const cred = this.requireCred();
+    const raw = await this.requestJson('/uni/officialSticker/v2/list', 'GET');
+    if (this.cred !== cred) {
+      throw new Error('Oopz 会话已切换');
+    }
+    return parseOfficialStickerList(raw);
   }
 
   async sendChannelMessage(areaId: string, channelId: string, text: string,
