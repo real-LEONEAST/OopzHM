@@ -19,7 +19,8 @@ import { parseInvite } from './OopzInvite';
 import { cleanMentionUid, encodeMentions, MentionDraft, parseMentionMembers, wireMentionRuns, WireMention } from './OopzMentions';
 import { OfficialStickerEntry, parseOfficialStickerList } from './OopzOfficialStickers';
 import {
-  addReactionPath, buildAddReactionBody, OopzChatReaction, parseChatReactions, ReactionRawEntry
+  addReactionPath, buildAddReactionBody, OopzChatReaction, parseChatJson, parseChatReactions,
+  REACTION_ENDPOINTS, ReactionQuery, ReactionRawEntry, ReactionSnapshot
 } from './OopzReactions';
 
 const LOGIN_PATH: string = '/client/v1/login/v2/login';
@@ -167,6 +168,10 @@ interface OopzEnvelope {
 
 interface ReactionWriteEnvelope extends OopzEnvelope {
   data?: boolean;
+}
+
+interface ReactionListEnvelope extends OopzEnvelope {
+  data?: ReactionSnapshot[];
 }
 
 interface LoginData {
@@ -443,6 +448,7 @@ export interface ChatMessageRaw {
   recall?: boolean;
   reactions?: ReactionRawEntry[];
   reactionList?: ReactionRawEntry[];
+  emojis?: ReactionRawEntry[];
 }
 
 interface MessageBeforeData {
@@ -622,7 +628,7 @@ export function parseChatMessageRaw(item: ChatMessageRaw, areaFallback: string =
     }
   }
   const reactionRaw = Array.isArray(item.reactions) ? item.reactions :
-    (Array.isArray(item.reactionList) ? item.reactionList : undefined);
+    (Array.isArray(item.reactionList) ? item.reactionList : (Array.isArray(item.emojis) ? item.emojis : undefined));
   const reactions: OopzChatReaction[] | undefined = reactionRaw === undefined ? undefined :
     parseChatReactions(reactionRaw);
   return {
@@ -809,7 +815,7 @@ export class OopzSession {
     let parsed: Object | undefined = undefined;
     if (result.text.length > 0) {
       try {
-        parsed = JSON.parse(result.text) as Object;
+        parsed = path.startsWith('/im/session/') ? parseChatJson(result.text) : JSON.parse(result.text) as Object;
       } catch (error) {
         parsed = undefined;
       }
@@ -1506,6 +1512,28 @@ export class OopzSession {
       referenceMessageId: reference?.messageId,
       reference: reference
     };
+  }
+
+  async getChannelReactions(messageIds: string[]): Promise<Map<string, OopzChatReaction[]>> {
+    const result = new Map<string, OopzChatReaction[]>();
+    const ids = new Set<string>(messageIds.filter((id: string): boolean => !!id && id !== '0'));
+    if (ids.size === 0) return result;
+    const cred = this.requireCred();
+    const query = Array.from(ids).map((id: string): ReactionQuery => ({ messageId: id }));
+    const response = await this.requestJson(REACTION_ENDPOINTS.batchList, 'POST',
+      JSON.stringify(query)) as ReactionListEnvelope;
+    if (this.cred !== cred) throw new Error('Oopz 会话已切换');
+    if (response.status !== true || response.error || !Array.isArray(response.data)) {
+      throw new Error('表情回应列表未确认');
+    }
+    for (const item of response.data) {
+      if (!item || !Array.isArray(item.emojis)) continue;
+      const id = asString(item.messageId);
+      if (!ids.has(id)) continue;
+      const reactions = parseChatReactions(item.emojis, cred.personUid);
+      if (reactions.length > 0 || item.emojis.length === 0) result.set(id, reactions);
+    }
+    return result;
   }
 
   async addChannelReaction(areaId: string, channelId: string, messageId: string, emoji: string,

@@ -259,6 +259,7 @@ struct NativeVoice {
   @State private layout: WindowLayout = resolveWindowLayout(deviceInfo.deviceType, 0, 0);
   @StorageProp('oopzMicGain') private micGain: number = DEFAULT_MIC_GAIN;
   @StorageProp('oopzAppForeground') @Watch('updateForeground') private foreground: boolean = false;
+  @StorageProp('oopzWsConnected') @Watch('onChatConnection') private chatConnected: boolean = false;
   @StorageProp('oopzSelfName') private selfName: string = '';
   @StorageProp('oopzSelfAvatar') private selfAvatar: string = '';
   @StorageProp('oopzCallChannelName') private activeCallName: string = '';
@@ -647,7 +648,25 @@ struct NativeVoice {
       this.shortcutKeys.reset();
       if (this.previewVideo !== undefined) this.closeChatAction();
     }
-    if (this.activePage && this.foreground) this.alignChatAfterLayout();
+    if (this.activePage && this.foreground) {
+      this.alignChatAfterLayout();
+      this.refreshVisibleReactions();
+    }
+  }
+
+  private onChatConnection(): void {
+    if (this.chatConnected) this.refreshVisibleReactions();
+  }
+
+  private refreshVisibleReactions(): void {
+    if (!this.activePage || !this.foreground || this.selectedChannelObj?.type !== 'TEXT' ||
+      !this.chatMessageCount || !this.chatPaneVisible()) return;
+    const atTail = this.followChatEnd || this.chatLastVisible < 0;
+    const last = atTail ? this.chatMessageCount - 1 : Math.min(this.chatLastVisible, this.chatMessageCount - 1);
+    const first = atTail ? Math.max(0, last - 29) : Math.max(0, this.chatFirstVisible);
+    const ids: string[] = [];
+    for (let i = first; i <= last; i++) ids.push(this.chatMessages.getData(i).content.messageId);
+    this.store.refreshChatReactions(this.selectedAreaId, this.selectedChannelId, ids);
   }
 
   private getAbilityContext(): common.UIAbilityContext | undefined {
