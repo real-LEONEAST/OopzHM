@@ -20,7 +20,7 @@ import {
 } from '../oopz/OopzWs';
 import {
   CreateChannelOptions, CreateChannelResult, EditChannelOptions, hasAreaPrivilege, OopzAreaAdmin, OopzAreaDetail,
-  OopzChannelGroup, OopzPrivilege
+  GrantableRole, Lottery, OopzChannelGroup, OopzPrivilege, RoleCard
 } from '../oopz/OopzAreaAdmin';
 import type {
   OopzArea, OopzChannelMember, OopzChatMessage, OopzChatSendOptions, OopzCred, OopzPersonInfo, OopzQrLoginStatus,
@@ -87,6 +87,7 @@ export class AppStore {
   private readonly unreadChatByChannel: Map<string, Set<string>> = new Map<string, Set<string>>();
   private readonly recalledIds: Map<string, Set<string>> = new Map<string, Set<string>>();
   private readonly pendingRecalls: Map<string, OopzCred> = new Map<string, OopzCred>();
+  private readonly pendingRobots: Map<string, OopzCred> = new Map<string, OopzCred>();
   readonly personByUid: Map<string, OopzPersonInfo> = new Map<string, OopzPersonInfo>();
   readonly personByPid: Map<number, OopzPersonInfo> = new Map<number, OopzPersonInfo>();
   private readonly officialStickers: OopzOfficialStickerCache = new OopzOfficialStickerCache();
@@ -654,6 +655,7 @@ export class AppStore {
     this.unreadChatByChannel.clear();
     this.recalledIds.clear();
     this.pendingRecalls.clear();
+    this.pendingRobots.clear();
     this.personByUid.clear();
     this.personByPid.clear();
     this.syncCredStorage(undefined);
@@ -1244,6 +1246,49 @@ export class AppStore {
     this.unreadChatByChannel.delete(channelId);
     this.membersByChannel.delete(channelId);
     await this.refreshAfterStructureChange(areaId, 'channel_delete');
+  }
+
+  private requireRobotTarget(areaId: string, channelId: string, current: () => boolean): OopzCred {
+    const cred = this.session.getCred();
+    if (!cred || !current() || !areaId.trim() || !channelId.trim() || this.departedAreas.has(areaId) ||
+      !this.channelsByArea.get(areaId)?.some((ch: OopzVoiceChannel): boolean =>
+        ch.channelId === channelId && ch.type === 'TEXT')) {
+      throw new Error('请重新选择文字频道');
+    }
+    return cred;
+  }
+
+  private async requireRobotPrivilege(areaId: string, lottery: boolean): Promise<void> {
+    await this.requireFreshPrivilege(areaId,
+      lottery ? OopzPrivilege.ORGANIZE_LOTTERY : OopzPrivilege.MANAGE_ROLE_MEMBER,
+      lottery ? '发起抽奖' : '管理成员身份');
+  }
+
+  async loadChatRobot(areaId: string, channelId: string, lottery: boolean,
+    current: () => boolean): Promise<GrantableRole[]> {
+    const cred = this.requireRobotTarget(areaId, channelId, current);
+    await this.requireRobotPrivilege(areaId, lottery);
+    if (this.requireRobotTarget(areaId, channelId, current) !== cred) throw new Error('Oopz 会话已切换');
+    if (lottery) return [];
+    const roles = await this.admin.getGrantableRoles(areaId);
+    if (this.requireRobotTarget(areaId, channelId, current) !== cred) throw new Error('Oopz 会话已切换');
+    return roles;
+  }
+
+  async sendChatRobot(areaId: string, channelId: string, request: RoleCard | Lottery,
+    current: () => boolean): Promise<void> {
+    const cred = this.requireRobotTarget(areaId, channelId, current);
+    const lottery = request instanceof Lottery;
+    const key = channelId + (lottery ? '/lottery' : '/role');
+    if (this.pendingRobots.has(key)) throw new Error('正在发送，请勿重复提交');
+    this.pendingRobots.set(key, cred);
+    try {
+      await this.requireRobotPrivilege(areaId, lottery);
+      if (this.requireRobotTarget(areaId, channelId, current) !== cred) throw new Error('Oopz 会话已切换');
+      await this.admin.sendChatRobot(areaId, channelId, request);
+    } finally {
+      if (this.pendingRobots.get(key) === cred) this.pendingRobots.delete(key);
+    }
   }
 
   async recallChannelMessage(areaId: string, channelId: string, messageId: string): Promise<void> {
