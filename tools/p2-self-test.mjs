@@ -1633,7 +1633,7 @@ async function testChatRobotPanels() {
   store.session.setCred(cred);
   const timers = clock();
   const focus = [];
-  const page = pageMethods(ts, 'pages/NativeVoice', ['openChatRobot', 'chatRobotSent', 'closeChatRobot',
+  const page = pageMethods(ts, 'pages/NativeVoice', ['openChatRobot', 'chatRobotSent', 'closeChatRobot', 'showChatToast',
     'workspaceLayerOpen', 'hasChatAction', 'dismissTopLayer', 'backToParent', 'chatPaneVisible',
     'restoreFocus', 'updateComposer'], {
     ...load('oopz/OopzMentions'), setTimeout: timers.platform.setTimeout, CHAT_COMPOSER_ID: 'chat-composer-input',
@@ -2184,7 +2184,7 @@ async function testChatReactions() {
     messageId: 'react-1', clientMessageId: '', areaId: 'area', channelId: 'channel', senderUid: 'u',
     content: 'hello', timestampMs: 10, attachments: [], reactions: parsedMessage.reactions
   };
-  source.update([message], context);
+  assert.equal(source.update([message], context), true, 'PUA in a capsule alone loads the font');
   let rowContent = source.getData(0).content;
   assert.deepEqual(plain(rowContent.reactions), [{ emoji, count: 2, reactedBySelf: true }]);
   assert.equal(rowContent.reactionRevision, 1);
@@ -2200,6 +2200,20 @@ async function testChatReactions() {
   source.update([{ ...message, reactions: undefined }], context);
   assert.equal(source.getData(0).content.reactions.length, 0);
   assert.equal(rowItem.key, source.getData(0).key);
+  const media = { ...message, content: "![STICKER]('008')",
+    attachments: [{ attachmentType: 'IMAGE', url: 'https://cdn.example/image.png' }] };
+  source.update([media], context);
+  const before = rowItem.content;
+  const changes = [];
+  const listener = { onDataChange: index => changes.push(index) };
+  source.registerDataChangeListener(listener);
+  source.update([{ ...media, reactions: [{ emoji, count: 2, reactedBySelf: false, personUids: [] }] }], context);
+  assert.deepEqual(changes, [0], 'self-only changes invalidate the row');
+  assert.equal(rowItem.content.reactionRevision, before.reactionRevision + 1);
+  assert.equal(rowItem.content.mediaRevision, before.mediaRevision);
+  assert.equal(rowItem.content.stickers[0].id, '008');
+  assert.equal(rowItem.content.attachments, before.attachments);
+  source.unregisterDataChangeListener(listener);
 
   const storeRuntime = runtime({
     ...storeMocks(), 'oopz/OopzSession': { ...protocol, OopzSession: MockSession }
@@ -2345,6 +2359,102 @@ async function testChatReactions() {
   assert.match(native, /onReactionTap: \(item: ChatMessageItem, reaction: ChatReactionView\)/);
   assert.match(native, /已添加表情回应/);
   assert.doesNotMatch(native, /待核实协议/);
+  assert.match(native, /onChooseReaction: \(\) => \{ this\.loadOopzEmojiFont\(\); \}/);
+  const palette = pageMethodSource(row, 'reactionPalette');
+  const overlay = row.slice(row.indexOf('export struct ChatMessageActions'));
+  assertPageOrder(overlay, 'WindowBackground({ color: DIALOG_SCRIM })', "Column().width('100%').height('100%')",
+    'this.onDismiss()', 'Scroll() { this.menu() }', '.scrollBar(BarState.Off)', '.hitTestBehavior(HitTestMode.Default)');
+  assertPageOrder(palette, "sys.symbol.xmark", ".accessibilityText('关闭')", 'this.onDismiss()',
+    'FlexWrap.Wrap', 'this.pickReaction(item.value)', '.hitTestBehavior(HitTestMode.Default)');
+  assertPageOrder(pageMethodSource(row, 'menu'), "this.menuButton('添加回应'", 'this.onChooseReaction()',
+    '.surfaceSolid)', '.onTouch(', '.hitTestBehavior(HitTestMode.Default)');
+  const picker = src('components/ChatEmojiPicker');
+  for (const ui of [palette, pageMethodSource(row, 'reactionCapsules'), pageMethodSource(row, 'menuButton'), picker]) {
+    assert.doesNotMatch(ui, /HitTestMode\.Block|#[0-9a-f]{6}|glassSurface|backgroundEffect|\.fontSize\(\d|\.borderRadius\(\d/i);
+  }
+  const messageRow = pageMethodSource(row.slice(row.indexOf('export struct ChatMessageRow')), 'build');
+  assertPageOrder(messageRow, 'Text(this.item.content.timeText)', 'LongPressGesture', 'this.onMessageMenu(this.item',
+    'if (this.item.content.bodyText.length > 0)', 'this.textBubble()', 'LongPressGesture', 'this.onMessageMenu(this.item');
+  const ui = pageMethods(ts, 'pages/NativeVoice', ['openMessageMenu', 'beginChatAction', 'hasChatAction',
+    'reactToActionItem', 'reactToMessageCapsule', 'reactToMessage', 'chatPaneVisible', 'closeChatAction',
+    'backToParent', 'dismissTopLayer'], { setTimeout: fn => fn(), CHAT_COMPOSER_ID: 'composer' });
+  const focus = [], feedback = [], sent = [];
+  Object.assign(ui, {
+    store, chatMessages: source, selectedAreaId: 'area', selectedChannelId: channel,
+    selectedChannelObj: { type: 'TEXT', channelId: channel }, mobilePane: 'room', desktopPane: 'room',
+    activePage: true, foreground: true, chatInteraction: 0, chatComposerFocused: true,
+    captureChatAnchors: () => [], updateChatEnd: nothing, syncChatMessages: nothing,
+    requestFocus: id => focus.push(id), showChatToast: text => feedback.push(text), showChatError: text => feedback.push(text)
+  });
+  const trigger = pageMethods(ts, 'components/ChatMessageRow', ['hasActions', 'handleMouse', 'handleContextKey'], {
+    MouseButton: { Right: 2 }, MouseAction: { Press: 1 }, isContextMenuKey: () => true
+  });
+  trigger.getUIContext = () => ({ px2vp: x => x, getComponentUtils: () => ({
+    getRectangleById: () => ({ windowOffset: { x: 12, y: 18 }, size: { height: 24 } })
+  }) });
+  trigger.onMessageMenu = (...args) => ui.openMessageMenu(...args);
+  const menu = pageMethods(ts, 'components/ChatMessageRow', ['menuItems', 'reactionOptions', 'onOverlayKey',
+    'menuTop', 'menuHeight', 'menuWidth', 'menuRightBoundary'], {
+    MENU_CANCEL: 'close', MENU_REPLY: 'reply', MENU_COPY: 'copy', MENU_RECALL: 'recall', MENU_REACT: 'add',
+    MENU_EDGE: 8, MENU_PADDING: 8, MENU_SPACING: 4, REACTION_COLUMNS: 5, REACTION_EMOJI_SIZE: 40,
+    STANDARD_REACTIONS: [{ value: '👍' }], CHAT_EMOJIS: [{ value: emoji }],
+    KeyType: { Down: 1 }, KeyCode: { KEYCODE_TAB: 9 }
+  });
+  menu.getUIContext = () => ({ getFocusController: () => ({ requestFocus: id => focus.push(id) }) });
+  for (const [bot, content] of [['域管理机器人', '(met)All(met) 添加表情回应即可领取身份组'], ['抽奖机器人', '发起了抽奖']]) {
+    const msg = protocol.parseChatMessageRaw({ person: 'bot', messageId: bot, content }, 'area', channel);
+    store.appendMessage(channel, msg);
+    source.update([msg], { ...context, findPerson: () => ({ name: bot }) });
+    trigger.item = source.getData(0);
+    for (const open of [
+      () => trigger.onMessageMenu(trigger.item, 0, 0),
+      () => trigger.handleMouse({ button: 2, action: 1, stopPropagation: nothing }),
+      () => trigger.handleContextKey({ stopPropagation: nothing })
+    ]) {
+      open();
+      assert.equal(ui.actionItem.content.senderName, bot);
+      menu.item = ui.actionItem;
+      assert.deepEqual(Array.from(menu.menuItems()), ['reply', 'add', 'copy', 'close']);
+      assert.equal(ui.backToParent(), true);
+      assert.equal(focus.pop(), 'composer');
+    }
+    store.session.addChannelReaction = async (...args) => { sent.push(args); };
+    trigger.onMessageMenu(trigger.item, 0, 0);
+    ui.reactToActionItem(emoji);
+    ui.closeChatAction();
+    await flush();
+    assert.deepEqual(sent.pop(), ['area', channel, bot, emoji]);
+    assert.equal(feedback.pop(), '已添加表情回应');
+  }
+  menu.choosingReaction = true;
+  assert.deepEqual(Array.from(menu.menuItems()), ['close', 'add👍'], 'usable without a downloaded font');
+  menu.emojiFontReady = true;
+  for (const [width, height] of [[320, 640], [760, 330], [1280, 720], [240, 180]]) {
+    Object.assign(menu, { viewportWidth: width, viewportHeight: height, windowY: height, originX: 0, originY: 0,
+      safeArea: { width, contentLeft: 20, contentRight: 12, contentTop: 24, contentBottom: 18,
+        captionBottom: 40, captionRight: 48 } });
+    assert.ok(menu.menuTop() >= 24 && menu.menuTop() + menu.menuHeight() <= height - 18);
+    assert.ok(menu.menuWidth() + 20 <= menu.menuRightBoundary());
+  }
+  menu.focusedItem = 'add👍';
+  menu.onOverlayKey({ type: 1, keyCode: 9, stopPropagation: nothing });
+  assert.equal(focus.pop(), 'add' + emoji, 'Tab reaches Oopz emoji too');
+  const late = deferred();
+  store.session.addChannelReaction = () => late.promise;
+  ui.reactToMessageCapsule(trigger.item, { emoji: '👍' });
+  ui.selectedChannelId = 'other';
+  late.resolve();
+  await flush();
+  assert.deepEqual(feedback, [], 'no success toast in another channel');
+  ui.selectedChannelId = channel;
+  store.session.addChannelReaction = async () => { throw new Error('服务器拒绝'); };
+  ui.reactToMessageCapsule(trigger.item, { emoji: '❤️' });
+  await flush();
+  assert.equal(feedback.pop(), '服务器拒绝');
+  ui.reactToMessageCapsule(trigger.item, { emoji: '❤️' });
+  store.session.cred = { personUid: 'other' };
+  await flush();
+  assert.deepEqual(feedback, [], 'no delayed error in another account');
 
   const pending = pageMethods(ts, 'components/ChatMessageRow', ['pickReaction'], { REACTION_PROTOCOL_VERIFIED: false });
   let reacted = 0;
@@ -2842,6 +2952,8 @@ function testThemeContrast() {
   };
   for (const dark of [false, true]) {
     const theme = getTheme(dark);
+    assert.ok(ratio(theme.accent, theme.accentSoft) >= 4.5, 'self reaction count contrast');
+    assert.ok(ratio(theme.textSecondary, theme.surfaceAlt) >= 4.5, 'reaction count and close icon contrast');
     for (const fill of [theme.bg, theme.rail, theme.canvasTint, theme.surface, theme.surfaceSolid, theme.surfaceAlt]) {
       assert.match(fill, /^#[0-9A-F]{6}$/, 'headers, sidebar, menus and return-to-call use opaque fills');
       assert.ok(ratio(theme.borderSubtle, fill) < 2, 'no high-contrast separator against ' + fill);

@@ -1,7 +1,7 @@
 import { chatClientMessageKey, toChatReference } from '../oopz/OopzSession';
 import { MentionName, readableMentions, splitMentionRuns, wireMentionRuns } from '../oopz/OopzMentions';
 import { isImageChatAttachment, sameChatAttachment } from '../oopz/OopzAttachments';
-import { chatReactionViews, ChatReactionView } from '../oopz/OopzReactions';
+import { chatReactionViews, ChatReactionView, isOopzReactionEmoji } from '../oopz/OopzReactions';
 import {
   officialStickerExcerpt, officialStickerFallback, parseOfficialStickerMarkers, readableOfficialStickerText,
   stripOfficialStickerText
@@ -129,7 +129,8 @@ export function chatTextRuns(text: string, ids: string[], all: boolean, name?: M
 }
 
 function hasOopzEmoji(content: ChatMessageContent): boolean {
-  return content.textRuns.some((run: ChatTextRun): boolean => run.oopzEmoji);
+  return content.textRuns.some((run: ChatTextRun): boolean => run.oopzEmoji) ||
+    content.reactions.some((reaction: ChatReactionView): boolean => isOopzReactionEmoji(reaction.emoji));
 }
 
 function formatChatTime(timestampMs: number): string {
