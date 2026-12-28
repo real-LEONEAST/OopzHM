@@ -956,7 +956,7 @@ export class AppStore {
     if (sameChatReactions(msg.reactions, reactions)) return msg;
     return {
       messageId: msg.messageId, clientMessageId: msg.clientMessageId,
-      areaId: msg.areaId, channelId: msg.channelId, senderUid: msg.senderUid,
+      areaId: msg.areaId, channelId: msg.channelId, senderUid: msg.senderUid, target: msg.target,
       content: msg.content, mentionList: msg.mentionList, isMentionAll: msg.isMentionAll,
       timestampMs: msg.timestampMs, attachments: msg.attachments,
       referenceMessageId: msg.referenceMessageId, reference: msg.reference, reactions: reactions
@@ -998,6 +998,8 @@ export class AppStore {
         const fallbackReference = fallback.reference?.messageId === referenceId ? fallback.reference : undefined;
         const reference = fallbackReference?.recalled ? fallbackReference : (primary.reference ?? fallbackReference);
         const content = primary.content || fallback.content;
+        const sender = primary.senderUid || fallback.senderUid;
+        const target = primary.target || fallback.target;
         const mentions = !primary.mentionList?.length && fallback.mentionList?.length ?
           fallback.mentionList : primary.mentionList;
         const all = fallback.isMentionAll === true ? true : primary.isMentionAll;
@@ -1010,6 +1012,7 @@ export class AppStore {
           mergeChatReactions(cached.reactions ?? [], msg.reactions ?? [], selfUid);
         if (referenceId !== primary.referenceMessageId || reference !== primary.reference ||
           mentions !== primary.mentionList || all !== primary.isMentionAll ||
+          sender !== primary.senderUid || target !== primary.target ||
           content !== primary.content || attachments !== primary.attachments ||
           !sameChatReactions(primary.reactions, reactions)) {
           merged[index] = {
@@ -1017,7 +1020,8 @@ export class AppStore {
             clientMessageId: primary.clientMessageId,
             areaId: primary.areaId,
             channelId: primary.channelId,
-            senderUid: primary.senderUid,
+            senderUid: sender,
+            target: target,
             content: content,
             mentionList: mentions,
             isMentionAll: all,
@@ -1097,7 +1101,8 @@ export class AppStore {
     if (this.pendingReactions.get(key) === cred) throw new Error('正在提交回应，请勿重复点击');
     this.pendingReactions.set(key, cred);
     try {
-      await this.session.addChannelReaction(areaId, channelId, messageId, emoji);
+      const anchor = message.senderUid === cred.personUid ? (message.target ?? '') : message.senderUid;
+      await this.session.addChannelReaction(areaId, channelId, messageId, emoji, anchor);
       if (this.session.getCred() !== cred || this.departedAreas.has(areaId)) {
         throw new Error('Oopz 会话已切换');
       }

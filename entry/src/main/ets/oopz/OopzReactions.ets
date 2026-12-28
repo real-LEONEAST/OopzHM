@@ -1,10 +1,7 @@
 // Reaction data model, parsing, merge and protocol boundaries.
 //
-// Adding a reaction was captured on web.oopz.cn: POST /im/session/v1/gimReaction
-// with query a=<areaId>&c=<channelId> and the exact body built below.
-// Removing a reaction, batch gimReactions and gimReactionPersons still have no
-// verified request/response bodies, so those capabilities stay disabled until a
-// real capture is recorded.
+// The text channel uses gimReaction for writes. The web client supplies the
+// other side of the original message as anchor, even for a bot's role card.
 
 export const REACTION_PROTOCOL_VERIFIED: boolean = true;
 export const REACTION_REMOVE_PROTOCOL_VERIFIED: boolean = false;
@@ -44,7 +41,7 @@ export function addReactionPath(areaId: string, channelId: string): string {
 }
 
 export function buildAddReactionBody(areaId: string, channelId: string, messageId: string,
-  emoji: string): AddReactionBody {
+  emoji: string, anchor: string): AddReactionBody {
   return {
     messageId: messageId,
     emoji: emoji,
@@ -52,7 +49,7 @@ export function buildAddReactionBody(areaId: string, channelId: string, messageI
     channel: channelId,
     area: areaId,
     target: '',
-    anchor: ''
+    anchor: anchor
   };
 }
 

@@ -126,6 +126,7 @@ export interface OopzChatSendOptions {
 }
 
 export interface OopzChatMessage {
+  target?: string;
   mentionList?: string[];
   isMentionAll?: boolean;
   messageId: string;
@@ -162,6 +163,10 @@ interface OopzEnvelope {
   message?: string;
   msg?: string;
   error?: string | null;
+}
+
+interface ReactionWriteEnvelope extends OopzEnvelope {
+  data?: boolean;
 }
 
 interface LoginData {
@@ -416,6 +421,7 @@ interface ChatAttachmentRaw {
 }
 
 export interface ChatMessageRaw {
+  target?: string | number;
   mentionList?: Object[];
   isMentionAll?: boolean;
   messageId?: string | number;
@@ -627,6 +633,7 @@ export function parseChatMessageRaw(item: ChatMessageRaw, areaFallback: string =
     areaId: asString(item.area) || asString(item.areaId) || areaFallback,
     channelId: asString(item.channel) || asString(item.channelId) || channelFallback,
     senderUid: sender,
+    target: asString(item.target),
     content: content,
     timestampMs: parseTimestampMs(item.timestamp),
     attachments: attachments,
@@ -1501,14 +1508,15 @@ export class OopzSession {
     };
   }
 
-  async addChannelReaction(areaId: string, channelId: string, messageId: string, emoji: string): Promise<void> {
+  async addChannelReaction(areaId: string, channelId: string, messageId: string, emoji: string,
+    anchor: string): Promise<void> {
     const cred = this.requireCred();
     if (areaId.trim().length === 0 || channelId.trim().length === 0 ||
       messageId.trim().length === 0 || emoji.trim().length === 0) {
       throw new Error('缺少表情回应参数');
     }
     const path = addReactionPath(areaId, channelId);
-    const body = buildAddReactionBody(areaId, channelId, messageId, emoji);
+    const body = buildAddReactionBody(areaId, channelId, messageId, emoji, anchor);
     const result = await this.send(path, 'POST', JSON.stringify(body));
     if (this.cred !== cred) throw new Error('Oopz 会话已切换');
     hilog.info(0x0, TAG, 'api POST %{public}s -> %{public}d', path.split('?')[0], result.status);
@@ -1524,12 +1532,13 @@ export class OopzSession {
       if (result.status !== 200) throw new Error('添加表情回应失败：HTTP ' + result.status);
       throw new Error('添加表情回应失败：Oopz 返回了无效数据');
     }
-    const envelope = parsed as OopzEnvelope;
+    const envelope = parsed as ReactionWriteEnvelope;
     if (result.status !== 200) {
       throw new Error('添加表情回应失败：' + (this.responseMessage(envelope) || 'HTTP ' + result.status));
     }
-    if (envelope.status === false) {
-      throw new Error(this.responseMessage(envelope) || '添加表情回应失败');
+    if (envelope.status !== true || envelope.data !== true || envelope.error) {
+      const reason = envelope.status === false || envelope.error ? this.responseMessage(envelope) : '';
+      throw new Error(reason || '服务器未确认添加表情回应');
     }
   }
 

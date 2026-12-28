@@ -2067,8 +2067,8 @@ async function testChatReactions() {
   });
   const emoji = '\u{103200}';
   assert.equal(R.addReactionPath('a&b', 'c+d'), '/im/session/v1/gimReaction?a=a%26b&c=c%2Bd');
-  assert.deepEqual(plain(R.buildAddReactionBody('area', 'channel', 'm1', emoji)), {
-    messageId: 'm1', emoji, type: 'REPLY', channel: 'channel', area: 'area', target: '', anchor: ''
+  assert.deepEqual(plain(R.buildAddReactionBody('area', 'channel', 'm1', emoji, 'sender')), {
+    messageId: 'm1', emoji, type: 'REPLY', channel: 'channel', area: 'area', target: '', anchor: 'sender'
   });
   assert.deepEqual(plain(R.addChatReactionLocal([
     { emoji, count: 1, reactedBySelf: false, personUids: ['u1'] },
@@ -2136,20 +2136,25 @@ async function testChatReactions() {
   const session = new protocol.OopzSession();
   session.setCred({ personUid: 'me' });
   const httpCalls = [];
-  let sendResult = { status: 200, text: JSON.stringify({ status: true, data: null }) };
+  let sendResult = { status: 200, text: JSON.stringify({ status: true, data: true }) };
   session.send = async (path, method, body) => {
     httpCalls.push({ path, method, body: body ? JSON.parse(body) : undefined });
     return sendResult;
   };
-  await session.addChannelReaction('a&b', 'c+d', 'msg 1', emoji);
+  await session.addChannelReaction('a&b', 'c+d', 'msg 1', emoji, 'sender');
   assert.deepEqual(plain(httpCalls.at(-1)), {
     path: '/im/session/v1/gimReaction?a=a%26b&c=c%2Bd', method: 'POST',
-    body: { messageId: 'msg 1', emoji, type: 'REPLY', channel: 'c+d', area: 'a&b', target: '', anchor: '' }
+    body: { messageId: 'msg 1', emoji, type: 'REPLY', channel: 'c+d', area: 'a&b', target: '', anchor: 'sender' }
   });
-  sendResult = { status: 200, text: '{}' };
   for (const value of ['👍', '👩🏽‍💻', '❤️', ...Array.from({ length: 16 }, (_, i) => String.fromCodePoint(0x103200 + i))]) {
-    await session.addChannelReaction('a', 'c', 'm', value);
+    await session.addChannelReaction('a', 'c', 'm', value, '');
     assert.equal(httpCalls.at(-1).body.emoji, value, 'Unicode sequences and PUA must survive JSON verbatim');
+    assert.equal(httpCalls.at(-1).body.anchor, '');
+  }
+  for (const response of [{}, { data: true }, { status: true }, { status: true, data: false },
+    { status: true, data: null }, { status: true, data: 'true' }, { status: true, data: true, error: 'failed' }]) {
+    sendResult = { status: 200, text: JSON.stringify(response) };
+    await assert.rejects(session.addChannelReaction('a', 'c', 'm', emoji, 'sender'));
   }
   for (const args of [['', 'c', 'm', '👍'], ['a', '', 'm', '👍'], ['a', 'c', '', '👍'], ['a', 'c', 'm', '  ']]) {
     await assert.rejects(session.addChannelReaction(...args), /缺少表情回应参数/);
@@ -2244,12 +2249,12 @@ async function testChatReactions() {
   assert.equal(mergedReactions[0].emoji, '👍');
   assert.equal(mergedReactions[1].emoji, emoji);
   const addCalls = [];
-  store.session.addChannelReaction = async (area, channelId, messageId, emojiValue) => {
-    addCalls.push({ area, channelId, messageId, emoji: emojiValue });
+  store.session.addChannelReaction = async (area, channelId, messageId, emojiValue, anchor) => {
+    addCalls.push({ area, channelId, messageId, emoji: emojiValue, anchor });
   };
   events.splice(0);
   await store.toggleChatReaction('area', channel, 'react-1', '👍');
-  assert.deepEqual(plain(addCalls), [{ area: 'area', channelId: channel, messageId: 'react-1', emoji: '👍' }]);
+  assert.deepEqual(plain(addCalls), [{ area: 'area', channelId: channel, messageId: 'react-1', emoji: '👍', anchor: 'u' }]);
   assert.deepEqual(events.splice(0), [`reaction:${channel}:react-1`]);
   let afterAdd = store.getChatReactions(channel, 'react-1');
   let thumbs = afterAdd.find((reaction) => reaction.emoji === '👍');
@@ -2260,6 +2265,15 @@ async function testChatReactions() {
   await assert.rejects(store.toggleChatReaction('area', channel, 'react-1', '👍'),
     (error) => error.message === '取消回应协议待核实');
   assert.equal(addCalls.length, 1, 'unverified remove does not send a request');
+  const own = protocol.parseChatMessageRaw({ person: 'self', messageId: '9007199254740993', target: 'recipient',
+    referenceMessageId: 'must-not-use' }, 'area', channel);
+  store.appendMessage(channel, own);
+  await store.toggleChatReaction('area', channel, own.messageId, '👍');
+  await store.toggleChatReaction('area', channel, own.messageId, '🎉');
+  assert.deepEqual(addCalls.splice(1).map(call => [call.messageId, call.anchor]), [
+    [own.messageId, 'recipient'], [own.messageId, 'recipient']
+  ], 'a reaction update retains the original target on a self-authored message');
+  events.splice(0);
   store.session.addChannelReaction = async () => { throw new Error('服务器拒绝'); };
   await assert.rejects(store.toggleChatReaction('area', channel, 'react-1', '🎉'), /服务器拒绝/);
   assert.equal(store.getChatReactions(channel, 'react-1').some((reaction) => reaction.emoji === '🎉'), false,
@@ -2423,7 +2437,7 @@ async function testChatReactions() {
     ui.reactToActionItem(emoji);
     ui.closeChatAction();
     await flush();
-    assert.deepEqual(sent.pop(), ['area', channel, bot, emoji]);
+    assert.deepEqual(sent.pop(), ['area', channel, bot, emoji, 'bot']);
     assert.equal(feedback.pop(), '已添加表情回应');
   }
   menu.choosingReaction = true;
