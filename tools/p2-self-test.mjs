@@ -1497,33 +1497,19 @@ async function testChatAttachmentsAndOfficialStickers() {
     assert.ok(source.getData(0).content.mediaRevision > rev, key + ' invalidates cached media');
   }
 
-  const adminMocks = {
-    'oopz/OopzSession': { OopzSession: class {} },
-    '@kit.PerformanceAnalysisKit': logger
-  };
-  const adminModule = runtime(adminMocks).load('oopz/OopzAreaAdmin');
-  for (const [isOwner, privilegeKeys, allowed] of [[true, [], true], [false, ['MANAGE_ROLE_MEMBER'], true],
-    [false, [], false]]) {
-    const session = new MockSession();
-    const store = {
-      session,
-      async loadAreaDetail(areaId, forceRefresh) {
-        assert.equal(forceRefresh, true);
-        return { areaId, isOwner, privilegeKeys, roleList: [{ roleId: 1, name: '测试' }] };
-      }
-    };
-    const panel = pageMethods(ts, 'components/RoleGrantPanel', ['loadRoles'], {
-      ...adminModule, AppStore: { get: () => store }
-    });
-    Object.assign(panel, { areaId: 'area', active: true, roles: [] });
-    await panel.loadRoles();
-    assert.equal(panel.roles.length, allowed ? 1 : 0);
-    if (!allowed) assert.match(panel.status, /权限/);
-    panel.roles = [];
-    const stale = panel.loadRoles();
-    session.clearCred();
-    await stale;
-    assert.equal(panel.roles.length, 0);
+  // Reuse the ordinary history/WS parser and row with representative bot message bodies.
+  for (const [sender, content, expected] of [
+    ['域管理机器人', '(met)All(met) 添加表情回应即可领取身份组', ['@全体成员']],
+    ['抽奖机器人', '(met)All(met) (met)host(met) 发起了抽奖', ['@全体成员', '@发起者']],
+    ['抽奖机器人', '@全体成员 @发起者 发起了抽奖', ['@全体成员', '@发起者']]
+  ]) {
+    const bot = protocol.parseChatMessageRaw({ messageId: 'b', person: 'bot', content }, 'a', 'c');
+    source.update([bot], { ...context, findPerson: uid => ({ name: uid === 'host' ? '发起者' : sender }) });
+    const view = source.getData(0).content;
+    assert.equal(view.senderName, sender);
+    assert.equal(view.attachments.length + view.stickers.length, 0);
+    assert.deepEqual(Array.from(view.textRuns.filter(run => run.isMention), run => run.text), expected);
+    assert.equal(view.textRuns.map(run => run.text).join(''), view.bodyText);
   }
   const src = name => readFileSync(join(sources, name + '.ets'), 'utf8');
   const rolePanel = src('components/RoleGrantPanel');
@@ -1547,11 +1533,15 @@ async function testChatAttachmentsAndOfficialStickers() {
   for (const ui of [rolePanel, videoPreview, card, target, pageMethodSource(native, 'chatActionTool')]) {
     assert.doesNotMatch(ui, /#[0-9a-f]{6}|glassSurface|backgroundEffect|\.fontSize\(\d|\.borderRadius\(\d/i);
   }
-  assert.match(rolePanel, /发放、收回身份和机器人发卡待核实协议/);
+  assert.doesNotMatch(rolePanel + native, /待核实协议|openLotteryNotice/);
   assert.match(rolePanel, /scrollBar\(BarState\.Off\)/);
-  assert.match(pageMethodSource(native, 'openLotteryNotice'), /待核实协议/);
+  assert.match(rolePanel, /\.width\('92%'\)[^]*?maxWidth: 440[^]*?this\.safeArea\.contentBottom/);
+  assert.match(rolePanel, /DatePicker\([^]*?\.onDateChange\([^]*?TimePicker\([^]*?\.useMilitaryTime\(true\)/);
+  assert.match(rolePanel, /\.maxLength\(ROBOT_TEXT_LIMIT\)/);
+  assert.match(rolePanel, /确认发起[^]*?确认发放[^]*?\.enabled\(!this\.busy\)\.onClick/);
+  assert.match(pageMethodSource(row, 'textBubble'), /if \(run\.isMention\)[^]*?\.accent\)/);
   assert.doesNotMatch([rolePanel, native, src('oopz/OopzAreaAdmin'), src('store/AppStore')].join('\n'),
-    /\/role\/(list|editUserRole|robotSendRole)|editUserRoles|sendRoleCard|updateMemberRoles/);
+    /\/role\/(list|editUserRole)|editUserRoles|updateMemberRoles/);
   assert.match(native, /ensureOfficialStickers/);
   const page = pageMethods(ts, 'pages/NativeVoice', ['openChatAttachment', 'hasChatAction', 'narrowChatTools',
     'updateForeground', 'onPageHide'], { ...A, CallState: { IDLE: 0 } });
@@ -1616,6 +1606,166 @@ async function testChatAttachmentsAndOfficialStickers() {
   assert.equal(await stale, false);
   assert.equal(store.getOfficialStickerUrl('008'), '');
   console.log('Chat attachments: sticker/animated image types, field parsing/merge, official sticker markers/list cache, tiered cards, transfer guards and role boundary passed');
+}
+
+async function testChatRobotPanels() {
+  const mocks = { ...storeMocks(), 'oopz/OopzKeyMaterial': {}, 'oopz/OopzCrypto': {},
+    'oopz/Md5': {}, 'oopz/OopzHttp': {}, 'oopz/OopzToken': {} };
+  delete mocks['oopz/OopzAreaAdmin'];
+  delete mocks['oopz/OopzSession'];
+  let now = Date.now();
+  const { load } = runtime(mocks, { Date: class extends Date { static now() { return now; } } });
+  const store = load('store/AppStore').AppStore.get();
+  const admin = load('oopz/OopzAreaAdmin');
+  const channel = { channelId: 'c', type: 'TEXT' };
+  store.channelsByArea.set('a', [channel]);
+  const cred = { personUid: 'self' };
+  store.session.setCred(cred);
+  const page = pageMethods(ts, 'pages/NativeVoice', ['openChatRobot', 'chatRobotSent'], {
+    nativeToastOptions: message => ({ message })
+  });
+  const toasts = [];
+  Object.assign(page, { selectedAreaId: 'a', selectedChannelId: 'c', chatRobot: '',
+    showChatError(text) { this.error = text; },
+    getUIContext: () => ({ getPromptAction: () => ({ showToast: options => toasts.push(options.message) }) })
+  });
+  page.openChatRobot(true);
+  assert.match(page.error, /文字频道/);
+  page.selectedChannelObj = channel;
+  let owner = false, privileges = [], gate, write;
+  const calls = [];
+  const roles = [{ roleID: 9, name: '成员' }];
+  let roleList = { status: true, data: { roles } };
+  const reply = (data, status = 200) => ({ text: JSON.stringify(data), status });
+  // Mock only the transport below OopzSession's HTTP and API error handling.
+  store.session.send = async (path, method, body) => {
+    calls.push([method, path, body && JSON.parse(body)]);
+    if (path === '/area/v3/info?area=a') {
+      if (gate) await gate.promise;
+      return reply({ status: true, data: { id: 'a', isOwner: owner, areaRoleInfos: { privilegeKeys: privileges } } });
+    }
+    if (path === '/area/v3/role/canGiveList?area=a') return reply(roleList);
+    assert.equal(method, 'POST');
+    return write.promise;
+  };
+  const writes = () => calls.filter(([method]) => method === 'POST').length;
+  function open(lottery) {
+    page.openChatRobot(!lottery);
+    assert.equal(page.chatRobot, lottery ? 'lottery' : 'role');
+    const panel = pageMethods(ts, 'components/RoleGrantPanel',
+      ['load', 'submit', 'current', 'dateLabel', 'timeLabel', 'changeDate', 'changeTime'], admin);
+    return Object.assign(panel, {
+      active: true, store, cred, areaId: 'a', channelId: 'c', lottery, roles: [], busy: false, ready: false,
+      activity: '活动', prize: '奖励', quantity: '2', drawTime: new Date(now + 3600000), notice: '说明',
+      isCurrent: (area, id) => !!page.chatRobot && area === page.selectedAreaId && id === page.selectedChannelId,
+      onSent: () => page.chatRobotSent()
+    });
+  }
+
+  for (const lottery of [false, true]) {
+    const panel = open(lottery);
+    const right = lottery ? 'ORGANIZE_LOTTERY' : 'MANAGE_ROLE_MEMBER';
+    for (privileges of [[], [lottery ? 'MANAGE_ROLE_MEMBER' : 'ORGANIZE_LOTTERY']]) {
+      calls.length = 0;
+      await panel.load();
+      assert.match(panel.error, /权限/);
+      await panel.submit();
+      assert.deepEqual(calls.map(c => c[1]), ['/area/v3/info?area=a']);
+    }
+    privileges = [right];
+    if (!lottery) {
+      roleList = { status: false, message: '不允许发卡' };
+      await panel.load();
+      assert.equal(panel.error, '不允许发卡');
+      assert.equal(panel.ready, false);
+      roleList = { status: true, data: { roles: [] } };
+      await panel.load();
+      assert.equal(panel.roles.length, 0);
+      roleList = { status: true, data: { roles } };
+    }
+    calls.length = 0;
+    await panel.load();
+    assert.equal(panel.ready, true);
+    assert.equal(panel.roles.length, lottery ? 0 : 1);
+    assert.equal(calls.length, lottery ? 1 : 2);
+    if (lottery) {
+      panel.changeTime({ hour: 7, minute: 8 });
+      panel.changeDate(new Date(2036, 0, 2));
+      assert.equal(panel.dateLabel(), '2036-01-02');
+      assert.equal(panel.timeLabel(), '07:08');
+      panel.quantity = '1.2';
+      await panel.submit();
+      assert.match(panel.error, /正整数/);
+      panel.quantity = '2';
+      panel.drawTime = new Date(now + 60000);
+      const expires = panel.submit();
+      now += 60001;
+      await expires;
+      assert.match(panel.error, /晚于/);
+      panel.drawTime = new Date(now + 3600000);
+    } else {
+      panel.selected = { roleId: 999 };
+      await panel.submit();
+      assert.match(panel.error, /请选择/);
+      panel.selected = panel.roles[0];
+    }
+    privileges = [];
+    await panel.submit();
+    assert.match(panel.error, /权限/, 'permission revoked after opening');
+    assert.equal(writes(), 0);
+    owner = true;
+    for (const [rejection, message] of [
+      [reply({ status: false, message: '机器人不可用' }), /机器人不可用/],
+      [reply({ message: '没有权限' }, 403), /没有权限/],
+      [reply({ status: true, code: 'ERR' }), /未确认/],
+      [{ status: 200, text: '' }, /无效数据/]
+    ]) {
+      write = deferred();
+      const before = writes();
+      const sending = panel.submit();
+      assert.equal(panel.busy, true);
+      await panel.submit();
+      await flush();
+      assert.equal(writes(), before + 1);
+      const command = lottery ? new admin.Lottery('活动', '奖励', '1', panel.drawTime) : new admin.RoleCard(9);
+      await assert.rejects(store.sendChatRobot('a', 'c', command, () => true), /重复提交/);
+      write.resolve(rejection);
+      await sending;
+      assert.equal(panel.busy, false);
+      assert.match(panel.error, message);
+      assert.ok(page.chatRobot);
+      assert.equal(toasts.length, 0);
+    }
+    write = deferred();
+    const success = panel.submit();
+    write.resolve(reply({ status: true, data: null, code: lottery ? 'SCC.007.00001' : 'SCC.001.00030' }));
+    await success;
+    assert.equal(page.chatRobot, '');
+    assert.deepEqual(toasts.splice(0), [lottery ? '抽奖已发起' : '身份组卡片已发送']);
+    owner = false;
+  }
+  owner = true;
+  for (const change of ['channel', 'removed', 'account', 'closed']) {
+    const panel = open(false);
+    await panel.load();
+    panel.selected = panel.roles[0];
+    const before = writes();
+    gate = deferred();
+    const pending = panel.submit();
+    if (change === 'channel') page.selectedChannelId = 'other';
+    if (change === 'removed') store.channelsByArea.set('a', []);
+    if (change === 'account') store.session.setCred({ personUid: 'other' });
+    if (change === 'closed') panel.active = false;
+    gate.resolve();
+    await pending;
+    assert.equal(writes(), before, change + ' blocks delayed writes');
+    gate = undefined;
+    store.channelsByArea.set('a', [channel]);
+    store.session.setCred(cred);
+    page.selectedChannelId = 'c';
+  }
+  assert.equal(toasts.length, 0);
+  console.log('Chat robots: menu, privileges, stale targets, date/time, retries, deduplication and response errors passed');
 }
 
 async function testCommunityRequests() {
@@ -2344,7 +2494,7 @@ function testThemeContrast() {
     for (const [text, surface] of [[theme.text, theme.surface], [theme.text, theme.tint],
       [theme.speaking, theme.speakingSoft], [theme.warn, theme.warnSoft], [theme.warn, theme.surfaceSolid], [theme.textSecondary, theme.surfaceSolid],
       [theme.textMuted, theme.surfaceAlt], [theme.dangerForeground, theme.surfaceSolid],
-      [theme.accentText, theme.accent], [theme.dangerText, theme.dangerFill]]) {
+      [theme.accentText, theme.accent], [theme.accent, theme.accentSoft], [theme.dangerText, theme.dangerFill]]) {
       assert.ok(ratio(text, surface) >= 4.5, `${text} on ${surface}`);
     }
     assert.ok(ratio(theme.border, theme.surfaceSolid) > ratio(theme.borderSubtle, theme.surfaceSolid));
@@ -2431,6 +2581,7 @@ await testVoiceRoute();
 await testNativeCallOutput();
 testChatPolish();
 await testChatAttachmentsAndOfficialStickers();
+await testChatRobotPanels();
 await testAttachmentTransfer();
 await testCommunityRequests();
 await testMembership();
