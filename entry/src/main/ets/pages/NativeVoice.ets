@@ -205,7 +205,7 @@ struct NativeVoice {
   private chatSendAttempt?: ChatSendAttempt;
   @State private previewImage?: OopzChatAttachment = undefined;
   @State private previewVideo?: OopzChatAttachment = undefined;
-  @State private rolePanelOpen: boolean = false;
+  @State private chatRobot: 'role' | 'lottery' | '' = '';
   private attachmentWork: boolean = false;
   @State private recallConfirming: boolean = false;
   @State private recallBusy: boolean = false;
@@ -338,7 +338,7 @@ struct NativeVoice {
       if (!this.activePage || areaId !== this.selectedAreaId) return;
       if (reason === 'area' || reason === 'role') {
         this.mentionQuery = undefined;
-        this.rolePanelOpen = false;
+        this.chatRobot = '';
         this.adminPermissionRead++;
         this.canManageArea = canOpenAreaAdmin(this.store.getAreaDetail(areaId));
         if (!this.canManageArea) this.setAreaAdminOpen(false);
@@ -415,7 +415,7 @@ struct NativeVoice {
   }
 
   private workspaceLayerOpen(): boolean {
-    return this.hasChatAction() || this.rolePanelOpen || this.channelMenuId.length > 0 || this.domainMenuOpen ||
+    return this.hasChatAction() || !!this.chatRobot || this.channelMenuId.length > 0 || this.domainMenuOpen ||
       this.emojiPickerOpen || this.chatToolsOpen || this.mentionQuery !== undefined || this.mediaInputMenuOpen ||
       this.areaAdminOpen || (this.mobilePane === 'discover' && this.desktopPane === 'room');
   }
@@ -460,8 +460,8 @@ struct NativeVoice {
       this.chatToolsOpen = false;
       return true;
     }
-    if (this.rolePanelOpen) {
-      this.rolePanelOpen = false;
+    if (this.chatRobot) {
+      this.chatRobot = '';
       return true;
     }
     if (this.mediaInputMenuOpen) {
@@ -543,7 +543,7 @@ struct NativeVoice {
     }
     if (pane !== 'room') {
       this.chatToolsOpen = false;
-      this.rolePanelOpen = false;
+      this.chatRobot = '';
     }
     this.mobilePane = pane;
     this.syncMobileNavigation(animate);
@@ -978,7 +978,7 @@ struct NativeVoice {
     if (this.selectedAreaId !== areaId) this.canManageArea = false;
     this.closeChatAction(false);
     this.setAreaAdminOpen(false);
-    this.rolePanelOpen = false;
+    this.chatRobot = '';
     if (advanceMobile) this.setMobilePane('channels');
     this.selectedAreaId = areaId;
     if (prepared && this.store.getAreaDetail(areaId)) {
@@ -1021,7 +1021,7 @@ struct NativeVoice {
   private selectChannel(channelId: string): void {
     this.closeChatAction(false);
     this.setAreaAdminOpen(false);
-    this.rolePanelOpen = false;
+    this.chatRobot = '';
     this.rememberChannelPosition();
     this.emojiPickerOpen = false;
     this.selectedChannelId = channelId;
@@ -1101,7 +1101,7 @@ struct NativeVoice {
     this.chatReply = undefined;
     this.chatSendAttempt = undefined;
     this.previewVideo = undefined;
-    this.rolePanelOpen = false;
+    this.chatRobot = '';
     this.clearChatImage();
   }
 
@@ -1739,7 +1739,7 @@ struct NativeVoice {
   }
 
   private openChatAttachment(msg: ChatMessageItem, attachment: OopzChatAttachment): void {
-    if (this.hasChatAction() || this.rolePanelOpen || !this.foreground) return;
+    if (this.hasChatAction() || this.chatRobot || !this.foreground) return;
     const view = chatAttachmentView(attachment);
     if (!view.actionable) {
       this.showChatError(view.subtitle);
@@ -1781,24 +1781,26 @@ struct NativeVoice {
     }
   }
 
-  private openRolePanel(): void {
-    if (!this.selectedAreaId) {
-      this.showChatError('请先选择域');
+  private openChatRobot(role: boolean): void {
+    this.chatToolsOpen = false;
+    if (!this.selectedAreaId || !this.selectedChannelId || this.selectedChannelObj?.type !== 'TEXT' ||
+      this.selectedChannelObj.channelId !== this.selectedChannelId) {
+      this.showChatError('请先选择文字频道');
       return;
     }
     this.mentionQuery = undefined;
     this.emojiPickerOpen = false;
-    this.rolePanelOpen = true;
+    this.chatRobot = role ? 'role' : 'lottery';
   }
 
-  private openLotteryNotice(): void {
-    this.mentionQuery = undefined;
-    this.emojiPickerOpen = false;
-    this.getUIContext().showAlertDialog(nativeDialogOptions(this.isDark, {
-      title: '发起抽奖',
-      message: '待核实协议，暂不可用',
-      primaryButton: { value: '知道了', action: () => {} }
-    }));
+  private chatRobotSent(): void {
+    const message = this.chatRobot === 'role' ? '身份组卡片已发送' : '抽奖已发起';
+    this.chatRobot = '';
+    try {
+      this.getUIContext().getPromptAction().showToast(nativeToastOptions(message, this.isDark));
+    } catch {
+      this.notice = message;
+    }
   }
 
   private closeChatAction(restore: boolean = true, focusComposer: boolean = false): void {
@@ -3222,13 +3224,9 @@ struct NativeVoice {
         .fontSize(AppFont.icon).fontColor([getTheme(this.isDark).text])
     }.width(this.layout.compactChat ? 36 : 46).height(42).padding(0).borderRadius(AppSpacing.radiusSm)
       .backgroundColor(getTheme(this.isDark).surfaceAlt)
-      .accessibilityText(role ? '发放身份' : '发起抽奖')
+      .accessibilityText(role ? '自动发放身份组' : '发起抽奖')
       .hoverEffect(HoverEffect.Highlight)
-      .onClick(() => {
-        this.chatToolsOpen = false;
-        if (role) this.openRolePanel();
-        else this.openLotteryNotice();
-      })
+      .onClick(() => { this.openChatRobot(role); })
   }
 
   private narrowChatTools(): boolean {
@@ -3881,8 +3879,8 @@ struct NativeVoice {
         .padding({ top: this.showLogin ? 0 : this.safeArea.contentTop,
           left: this.isPc && !this.showLogin ? this.safeArea.contentLeft : 0,
           right: this.isPc && !this.showLogin ? this.safeArea.contentRight : 0 })
-        .enabled(!this.hasChatAction() && !this.rolePanelOpen && !this.quittingArea)
-        .accessibilityLevel(this.hasChatAction() || this.rolePanelOpen ? 'no-hide-descendants' : 'auto')
+        .enabled(!this.hasChatAction() && !this.chatRobot && !this.quittingArea)
+        .accessibilityLevel(this.hasChatAction() || this.chatRobot ? 'no-hide-descendants' : 'auto')
       if (this.previewImage !== undefined) {
         ChatImagePreview({
           imageUrl: this.previewImage.url, imageName: chatAttachmentView(this.previewImage).title,
@@ -3906,10 +3904,14 @@ struct NativeVoice {
           onSubmit: () => { this.submitChatRecall(); }
         })
       }
-      if (this.rolePanelOpen) {
+      if (this.chatRobot) {
         RoleGrantPanel({
-          areaId: this.selectedAreaId, isDark: this.isDark, compactHeight: this.layout.compactHeight,
-          onClose: () => { this.rolePanelOpen = false; }
+          areaId: this.selectedAreaId, channelId: this.selectedChannelId, lottery: this.chatRobot === 'lottery',
+          isDark: this.isDark, compactHeight: this.layout.compactHeight,
+          isCurrent: (area: string, channel: string): boolean => this.activePage && !!this.chatRobot &&
+            this.selectedAreaId === area && this.selectedChannelId === channel,
+          onSent: () => { this.chatRobotSent(); },
+          onClose: () => { this.chatRobot = ''; }
         })
       }
       if (this.startupCoverEnabled) {
