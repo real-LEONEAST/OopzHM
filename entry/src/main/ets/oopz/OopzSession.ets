@@ -18,7 +18,9 @@ import {
 import { parseInvite } from './OopzInvite';
 import { cleanMentionUid, encodeMentions, MentionDraft, parseMentionMembers, wireMentionRuns, WireMention } from './OopzMentions';
 import { OfficialStickerEntry, parseOfficialStickerList } from './OopzOfficialStickers';
-import { OopzChatReaction, parseChatReactions, ReactionRawEntry } from './OopzReactions';
+import {
+  addReactionPath, buildAddReactionBody, OopzChatReaction, parseChatReactions, ReactionRawEntry
+} from './OopzReactions';
 
 const LOGIN_PATH: string = '/client/v1/login/v2/login';
 const SMS_SEND_CODE_PATH: string = '/client/v1/sms/v2/sendSmsCode';
@@ -1497,6 +1499,42 @@ export class OopzSession {
       referenceMessageId: reference?.messageId,
       reference: reference
     };
+  }
+
+  async addChannelReaction(areaId: string, channelId: string, messageId: string, emoji: string): Promise<void> {
+    const cred = this.requireCred();
+    if (areaId.trim().length === 0 || channelId.trim().length === 0 ||
+      messageId.trim().length === 0 || emoji.trim().length === 0) {
+      throw new Error('缺少表情回应参数');
+    }
+    const path = addReactionPath(areaId, channelId);
+    const body = buildAddReactionBody(areaId, channelId, messageId, emoji);
+    const result = await this.send(path, 'POST', JSON.stringify(body));
+    hilog.info(0x0, TAG, 'api POST %{public}s -> %{public}d', path.split('?')[0], result.status);
+    let parsed: Object | undefined = undefined;
+    if (result.text.length > 0) {
+      try {
+        parsed = JSON.parse(result.text) as Object;
+      } catch (error) {
+        parsed = undefined;
+      }
+    }
+    if (result.status !== 200) {
+      let detail = 'HTTP ' + result.status;
+      if (parsed !== undefined) {
+        const msg = this.responseMessage(parsed as OopzEnvelope);
+        if (msg.length > 0) detail = msg;
+      }
+      throw new Error('添加表情回应失败：' + detail);
+    }
+    if (parsed === undefined || parsed === null) {
+      throw new Error('添加表情回应失败：Oopz 返回了无效数据');
+    }
+    const envelope = parsed as OopzEnvelope;
+    if (envelope.status === false) {
+      throw new Error(this.responseMessage(envelope) || '添加表情回应失败');
+    }
+    if (this.cred !== cred) throw new Error('Oopz 会话已切换');
   }
 
   async enter(areaId: string, channelId: string): Promise<OopzRoom> {

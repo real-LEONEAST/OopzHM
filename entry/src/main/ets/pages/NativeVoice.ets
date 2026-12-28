@@ -1742,6 +1742,7 @@ struct NativeVoice {
     }
     this.store.toggleChatReaction(area, channel, item.content.messageId, emoji).then(() => {
       if (this.actionItem === item) this.closeChatAction();
+      this.showChatToast('已添加表情回应');
     }).catch((error: Error) => {
       this.showChatError(error.message || '回应失败');
     });
@@ -1752,6 +1753,14 @@ struct NativeVoice {
       await pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text));
     } catch {
       this.showChatError('复制失败，请重试');
+    }
+  }
+
+  private showChatToast(message: string): void {
+    try {
+      this.getUIContext().getPromptAction().showToast(nativeToastOptions(message, this.isDark));
+    } catch {
+      this.notice = message;
     }
   }
 

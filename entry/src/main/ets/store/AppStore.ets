@@ -12,8 +12,8 @@ import { DEFAULT_VOICE_MODE, resolveVoiceMode, VoiceMode } from '../common/Voice
 import { chatClientMessageKey, OopzSession } from '../oopz/OopzSession';
 import { mergeChatAttachments } from '../oopz/OopzAttachments';
 import {
-  canToggleChatReaction, mergeChatReactions, OopzChatReaction, REACTION_PENDING_NOTICE,
-  REACTION_PROTOCOL_VERIFIED, sameChatReactions
+  addChatReactionLocal, canToggleChatReaction, mergeChatReactions, OopzChatReaction,
+  REACTION_REMOVE_PENDING_NOTICE, sameChatReactions
 } from '../oopz/OopzReactions';
 import { OopzOfficialStickerCache } from '../oopz/OopzOfficialStickers';
 import { DiscoveryArea, joinedArea } from '../oopz/OopzDiscovery';
@@ -94,6 +94,7 @@ export class AppStore {
     new Map<string, Map<string, OopzChatReaction[]>>();
   private readonly pendingRecalls: Map<string, OopzCred> = new Map<string, OopzCred>();
   private readonly pendingRobots: Map<string, OopzCred> = new Map<string, OopzCred>();
+  private readonly pendingReactions: Map<string, OopzCred> = new Map<string, OopzCred>();
   readonly personByUid: Map<string, OopzPersonInfo> = new Map<string, OopzPersonInfo>();
   readonly personByPid: Map<number, OopzPersonInfo> = new Map<number, OopzPersonInfo>();
   private readonly officialStickers: OopzOfficialStickerCache = new OopzOfficialStickerCache();
@@ -663,6 +664,7 @@ export class AppStore {
     this.chatReactions.clear();
     this.pendingRecalls.clear();
     this.pendingRobots.clear();
+    this.pendingReactions.clear();
     this.personByUid.clear();
     this.personByPid.clear();
     this.syncCredStorage(undefined);
@@ -1077,8 +1079,9 @@ export class AppStore {
     return true;
   }
 
-  // Permission and protocol boundary for adding/removing a reaction. Until the
-  // write payload is captured and verified this throws before touching the network.
+  // Adds a reaction through the verified gimReaction request. Local state and
+  // success feedback run only after HTTP 200 with status !== false. Removing a
+  // reaction is still unverified, so toggling off a self reaction stays explicit.
   async toggleChatReaction(areaId: string, channelId: string, messageId: string, emoji: string): Promise<void> {
     const cred = this.session.getCred();
     const message = this.getChatMessage(channelId, messageId);
@@ -1088,8 +1091,26 @@ export class AppStore {
       throw new Error('这条消息已无法回应');
     }
     if (emoji.trim().length === 0) throw new Error('请选择表情');
-    if (!REACTION_PROTOCOL_VERIFIED) throw new Error(REACTION_PENDING_NOTICE);
-    throw new Error('表情回应协议尚未接入');
+    const existing = this.getChatReactions(channelId, messageId);
+    if (existing.some((reaction: OopzChatReaction): boolean =>
+      reaction.emoji === emoji && (reaction.reactedBySelf || reaction.personUids.indexOf(cred.personUid) >= 0))) {
+      throw new Error(REACTION_REMOVE_PENDING_NOTICE);
+    }
+    const key = channelId + '/' + messageId;
+    if (this.pendingReactions.has(key)) throw new Error('正在提交回应，请勿重复点击');
+    this.pendingReactions.set(key, cred);
+    try {
+      await this.session.addChannelReaction(areaId, channelId, messageId, emoji);
+      if (this.session.getCred() !== cred || this.departedAreas.has(areaId)) {
+        throw new Error('Oopz 会话已切换');
+      }
+      const next = addChatReactionLocal(this.getChatReactions(channelId, messageId), emoji, cred.personUid);
+      if (!this.applyChatReactions(channelId, messageId, next, true)) {
+        throw new Error('这条消息已无法回应');
+      }
+    } finally {
+      if (this.pendingReactions.get(key) === cred) this.pendingReactions.delete(key);
+    }
   }
 
   private async handleIncomingMessage(message: OopzChatMessage): Promise<void> {

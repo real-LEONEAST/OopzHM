@@ -1,12 +1,16 @@
-// Reaction data model, parsing, merge and protocol boundary.
+// Reaction data model, parsing, merge and protocol boundaries.
 //
-// Only the endpoint paths below were observed in the public web bundle. The request
-// bodies, response envelopes and WebSocket payloads still need a verified capture.
-// Keep REACTION_PROTOCOL_VERIFIED false until a real capture is recorded: no code
-// path may send a reaction write request while it is false.
+// Adding a reaction was captured on web.oopz.cn: POST /im/session/v1/gimReaction
+// with query a=<areaId>&c=<channelId> and the exact body built below.
+// Removing a reaction, batch gimReactions and gimReactionPersons still have no
+// verified request/response bodies, so those capabilities stay disabled until a
+// real capture is recorded.
 
-export const REACTION_PROTOCOL_VERIFIED: boolean = false;
+export const REACTION_PROTOCOL_VERIFIED: boolean = true;
+export const REACTION_REMOVE_PROTOCOL_VERIFIED: boolean = false;
+export const REACTION_BATCH_PROTOCOL_VERIFIED: boolean = false;
 export const REACTION_PENDING_NOTICE: string = '待核实协议';
+export const REACTION_REMOVE_PENDING_NOTICE: string = '取消回应协议待核实';
 export const MAX_REACTION_EMOJI_LENGTH: number = 32;
 export const MAX_REACTION_GROUPS: number = 50;
 
@@ -21,6 +25,36 @@ export const REACTION_ENDPOINTS: ReactionEndpoints = {
   batchList: '/im/session/v1/gimReactions',
   persons: '/im/session/v2/gimReactionPersons'
 };
+
+// Verified add-reaction payload. `emoji` must be sent verbatim so both standard
+// Unicode emoji and Oopz PUA glyphs are preserved.
+export interface AddReactionBody {
+  messageId: string;
+  emoji: string;
+  type: string;
+  channel: string;
+  area: string;
+  target: string;
+  anchor: string;
+}
+
+export function addReactionPath(areaId: string, channelId: string): string {
+  return REACTION_ENDPOINTS.addOrRemove + '?a=' + encodeURIComponent(areaId) +
+    '&c=' + encodeURIComponent(channelId);
+}
+
+export function buildAddReactionBody(areaId: string, channelId: string, messageId: string,
+  emoji: string): AddReactionBody {
+  return {
+    messageId: messageId,
+    emoji: emoji,
+    type: 'REPLY',
+    channel: channelId,
+    area: areaId,
+    target: '',
+    anchor: ''
+  };
+}
 
 // Normalized reaction stored on a chat message. `personUids` stays available so
 // a later verified batch/persons response can reuse the same model.
@@ -204,4 +238,42 @@ export function isOopzReactionEmoji(emoji: string): boolean {
 
 export function canToggleChatReaction(messageId: string, recalled: boolean, hasSelf: boolean): boolean {
   return hasSelf && messageId.trim().length > 0 && !recalled;
+}
+
+// Apply the local effect of a server-confirmed add. Existing reaction groups are
+// not mutated, and re-adding an already highlighted self reaction is idempotent.
+export function addChatReactionLocal(existing: OopzChatReaction[], emoji: string,
+  selfUid: string): OopzChatReaction[] {
+  const result: OopzChatReaction[] = [];
+  let found = false;
+  for (const reaction of existing) {
+    if (reaction.emoji !== emoji) {
+      result.push(reaction);
+      continue;
+    }
+    found = true;
+    const alreadySelf = reaction.reactedBySelf ||
+      (selfUid.length > 0 && reaction.personUids.indexOf(selfUid) >= 0);
+    if (alreadySelf) {
+      result.push(reaction);
+      continue;
+    }
+    const personUids = reaction.personUids.slice();
+    if (selfUid.length > 0 && personUids.indexOf(selfUid) < 0) personUids.push(selfUid);
+    result.push({
+      emoji: reaction.emoji,
+      count: reaction.count + 1,
+      reactedBySelf: true,
+      personUids: personUids
+    });
+  }
+  if (!found) {
+    result.push({
+      emoji: emoji,
+      count: 1,
+      reactedBySelf: true,
+      personUids: selfUid.length > 0 ? [selfUid] : []
+    });
+  }
+  return result;
 }
