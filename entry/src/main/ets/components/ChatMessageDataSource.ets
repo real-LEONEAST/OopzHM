@@ -1,6 +1,7 @@
 import { chatClientMessageKey, toChatReference } from '../oopz/OopzSession';
 import { MentionName, readableMentions, splitMentionRuns, wireMentionRuns } from '../oopz/OopzMentions';
 import { isImageChatAttachment, sameChatAttachment } from '../oopz/OopzAttachments';
+import { chatReactionViews, ChatReactionView } from '../oopz/OopzReactions';
 import {
   officialStickerExcerpt, officialStickerFallback, parseOfficialStickerMarkers, readableOfficialStickerText,
   stripOfficialStickerText
@@ -40,6 +41,8 @@ interface ChatMessageContent {
   mediaRevision: number;
   attachments: OopzChatAttachment[];
   reference?: ChatReferenceView;
+  reactions: ChatReactionView[];
+  reactionRevision: number;
 }
 
 @Observed
@@ -142,6 +145,17 @@ function sameAttachments(left: OopzChatAttachment[], right: OopzChatAttachment[]
   }));
 }
 
+function sameReactionViews(left: ChatReactionView[], right: ChatReactionView[]): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index++) {
+    const a = left[index];
+    const b = right[index];
+    if (a.emoji !== b.emoji || a.count !== b.count || a.reactedBySelf !== b.reactedBySelf) return false;
+  }
+  return true;
+}
+
 function presentMessage(message: OopzChatMessage, context: ChatMessageContext,
   messagesById: Map<string, OopzChatMessage>, previous?: ChatMessageContent): ChatMessageContent {
   const person = context.findPerson(message.senderUid);
@@ -170,9 +184,11 @@ function presentMessage(message: OopzChatMessage, context: ChatMessageContext,
   const bodyRaw = markers.length ? stripOfficialStickerText(raw) : raw;
   const bodyText = readableMentions(bodyRaw, name);
   const cleanText = markers.length ? readableMentions(readableOfficialStickerText(raw), name) : bodyText;
+  const reactions = chatReactionViews(message.reactions, context.selfUid);
+  const reactionsUnchanged = previous !== undefined && sameReactionViews(previous.reactions, reactions);
   if (previous !== undefined && previous.messageId === message.messageId && previous.rawText === message.content &&
     previous.mentionKey === mentionKey && previous.cleanText === cleanText && previous.bodyText === bodyText &&
-    mediaUnchanged &&
+    mediaUnchanged && reactionsUnchanged &&
     previous.timestampMs === message.timestampMs && previous.senderName === senderName &&
     previous.senderAvatar === senderAvatar && previous.isSelf === isSelf && previous.reference?.author === reference?.author &&
     previous.reference?.excerpt === reference?.excerpt) {
@@ -186,7 +202,8 @@ function presentMessage(message: OopzChatMessage, context: ChatMessageContext,
     mediaRevision: (previous?.mediaRevision ?? 0) + (mediaUnchanged ? 0 : 1),
     textRuns: previous?.rawText === message.content && previous.bodyText === bodyText && previous.mentionKey === mentionKey ?
       previous.textRuns : chatTextRuns(bodyRaw, ids, all, name),
-    attachments: message.attachments, reference: reference
+    attachments: message.attachments, reference: reference, reactions: reactions,
+    reactionRevision: (previous?.reactionRevision ?? 0) + (reactionsUnchanged ? 0 : 1)
   };
 }
 

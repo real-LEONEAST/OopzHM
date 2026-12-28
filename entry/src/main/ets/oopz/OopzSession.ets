@@ -18,6 +18,7 @@ import {
 import { parseInvite } from './OopzInvite';
 import { cleanMentionUid, encodeMentions, MentionDraft, parseMentionMembers, wireMentionRuns, WireMention } from './OopzMentions';
 import { OfficialStickerEntry, parseOfficialStickerList } from './OopzOfficialStickers';
+import { OopzChatReaction, parseChatReactions, ReactionRawEntry } from './OopzReactions';
 
 const LOGIN_PATH: string = '/client/v1/login/v2/login';
 const SMS_SEND_CODE_PATH: string = '/client/v1/sms/v2/sendSmsCode';
@@ -135,6 +136,7 @@ export interface OopzChatMessage {
   attachments: OopzChatAttachment[];
   referenceMessageId?: string;
   reference?: OopzChatReference;
+  reactions?: OopzChatReaction[];
 }
 
 export interface OopzRoom {
@@ -431,6 +433,8 @@ export interface ChatMessageRaw {
   rawImage?: ChatAttachmentRaw;
   referenceMessageId?: string | number | null;
   recall?: boolean;
+  reactions?: ReactionRawEntry[];
+  reactionList?: ReactionRawEntry[];
 }
 
 interface MessageBeforeData {
@@ -609,6 +613,10 @@ export function parseChatMessageRaw(item: ChatMessageRaw, areaFallback: string =
       if (run.isMentionAll) all = true;
     }
   }
+  const reactionRaw = Array.isArray(item.reactions) ? item.reactions :
+    (Array.isArray(item.reactionList) ? item.reactionList : undefined);
+  const reactions: OopzChatReaction[] | undefined = reactionRaw === undefined ? undefined :
+    parseChatReactions(reactionRaw);
   return {
     mentionList: Array.from(ids),
     isMentionAll: all,
@@ -620,7 +628,8 @@ export function parseChatMessageRaw(item: ChatMessageRaw, areaFallback: string =
     content: content,
     timestampMs: parseTimestampMs(item.timestamp),
     attachments: attachments,
-    referenceMessageId: referenceId && referenceId !== '0' ? referenceId : undefined
+    referenceMessageId: referenceId && referenceId !== '0' ? referenceId : undefined,
+    reactions: reactions
   };
 }
 

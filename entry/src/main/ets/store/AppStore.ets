@@ -11,6 +11,10 @@ import { resolveIsDark } from '../common/Theme';
 import { DEFAULT_VOICE_MODE, resolveVoiceMode, VoiceMode } from '../common/VoiceMode';
 import { chatClientMessageKey, OopzSession } from '../oopz/OopzSession';
 import { mergeChatAttachments } from '../oopz/OopzAttachments';
+import {
+  canToggleChatReaction, mergeChatReactions, OopzChatReaction, REACTION_PENDING_NOTICE,
+  REACTION_PROTOCOL_VERIFIED, sameChatReactions
+} from '../oopz/OopzReactions';
 import { OopzOfficialStickerCache } from '../oopz/OopzOfficialStickers';
 import { DiscoveryArea, joinedArea } from '../oopz/OopzDiscovery';
 import { OopzCredStore } from '../oopz/OopzCredStore';
@@ -32,7 +36,7 @@ const UI_PREF_NAME: string = 'oopz_ui_prefs';
 const GRIP_STABILITY_MS: number = 500;
 
 export type PresenceListener = (areaId: string, channelId: string) => void;
-export type ChatListener = (channelId: string, change: 'history' | 'append' | 'recall', messageId?: string,
+export type ChatListener = (channelId: string, change: 'history' | 'append' | 'recall' | 'reaction', messageId?: string,
   appended?: OopzChatMessage) => void;
 export type AreaAdminListener = (areaId: string, reason: string) => void;
 type ChatAppendResult = 'appended' | 'merged' | 'known';
@@ -86,6 +90,8 @@ export class AppStore {
   private readonly chatByIdentity = new Map<string, Map<string, OopzChatMessage>>();
   private readonly unreadChatByChannel: Map<string, Set<string>> = new Map<string, Set<string>>();
   private readonly recalledIds: Map<string, Set<string>> = new Map<string, Set<string>>();
+  private readonly chatReactions: Map<string, Map<string, OopzChatReaction[]>> =
+    new Map<string, Map<string, OopzChatReaction[]>>();
   private readonly pendingRecalls: Map<string, OopzCred> = new Map<string, OopzCred>();
   private readonly pendingRobots: Map<string, OopzCred> = new Map<string, OopzCred>();
   readonly personByUid: Map<string, OopzPersonInfo> = new Map<string, OopzPersonInfo>();
@@ -654,6 +660,7 @@ export class AppStore {
     this.chatByIdentity.clear();
     this.unreadChatByChannel.clear();
     this.recalledIds.clear();
+    this.chatReactions.clear();
     this.pendingRecalls.clear();
     this.pendingRobots.clear();
     this.personByUid.clear();
@@ -788,6 +795,7 @@ export class AppStore {
         this.chatByIdentity.delete(channel);
         this.unreadChatByChannel.delete(channel);
         this.recalledIds.delete(channel);
+        this.chatReactions.delete(channel);
       }
       if (this.unreadPersistence) {
         const removed = await this.unreadPersistence.clearArea(cred.personUid, id, channels).catch((): string[] => []);
@@ -962,7 +970,26 @@ export class AppStore {
       const index = positions.get(key);
       if (index === undefined) {
         if (key) positions.set(key, merged.length);
-        merged.push(msg);
+        const stored = serverId ? this.chatReactions.get(channelId)?.get(serverId) : undefined;
+        if (stored !== undefined && !sameChatReactions(msg.reactions, stored)) {
+          merged.push({
+            messageId: msg.messageId,
+            clientMessageId: msg.clientMessageId,
+            areaId: msg.areaId,
+            channelId: msg.channelId,
+            senderUid: msg.senderUid,
+            content: msg.content,
+            mentionList: msg.mentionList,
+            isMentionAll: msg.isMentionAll,
+            timestampMs: msg.timestampMs,
+            attachments: msg.attachments,
+            referenceMessageId: msg.referenceMessageId,
+            reference: msg.reference,
+            reactions: stored
+          });
+        } else {
+          merged.push(msg);
+        }
       } else {
         const cached = merged[index];
         const preferIncoming = !!msg.messageId && (!cached.messageId || (!cached.clientMessageId && !!msg.clientMessageId));
@@ -979,9 +1006,18 @@ export class AppStore {
         // the other message has the more complete client/server identity.
         const attachments = msg === latest ? mergeChatAttachments(msg.attachments, cached.attachments) :
           mergeChatAttachments(cached.attachments, msg.attachments);
+        const storedReactions = serverId ? this.chatReactions.get(channelId)?.get(serverId) : undefined;
+        const fallbackReactions = storedReactions !== undefined ? storedReactions : (cached.reactions ?? []);
+        let reactions: OopzChatReaction[] | undefined = fallbackReactions;
+        if (msg.reactions !== undefined) {
+          reactions = msg === latest ? msg.reactions : mergeChatReactions(msg.reactions, fallbackReactions);
+        } else if (cached.reactions === undefined && storedReactions === undefined) {
+          reactions = undefined;
+        }
         if (referenceId !== primary.referenceMessageId || reference !== primary.reference ||
           mentions !== primary.mentionList || all !== primary.isMentionAll ||
-          content !== primary.content || attachments !== primary.attachments) {
+          content !== primary.content || attachments !== primary.attachments ||
+          !sameChatReactions(primary.reactions, reactions)) {
           merged[index] = {
             messageId: primary.messageId,
             clientMessageId: primary.clientMessageId,
@@ -994,7 +1030,8 @@ export class AppStore {
             timestampMs: primary.timestampMs,
             attachments: attachments,
             referenceMessageId: referenceId,
-            reference: reference
+            reference: reference,
+            reactions: reactions
           };
         } else {
           merged[index] = primary;
@@ -1007,6 +1044,52 @@ export class AppStore {
     this.chatByIdentity.set(channelId, index);
     this.messagesByChannel.set(channelId, merged);
     return merged;
+  }
+
+  getChatReactions(channelId: string, messageId: string): OopzChatReaction[] {
+    const stored = this.chatReactions.get(channelId)?.get(messageId);
+    if (stored !== undefined) return stored;
+    return this.getChatMessage(channelId, messageId)?.reactions ?? [];
+  }
+
+  canReactToMessage(channelId: string, messageId: string): boolean {
+    const cred = this.session.getCred();
+    const message = this.getChatMessage(channelId, messageId);
+    if (message === undefined || message.areaId && this.departedAreas.has(message.areaId)) return false;
+    return canToggleChatReaction(messageId, this.isChatMessageRecalled(channelId, messageId),
+      cred !== undefined && cred.personUid.length > 0);
+  }
+
+  // Authoritative local reaction snapshot, used after a verified response or WS event arrives.
+  applyChatReactions(channelId: string, messageId: string, reactions: OopzChatReaction[],
+    replace: boolean = true): boolean {
+    if (!channelId || !messageId || this.isChatMessageRecalled(channelId, messageId)) return false;
+    const messages = this.messagesByChannel.get(channelId);
+    if (messages === undefined || !messages.some((msg: OopzChatMessage): boolean => msg.messageId === messageId)) {
+      return false;
+    }
+    const byMessage = this.chatReactions.get(channelId) ?? new Map<string, OopzChatReaction[]>();
+    const previous = byMessage.get(messageId) ?? this.getChatMessage(channelId, messageId)?.reactions ?? [];
+    byMessage.set(messageId, replace ? reactions.slice() : mergeChatReactions(reactions, previous));
+    this.chatReactions.set(channelId, byMessage);
+    this.updateChatCache(channelId, messages);
+    this.chatListeners.forEach((listener: ChatListener): void => listener(channelId, 'reaction', messageId));
+    return true;
+  }
+
+  // Permission and protocol boundary for adding/removing a reaction. Until the
+  // write payload is captured and verified this throws before touching the network.
+  async toggleChatReaction(areaId: string, channelId: string, messageId: string, emoji: string): Promise<void> {
+    const cred = this.session.getCred();
+    const message = this.getChatMessage(channelId, messageId);
+    if (!cred || !cred.personUid || !channelId || !messageId || message === undefined ||
+      (message.areaId && message.areaId !== areaId) || this.departedAreas.has(areaId) ||
+      !this.canReactToMessage(channelId, messageId)) {
+      throw new Error('这条消息已无法回应');
+    }
+    if (emoji.trim().length === 0) throw new Error('请选择表情');
+    if (!REACTION_PROTOCOL_VERIFIED) throw new Error(REACTION_PENDING_NOTICE);
+    throw new Error('表情回应协议尚未接入');
   }
 
   private async handleIncomingMessage(message: OopzChatMessage): Promise<void> {
@@ -1034,6 +1117,7 @@ export class AppStore {
     if (ids.has(messageId)) return;
     ids.add(messageId);
     this.recalledIds.set(channelId, ids);
+    this.chatReactions.get(channelId)?.delete(messageId);
     const current = this.messagesByChannel.get(channelId);
     if (current === undefined) {
       return;
