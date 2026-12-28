@@ -1,12 +1,12 @@
 import { emptyMaterial, getTheme } from '../common/Theme';
 import { OOPZ_EMOJI_FONT_FAMILY } from '../oopz/OopzEmojiFont';
 
-interface ChatEmoji {
+export interface ChatEmoji {
   value: string;
   label: string;
 }
 
-const CHAT_EMOJIS: ChatEmoji[] = [
+export const CHAT_EMOJIS: ChatEmoji[] = [
   { value: '\u{103200}', label: '无语' },
   { value: '\u{103201}', label: '皱眉看手机' },
   { value: '\u{103202}', label: '问号脸' },

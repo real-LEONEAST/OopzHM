@@ -1,5 +1,6 @@
 import { getTheme } from '../common/Theme';
 import type { OopzChatAttachment } from '../oopz/OopzSession';
+import type { ChatReactionView } from '../oopz/OopzReactions';
 import { ChatMessageDataSource, ChatMessageItem } from './ChatMessageDataSource';
 import { ChatMessageRow } from './ChatMessageRow';
 import { PageNotice } from './PageNotice';
@@ -25,6 +26,7 @@ export struct ChatTimeline {
   onMessageMenu: (item: ChatMessageItem, x: number, y: number) => void = () => {};
   onPreview: (item: ChatMessageItem, image: OopzChatAttachment) => void = () => {};
   onSaveAttachment: (item: ChatMessageItem, attachment: OopzChatAttachment) => void = () => {};
+  onReactionTap: (item: ChatMessageItem, reaction: ChatReactionView) => void = () => {};
   private userScrolling: boolean = false;
 
   @Builder
@@ -46,7 +48,7 @@ export struct ChatTimeline {
               ChatMessageRow({
                 item: message, isDesktop: this.isDesktop,
                 onMessageMenu: this.onMessageMenu, onPreview: this.onPreview,
-                onSaveAttachment: this.onSaveAttachment
+                onSaveAttachment: this.onSaveAttachment, onReactionTap: this.onReactionTap
               })
             }
           }, (message: ChatMessageItem) => message.key)

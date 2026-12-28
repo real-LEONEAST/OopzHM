@@ -12,6 +12,7 @@ import type {
   OopzUploadedChatImage, OopzVoiceChannel
 } from '../oopz/OopzSession';
 import { chatAttachmentView } from '../oopz/OopzAttachments';
+import type { ChatReactionView } from '../oopz/OopzReactions';
 import { hasOfficialStickerMarker } from '../oopz/OopzOfficialStickers';
 import { rsaEncryptPassword, rsaSignBase64 } from '../oopz/OopzCrypto';
 import { ensureOopzEmojiFont, OOPZ_EMOJI_FONT_FAMILY } from '../oopz/OopzEmojiFont';
@@ -1718,6 +1719,34 @@ struct NativeVoice {
     await this.copyText(text);
   }
 
+  private reactToActionItem(emoji: string): void {
+    const item = this.actionItem;
+    if (!item) return;
+    this.reactToMessage(item, emoji);
+  }
+
+  private reactToMessageCapsule(item: ChatMessageItem, reaction: ChatReactionView): void {
+    this.reactToMessage(item, reaction.emoji);
+  }
+
+  private reactToMessage(item: ChatMessageItem, emoji: string): void {
+    const area = this.selectedAreaId;
+    const channel = this.selectedChannelId;
+    if (!area || !channel || this.selectedChannelObj?.type !== 'TEXT') {
+      this.showChatError('请先选择文字频道');
+      return;
+    }
+    if (!item.content.messageId || !this.store.canReactToMessage(channel, item.content.messageId)) {
+      this.showChatError('这条消息已无法回应');
+      return;
+    }
+    this.store.toggleChatReaction(area, channel, item.content.messageId, emoji).then(() => {
+      if (this.actionItem === item) this.closeChatAction();
+    }).catch((error: Error) => {
+      this.showChatError(error.message || '回应失败');
+    });
+  }
+
   private async copyText(text: string): Promise<void> {
     try {
       await pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text));
@@ -3281,6 +3310,9 @@ struct NativeVoice {
           onPreview: (item: ChatMessageItem, attachment: OopzChatAttachment) => { this.openChatAttachment(item, attachment); },
           onSaveAttachment: (item: ChatMessageItem, attachment: OopzChatAttachment) => {
             this.transferChatAttachment(item, attachment, true);
+          },
+          onReactionTap: (item: ChatMessageItem, reaction: ChatReactionView) => {
+            this.reactToMessageCapsule(item, reaction);
           }
         }).width('100%').height('100%')
         if (this.mentionQuery !== undefined) {
@@ -3909,6 +3941,7 @@ struct NativeVoice {
           windowX: this.menuX, windowY: this.menuY, confirming: this.recallConfirming, busy: this.recallBusy,
           onDismiss: () => { this.closeChatAction(); },
           onReply: () => { this.chooseChatReply(); },
+          onReact: (emoji: string) => { this.reactToActionItem(emoji); },
           onCopy: () => { this.copyChatMessage(); },
           onChooseRecall: () => { this.recallConfirming = true; },
           onSubmit: () => { this.submitChatRecall(); }
