@@ -29,6 +29,87 @@ export interface OopzAreaRole {
   type: number;
 }
 
+export interface GrantableRole {
+  roleId: number;
+  name: string;
+}
+
+export const ROBOT_TEXT_LIMIT: number = 20;
+
+export class RoleCard {
+  readonly role: number;
+  readonly notice: string;
+
+  constructor(role: number, notice: string = '') {
+    if (!Number.isSafeInteger(role) || role <= 0) throw new Error('请选择身份组');
+    if (notice.length > ROBOT_TEXT_LIMIT) throw new Error('领取说明最多 20 字');
+    this.role = role;
+    this.notice = notice.trim();
+  }
+}
+
+export class Lottery {
+  readonly activityName: string;
+  readonly prize: string;
+  readonly qty: number;
+  readonly startTime: number;
+
+  constructor(activityName: string, prize: string, quantity: string, drawTime: Date) {
+    if (!activityName.trim() || !prize.trim()) throw new Error('请填写活动名称和奖品名称');
+    if (activityName.length > ROBOT_TEXT_LIMIT || prize.length > ROBOT_TEXT_LIMIT) {
+      throw new Error('活动名称和奖品名称各限 20 字');
+    }
+    const qty = Number(quantity);
+    if (!/^\d+$/.test(quantity) || !Number.isSafeInteger(qty) || qty <= 0) throw new Error('份数须为正整数');
+    this.activityName = activityName.trim();
+    this.prize = prize.trim();
+    this.qty = qty;
+    this.startTime = Math.floor(drawTime.getTime() / 1000);
+    this.checkTime();
+  }
+
+  checkTime(): void {
+    if (!Number.isSafeInteger(this.startTime) || this.startTime <= Math.floor(Date.now() / 1000)) {
+      throw new Error('开奖时间须晚于当前时间');
+    }
+  }
+}
+
+interface RobotResponse {
+  status?: boolean;
+  code?: string;
+  message?: string;
+  error?: string | null;
+  data?: GrantableRoleData | null;
+}
+
+interface GrantableRoleData {
+  roles?: RawAreaRole[];
+}
+
+interface RoleCardBody {
+  area: string;
+  channel: string;
+  role: number;
+  notice?: string;
+}
+
+interface LotteryBody {
+  type: string;
+  channel: string;
+  area: string;
+  data: string;
+}
+
+function checkRobotResponse(raw: Object, expectedCode?: string): RobotResponse {
+  const response = raw as RobotResponse;
+  if (response?.status !== true || response.error || (expectedCode && response.code !== expectedCode)) {
+    const reason = response?.message || response?.error || response?.code || '返回数据异常';
+    throw new Error('机器人请求未确认：' + reason);
+  }
+  return response;
+}
+
 export interface OopzAreaDetail {
   areaId: string;
   code: string;
@@ -510,6 +591,45 @@ export class OopzAreaAdmin {
   private requireArg(value: string, label: string): void {
     if (value.trim().length === 0) {
       throw new Error('缺少参数：' + label);
+    }
+  }
+
+  async getGrantableRoles(areaId: string): Promise<GrantableRole[]> {
+    this.requireArg(areaId, 'areaId');
+    const path = '/area/v3/role/canGiveList?area=' + encodeURIComponent(areaId);
+    const roles = checkRobotResponse(await this.session.signedRequestJson(path, 'GET')).data?.roles;
+    if (!Array.isArray(roles)) throw new Error('身份组列表格式异常');
+    const result: GrantableRole[] = [];
+    const seen = new Set<number>();
+    for (const role of roles) {
+      const id = role?.roleID;
+      if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0 || seen.has(id) ||
+        typeof role.name !== 'string' || !role.name.trim()) continue;
+      seen.add(id);
+      result.push({ roleId: id, name: role.name.trim() });
+    }
+    if (roles.length && !result.length) throw new Error('身份组列表格式异常');
+    return result;
+  }
+
+  async sendChatRobot(areaId: string, channelId: string, request: RoleCard | Lottery): Promise<void> {
+    this.requireArg(areaId, 'areaId');
+    this.requireArg(channelId, 'channelId');
+    if (request instanceof RoleCard) {
+      const body: RoleCardBody = { area: areaId, channel: channelId, role: request.role };
+      if (request.notice) body.notice = request.notice;
+      checkRobotResponse(await this.session.signedRequestJson('/area/v3/role/robotSendRole', 'POST',
+        JSON.stringify(body)), 'SCC.001.00030');
+    } else if (request instanceof Lottery) {
+      // The draw may have expired during the permission refresh. The API expects a JSON string in data.
+      request.checkTime();
+      const interaction: LotteryBody = {
+        type: 'LOTTERY_ROBOT', channel: channelId, area: areaId, data: JSON.stringify(request)
+      };
+      checkRobotResponse(await this.session.signedRequestJson('/robot/v1/interactions', 'POST',
+        JSON.stringify(interaction)), 'SCC.007.00001');
+    } else {
+      throw new Error('无效的机器人请求');
     }
   }
 

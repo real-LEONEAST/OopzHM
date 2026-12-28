@@ -71,6 +71,79 @@ const S = load('oopz/MessageSearch');
 const I = load('oopz/OopzInvite');
 const D = load('oopz/OopzDiscovery');
 
+async function testChatRobots() {
+  const { OopzAreaAdmin, RoleCard, Lottery } = load('oopz/OopzAreaAdmin');
+  const calls = [];
+  let response;
+  const admin = new OopzAreaAdmin({
+    async signedRequestJson(path, method, body) {
+      calls.push([method, path, body && JSON.parse(body)]);
+      return response;
+    }
+  });
+  const role = { roleID: 10382534, name: '组队', description: '', owned: false, sort: 97 };
+  response = { status: true, data: { roles: [null, {}, role, role, { roleID: 5, name: '活动' }] } };
+  const roles = await admin.getGrantableRoles('a&b');
+  assert.deepEqual(Array.from(roles, r => [r.roleId, r.name]), [[10382534, '组队'], [5, '活动']]);
+  assert.deepEqual(calls.pop(), ['GET', '/area/v3/role/canGiveList?area=a%26b', undefined]);
+  response = { status: true, data: { roles: [] } };
+  assert.equal((await admin.getGrantableRoles('a')).length, 0);
+  for (const data of [null, {}, { roles: {} }, { roles: [null, 42, { roleID: 1, name: ' ' },
+    ...['1', 0, -2, 1.2, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1].map(roleID => ({ ...role, roleID }))] }]) {
+    response = { status: true, data };
+    await assert.rejects(admin.getGrantableRoles('a'), /格式异常/);
+  }
+  response = { status: false, data: { roles: [role] }, message: '无权发放' };
+  await assert.rejects(admin.getGrantableRoles('a'), /无权发放/);
+
+  const send = payload => admin.sendChatRobot('a', 'c', payload);
+  const full = '名'.repeat(20);
+  const long = full + '字';
+  const roleAck = { status: true, code: 'SCC.001.00030', error: null, data: null };
+  const lotteryAck = { ...roleAck, code: 'SCC.007.00001' };
+  response = roleAck;
+  await send(new RoleCard(10382534, full));
+  assert.deepEqual(calls.pop(), ['POST', '/area/v3/role/robotSendRole',
+    { area: 'a', channel: 'c', role: 10382534, notice: full }]);
+  await send(new RoleCard(1));
+  assert.deepEqual(calls.pop()[2], { area: 'a', channel: 'c', role: 1 });
+  for (const id of ['1', 0, -1, NaN, Infinity, 1.5]) assert.throws(() => new RoleCard(id));
+  assert.throws(() => new RoleCard(1, long), /20/);
+  await assert.rejects(admin.sendChatRobot(' ', 'c', new RoleCard(1)));
+  await assert.rejects(admin.sendChatRobot('a', '', new RoleCard(1)));
+
+  const future = new Date(Date.now() + 3600123);
+  const lottery = new Lottery('奖"品', full, '3', future);
+  response = lotteryAck;
+  await send(lottery);
+  const startTime = Math.floor(future.getTime() / 1000);
+  assert.deepEqual(calls.pop(), ['POST', '/robot/v1/interactions', {
+    type: 'LOTTERY_ROBOT', channel: 'c', area: 'a',
+    data: JSON.stringify({ activityName: '奖"品', prize: full, qty: 3, startTime })
+  }]);
+  assert.ok(Number.isInteger(lottery.startTime) && lottery.startTime > Date.now() / 1000);
+  for (const value of ['', ' ', long]) {
+    assert.throws(() => new Lottery(value, full, '1', future));
+    assert.throws(() => new Lottery(full, value, '1', future));
+  }
+  for (const value of ['', '0', '-1', '1e3', '1.2', '0x10', ' 1', '9007199254740992']) {
+    assert.throws(() => new Lottery(full, full, value, future), /正整数/);
+  }
+  for (const date of [new Date(0), new Date(NaN), new Date()]) {
+    assert.throws(() => new Lottery(full, full, '1', date), /晚于/);
+  }
+  for (response of [null, {}, { status: true }, { status: false, code: 'ERR' },
+    { ...roleAck, error: '拒绝' }, { ...lotteryAck, status: false }]) {
+    await assert.rejects(send(new RoleCard(1)));
+    await assert.rejects(send(lottery));
+  }
+  response = lotteryAck;
+  await assert.rejects(send(new RoleCard(1)));
+  response = roleAck;
+  await assert.rejects(send(lottery));
+  console.log('Chat robots: grantable roles, signed request bodies, lottery seconds and acknowledgements passed');
+}
+
 async function testDiscovery() {
   const lobby = {
     areaId: 'a1', areaName: '组队', areaAvatar: 'https://cdn.example/a.png', areaDesc: '周末一起玩',
@@ -553,6 +626,7 @@ function testPopupMaterials() {
 }
 
 testPopupMaterials();
+await testChatRobots();
 await testDiscovery();
 await testDiscoveryNavigation();
 testMentions();
