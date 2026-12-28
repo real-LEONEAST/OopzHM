@@ -244,6 +244,10 @@ export struct RoleGrantPanel {
   build() {
     Stack() {
       WindowBackground({ color: DIALOG_SCRIM })
+      // Keep dismissal behind the form. Block on the Stack would also block every form control.
+      Column().width('100%').height('100%')
+        .focusable(false).accessibilityLevel('no')
+        .onClick(() => { this.onClose(); })
       Column({ space: AppSpacing.md }) {
         Row({ space: AppSpacing.sm }) {
           Text(this.lottery ? '发起抽奖' : '自动发放身份组').fontSize(AppFont.title).fontWeight(FontWeight.Medium)
@@ -284,8 +288,10 @@ export struct RoleGrantPanel {
       .constraintSize({ maxWidth: 440, maxHeight: this.lottery ? 510 : 400 })
       .padding(this.compactHeight ? AppSpacing.sm : AppSpacing.card)
       .borderRadius(AppSpacing.radius).backgroundColor(getTheme(this.isDark).surfaceSolid)
+      // Give empty card space a touch target so taps there cannot reach the scrim.
+      .onTouch(() => {})
     }
-    .width('100%').height('100%').hitTestBehavior(HitTestMode.Block)
+    .width('100%').height('100%').hitTestBehavior(HitTestMode.Default)
     .padding({ left: this.safeArea.contentLeft, right: this.safeArea.contentRight,
       top: this.safeArea.contentTop, bottom: this.safeArea.contentBottom })
   }

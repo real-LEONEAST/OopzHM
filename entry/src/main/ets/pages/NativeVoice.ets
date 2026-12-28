@@ -430,6 +430,10 @@ struct NativeVoice {
   }
 
   private dismissTopLayer(includeReply: boolean): boolean {
+    if (this.chatRobot) {
+      this.closeChatRobot();
+      return true;
+    }
     if (this.hasChatAction()) {
       if (!this.recallBusy) {
         if (this.recallConfirming) this.recallConfirming = false;
@@ -458,10 +462,6 @@ struct NativeVoice {
     }
     if (this.chatToolsOpen) {
       this.chatToolsOpen = false;
-      return true;
-    }
-    if (this.chatRobot) {
-      this.chatRobot = '';
       return true;
     }
     if (this.mediaInputMenuOpen) {
@@ -1793,9 +1793,19 @@ struct NativeVoice {
     this.chatRobot = role ? 'role' : 'lottery';
   }
 
+  private closeChatRobot(): void {
+    this.chatRobot = '';
+    if (this.isPc) {
+      const area = this.selectedAreaId;
+      const channel = this.selectedChannelId;
+      this.restoreFocus(CHAT_COMPOSER_ID, () => this.chatPaneVisible() &&
+        this.selectedAreaId === area && this.selectedChannelId === channel);
+    }
+  }
+
   private chatRobotSent(): void {
     const message = this.chatRobot === 'role' ? '身份组卡片已发送' : '抽奖已发起';
-    this.chatRobot = '';
+    this.closeChatRobot();
     try {
       this.getUIContext().getPromptAction().showToast(nativeToastOptions(message, this.isDark));
     } catch {
@@ -3911,7 +3921,7 @@ struct NativeVoice {
           isCurrent: (area: string, channel: string): boolean => this.activePage && !!this.chatRobot &&
             this.selectedAreaId === area && this.selectedChannelId === channel,
           onSent: () => { this.chatRobotSent(); },
-          onClose: () => { this.chatRobot = ''; }
+          onClose: () => { this.closeChatRobot(); }
         })
       }
       if (this.startupCoverEnabled) {

@@ -5,7 +5,7 @@ import { dirname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createContext, Script } from 'node:vm';
 import { deflateRawSync, deflateSync } from 'node:zlib';
-import { pageMethods, pageMethodSource, testBottomBarViews } from './native-page-test.mjs';
+import { assertPageOrder, pageMethods, pageMethodSource, testBottomBarViews } from './native-page-test.mjs';
 
 const sdk = process.env.DEVECO_SDK_HOME;
 const requireFromHere = createRequire(import.meta.url);
@@ -1534,6 +1534,16 @@ async function testChatAttachmentsAndOfficialStickers() {
     assert.doesNotMatch(ui, /#[0-9a-f]{6}|glassSurface|backgroundEffect|\.fontSize\(\d|\.borderRadius\(\d/i);
   }
   assert.doesNotMatch(rolePanel + native, /待核实协议|openLotteryNotice/);
+  // Block on the modal Stack prevents every descendant (including the close button) from being hit.
+  const modal = pageMethodSource(rolePanel, 'build');
+  assert.doesNotMatch(modal, /HitTestMode\.Block\b/);
+  assertPageOrder(modal, 'WindowBackground({ color: DIALOG_SCRIM })', "Column().width('100%').height('100%')",
+    '.onClick(() => { this.onClose(); })', 'Column({ space: AppSpacing.md })', ".accessibilityText('关闭')",
+    '.onClick(() => { this.onClose(); })', 'Scroll()', 'this.statusView()', 'this.lotteryFields()',
+    'this.roleFields()', '.enabled(!this.busy)', '.surfaceSolid)', '.onTouch(', '.hitTestBehavior(HitTestMode.Default)');
+  assert.doesNotMatch(modal.slice(0, modal.indexOf('Scroll()')), /\.enabled\(|this\.busy|this\.loading/);
+  assertPageOrder(pageMethodSource(native, 'pageContent'), '.enabled(!this.hasChatAction() && !this.chatRobot',
+    'if (this.chatRobot)', 'RoleGrantPanel({', 'onClose: () => { this.closeChatRobot(); }');
   assert.match(rolePanel, /scrollBar\(BarState\.Off\)/);
   assert.match(rolePanel, /\.width\('92%'\)[^]*?maxWidth: 440[^]*?this\.safeArea\.contentBottom/);
   assert.match(rolePanel, /DatePicker\([^]*?\.onDateChange\([^]*?TimePicker\([^]*?\.useMilitaryTime\(true\)/);
@@ -1621,11 +1631,18 @@ async function testChatRobotPanels() {
   store.channelsByArea.set('a', [channel]);
   const cred = { personUid: 'self' };
   store.session.setCred(cred);
-  const page = pageMethods(ts, 'pages/NativeVoice', ['openChatRobot', 'chatRobotSent'], {
+  const timers = clock();
+  const focus = [];
+  const page = pageMethods(ts, 'pages/NativeVoice', ['openChatRobot', 'chatRobotSent', 'closeChatRobot',
+    'workspaceLayerOpen', 'hasChatAction', 'dismissTopLayer', 'backToParent', 'chatPaneVisible',
+    'restoreFocus', 'updateComposer'], {
+    ...load('oopz/OopzMentions'), setTimeout: timers.platform.setTimeout, CHAT_COMPOSER_ID: 'chat-composer-input',
     nativeToastOptions: message => ({ message })
   });
   const toasts = [];
   Object.assign(page, { selectedAreaId: 'a', selectedChannelId: 'c', chatRobot: '',
+    foreground: true, activePage: true, isPc: true, desktopPane: 'room', mobilePane: 'room', channelMenuId: '',
+    chatDraft: { text: '草稿', mentionList: [], isMentionAll: false }, requestFocus: id => focus.push(id),
     showChatError(text) { this.error = text; },
     getUIContext: () => ({ getPromptAction: () => ({ showToast: options => toasts.push(options.message) }) })
   });
@@ -1653,13 +1670,24 @@ async function testChatRobotPanels() {
     page.openChatRobot(!lottery);
     assert.equal(page.chatRobot, lottery ? 'lottery' : 'role');
     const panel = pageMethods(ts, 'components/RoleGrantPanel',
-      ['load', 'submit', 'current', 'dateLabel', 'timeLabel', 'changeDate', 'changeTime'], admin);
+      ['load', 'submit', 'current', 'dateLabel', 'timeLabel', 'changeDate', 'changeTime', 'aboutToDisappear'], admin);
     return Object.assign(panel, {
       active: true, store, cred, areaId: 'a', channelId: 'c', lottery, roles: [], busy: false, ready: false,
       activity: '活动', prize: '奖励', quantity: '2', drawTime: new Date(now + 3600000), notice: '说明',
       isCurrent: (area, id) => !!page.chatRobot && area === page.selectedAreaId && id === page.selectedChannelId,
-      onSent: () => page.chatRobotSent()
+      onSent: () => page.chatRobotSent(), onClose: () => page.closeChatRobot()
     });
+  }
+
+  function checkDismissed() {
+    assert.equal(page.chatRobot, '');
+    assert.equal(page.workspaceLayerOpen(), false);
+    timers.advance(100);
+    assert.deepEqual(focus.splice(0), page.isPc ? ['chat-composer-input'] : []);
+    const text = page.chatDraft.text + '字';
+    page.updateComposer(text, text.length);
+    assert.equal(page.chatDraft.text, text);
+    assert.equal(page.chatCursor, text.length);
   }
 
   for (const lottery of [false, true]) {
@@ -1736,14 +1764,63 @@ async function testChatRobotPanels() {
       assert.ok(page.chatRobot);
       assert.equal(toasts.length, 0);
     }
+    if (lottery) {
+      panel.changeDate(new Date(now + 86400000));
+      panel.changeTime({ hour: 16, minute: 25 });
+    }
+    const before = writes();
     write = deferred();
     const success = panel.submit();
+    await panel.submit();
     write.resolve(reply({ status: true, data: null, code: lottery ? 'SCC.007.00001' : 'SCC.001.00030' }));
     await success;
-    assert.equal(page.chatRobot, '');
+    assert.equal(writes(), before + 1);
+    assert.equal(panel.busy, false);
+    if (lottery) {
+      const [, path, body] = calls.at(-1);
+      assert.equal(path, '/robot/v1/interactions');
+      const draw = new Date(now + 86400000);
+      draw.setHours(16, 25, 0, 0);
+      assert.equal(JSON.parse(body.data).startTime, draw.getTime() / 1000);
+    }
+    checkDismissed();
     assert.deepEqual(toasts.splice(0), [lottery ? '抽奖已发起' : '身份组卡片已发送']);
+    // Closing during POST must neither trap focus nor dismiss a new panel when the old reply arrives.
+    const pending = open(lottery);
+    await pending.load();
+    pending.selected = pending.roles[0];
+    write = deferred();
+    const sending = pending.submit();
+    await flush();
+    assert.equal(writes(), before + 2);
+    assert.equal(pending.busy, true);
+    pending.onClose();
+    pending.aboutToDisappear();
+    checkDismissed();
+    page.isPc = lottery;
+    const next = open(lottery);
+    write.resolve(reply({ status: true, code: lottery ? 'SCC.007.00001' : 'SCC.001.00030' }));
+    await sending;
+    assert.equal(page.workspaceLayerOpen(), true);
+    assert.equal(toasts.length, 0);
+    gate = deferred();
+    const loading = next.load();
+    assert.equal(next.loading, true);
+    assert.equal(lottery ? page.dismissTopLayer(true) : page.backToParent(), true);
+    next.aboutToDisappear();
+    gate.resolve();
+    await loading;
+    gate = undefined;
+    assert.equal(next.ready, false);
+    checkDismissed();
+    page.isPc = true;
     owner = false;
   }
+  open(true).onClose();
+  page.selectedChannelId = 'other';
+  timers.advance(100);
+  assert.equal(focus.length, 0, 'delayed focus must stay in the original channel');
+  page.selectedChannelId = 'c';
   owner = true;
   for (const change of ['channel', 'removed', 'account', 'closed']) {
     const panel = open(false);
@@ -1765,7 +1842,7 @@ async function testChatRobotPanels() {
     page.selectedChannelId = 'c';
   }
   assert.equal(toasts.length, 0);
-  console.log('Chat robots: menu, privileges, stale targets, date/time, retries, deduplication and response errors passed');
+  console.log('Chat robots: permissions, picker payload, retries, duplicate submits, dismissal and composer focus passed');
 }
 
 async function testCommunityRequests() {
