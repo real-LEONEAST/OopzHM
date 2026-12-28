@@ -89,12 +89,8 @@ export interface ReactionRawEntry {
 function cleanEmoji(entry: ReactionRawEntry): string {
   const raw = typeof entry.emoji === 'string' ? entry.emoji :
     (typeof entry.value === 'string' ? entry.value : '');
-  const trimmed = raw.trim();
-  if (trimmed.length === 0) return '';
-  if (/[\u0000-\u001f\u007f]/.test(trimmed)) return '';
-  const points = Array.from(trimmed);
-  if (points.length > MAX_REACTION_EMOJI_LENGTH) return '';
-  return trimmed;
+  if (!raw.trim() || /[\u0000-\u001f\u007f]/.test(raw)) return '';
+  return Array.from(raw).length > MAX_REACTION_EMOJI_LENGTH ? '' : raw;
 }
 
 function parsedCount(value: number | string | undefined): number {
@@ -163,7 +159,7 @@ export function parseChatReactions(raw: ReactionRawEntry[] | undefined, selfUid:
     }
     result[existingIndex] = {
       emoji: existing.emoji,
-      count: Math.max(existing.count, normalized.count),
+      count: Math.max(existing.count, normalized.count, uids.length),
       reactedBySelf: existing.reactedBySelf || normalized.reactedBySelf,
       personUids: uids
     };
@@ -194,22 +190,36 @@ export function sameChatReactions(left: OopzChatReaction[] | undefined,
   return true;
 }
 
-// Primary wins for an emoji it contains. An empty primary is treated as an
-// omitted snapshot so a metadata-only history echo cannot wipe live reactions;
-// fallback-only emojis are preserved for partial updates. Use replace semantics
-// (applyChatReactions with replace=true) to clear the final reaction explicitly.
-export function mergeChatReactions(primary: OopzChatReaction[], fallback: OopzChatReaction[]): OopzChatReaction[] {
+function hasSelfReaction(reaction: OopzChatReaction, selfUid: string): boolean {
+  return reaction.reactedBySelf || (selfUid.length > 0 && reaction.personUids.includes(selfUid));
+}
+
+// Embedded history/live data can be partial. Keep confirmed self adds until
+// an explicit replacement, even if a later echo lacks self information.
+export function mergeChatReactions(primary: OopzChatReaction[], fallback: OopzChatReaction[],
+  selfUid: string = ''): OopzChatReaction[] {
   if (primary.length === 0) return fallback;
-  if (fallback.length === 0) return primary;
-  const known = new Set<string>();
-  for (const item of primary) known.add(item.emoji);
+  if (fallback.length === 0 || primary === fallback) return primary;
+  const positions = new Map<string, number>();
+  for (let i = 0; i < primary.length; i++) positions.set(primary[i].emoji, i);
   let changed = false;
   const merged = primary.slice();
   for (const item of fallback) {
-    if (known.has(item.emoji)) continue;
-    known.add(item.emoji);
-    merged.push(item);
-    changed = true;
+    const index = positions.get(item.emoji);
+    if (index === undefined) {
+      positions.set(item.emoji, merged.length);
+      merged.push(item);
+      changed = true;
+    } else if (hasSelfReaction(item, selfUid) && !hasSelfReaction(merged[index], selfUid)) {
+      const incoming = merged[index];
+      const uids = incoming.personUids.slice();
+      if (selfUid && item.personUids.includes(selfUid)) uids.push(selfUid);
+      merged[index] = {
+        emoji: item.emoji, count: Math.max(item.count, incoming.count, uids.length),
+        reactedBySelf: true, personUids: uids
+      };
+      changed = true;
+    }
   }
   return changed ? merged : primary;
 }
@@ -220,8 +230,7 @@ export function chatReactionViews(reactions: OopzChatReaction[] | undefined,
   if (!Array.isArray(reactions)) return views;
   for (const reaction of reactions) {
     if (reaction.count <= 0 || reaction.emoji.length === 0) continue;
-    const reactedBySelf = reaction.reactedBySelf ||
-      (selfUid.length > 0 && reaction.personUids.indexOf(selfUid) >= 0);
+    const reactedBySelf = hasSelfReaction(reaction, selfUid);
     views.push({ emoji: reaction.emoji, count: reaction.count, reactedBySelf: reactedBySelf });
   }
   return views;
@@ -252,9 +261,7 @@ export function addChatReactionLocal(existing: OopzChatReaction[], emoji: string
       continue;
     }
     found = true;
-    const alreadySelf = reaction.reactedBySelf ||
-      (selfUid.length > 0 && reaction.personUids.indexOf(selfUid) >= 0);
-    if (alreadySelf) {
+    if (hasSelfReaction(reaction, selfUid)) {
       result.push(reaction);
       continue;
     }

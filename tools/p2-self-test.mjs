@@ -2099,6 +2099,8 @@ async function testChatReactions() {
   assert.equal(parsed[1].emoji, '👍');
   assert.equal(parsed[1].reactedBySelf, true);
   assert.equal(parsed[2].count, 1);
+  assert.equal(R.parseChatReactions([{ emoji, persons: ['a'] }, { emoji, persons: ['b'] }])[0].count, 2);
+  assert.equal(R.parseChatReactions([{ emoji: '👍\n', count: 1 }]).length, 0);
   assert.equal(R.parseChatReactions(undefined, 'me').length, 0);
   assert.equal(R.canToggleChatReaction('m', false, true), true);
   assert.equal(R.canToggleChatReaction('m', true, true), false);
@@ -2144,8 +2146,11 @@ async function testChatReactions() {
     path: '/im/session/v1/gimReaction?a=a%26b&c=c%2Bd', method: 'POST',
     body: { messageId: 'msg 1', emoji, type: 'REPLY', channel: 'c+d', area: 'a&b', target: '', anchor: '' }
   });
-  await session.addChannelReaction('a', 'c', 'm', '👍');
-  assert.equal(httpCalls.at(-1).body.emoji, '👍', 'standard emoji is sent verbatim');
+  sendResult = { status: 200, text: '{}' };
+  for (const value of ['👍', '👩🏽‍💻', '❤️', ...Array.from({ length: 16 }, (_, i) => String.fromCodePoint(0x103200 + i))]) {
+    await session.addChannelReaction('a', 'c', 'm', value);
+    assert.equal(httpCalls.at(-1).body.emoji, value, 'Unicode sequences and PUA must survive JSON verbatim');
+  }
   for (const args of [['', 'c', 'm', '👍'], ['a', '', 'm', '👍'], ['a', 'c', '', '👍'], ['a', 'c', 'm', '  ']]) {
     await assert.rejects(session.addChannelReaction(...args), /缺少表情回应参数/);
   }
@@ -2153,6 +2158,12 @@ async function testChatReactions() {
   await assert.rejects(session.addChannelReaction('a', 'c', 'm', emoji), /不让回应/);
   sendResult = { status: 500, text: JSON.stringify({ status: false, message: '服务端错误' }) };
   await assert.rejects(session.addChannelReaction('a', 'c', 'm', emoji), /服务端错误/);
+  sendResult = { status: 403, text: 'null' };
+  await assert.rejects(session.addChannelReaction('a', 'c', 'm', emoji), /HTTP 403/);
+  for (const text of ['null', 'false', '0', '"error"', '[]']) {
+    sendResult = { status: 200, text };
+    await assert.rejects(session.addChannelReaction('a', 'c', 'm', emoji), /无效数据/);
+  }
   sendResult = { status: 204, text: '' };
   await assert.rejects(session.addChannelReaction('a', 'c', 'm', emoji), /HTTP 204/);
   sendResult = { status: 200, text: '' };
@@ -2269,7 +2280,34 @@ async function testChatReactions() {
   await assert.rejects(store.toggleChatReaction('area', channel, 'react-1', '  '), /请选择表情/);
   await assert.rejects(store.toggleChatReaction('other', channel, 'react-1', emoji), /无法回应/);
   assert.equal(addCalls.filter((entry) => entry === 'unexpected').length, 0);
+  const live = R.parseChatReactions([{ emoji: '👍', count: 5 }, { emoji: '🌟', count: 2 }]);
+  store.appendMessage(channel, { ...storeMessage, reactions: live });
+  const currentReactions = () => store.getChatReactions(channel, 'react-1');
+  assert.deepEqual(plain(currentReactions()), plain(store.getChatMessage(channel, 'react-1').reactions));
+  assert.equal(currentReactions().find(r => r.emoji === '👍').count, 5);
+  assert.equal(currentReactions().find(r => r.emoji === '👍').reactedBySelf, true);
+  assert.ok(currentReactions().some(r => r.emoji === '🎉'), 'partial live data preserves other adds');
+  store.appendMessage(channel, { ...storeMessage, reactions: [] });
+  assert.ok(currentReactions().some(r => r.emoji === '🌟'), 'empty echo is not an explicit clear');
+  store.session.getChannelMessages = async () => [{ ...storeMessage, reactions: R.parseChatReactions([
+    { emoji: '🌟', count: 7 }, { emoji: '🏆', count: 3 }
+  ]) }];
+  await store.loadChannelMessages('area', channel);
+  assert.equal(currentReactions().find(r => r.emoji === '🌟').count, 7, 'fresh history wins over stale cache');
+  assert.ok(currentReactions().some(r => r.emoji === '🏆'));
+  await assert.rejects(store.toggleChatReaction('area', channel, 'react-1', '👍'), /取消回应/);
+  assert.equal(addCalls.filter(entry => entry === 'unexpected').length, 0);
+  store.session.addChannelReaction = async () => {};
+  await store.toggleChatReaction('area', channel, 'react-1', '🌟');
+  assert.equal(currentReactions().find(r => r.emoji === '🌟').count, 8, 'add uses the displayed count');
+  assert.equal(store.applyChatReactions(channel, 'react-1', []), true);
+  assert.equal(currentReactions().length, 0, 'explicit replacement can clear all groups');
+  const delayed = deferred();
+  store.session.addChannelReaction = () => delayed.promise;
+  const afterRecall = store.toggleChatReaction('area', channel, 'react-1', '🎉');
   store.handleMessageRecall('area', channel, 'react-1');
+  delayed.resolve();
+  await assert.rejects(afterRecall, /无法回应/);
   assert.equal(store.canReactToMessage(channel, 'react-1'), false);
   await assert.rejects(store.toggleChatReaction('area', channel, 'react-1', emoji), /无法回应/);
   assert.equal(store.getChatReactions(channel, 'react-1').length, 0);
