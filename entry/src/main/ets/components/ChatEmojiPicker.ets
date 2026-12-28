@@ -1,12 +1,21 @@
-import { emptyMaterial, getTheme } from '../common/Theme';
+import { AppFont, AppSpacing, emptyMaterial, getTheme } from '../common/Theme';
 import { OOPZ_EMOJI_FONT_FAMILY } from '../oopz/OopzEmojiFont';
 
-interface ChatEmoji {
+export interface ChatEmoji {
   value: string;
   label: string;
 }
 
-const CHAT_EMOJIS: ChatEmoji[] = [
+// Reactions remain usable before the optional Oopz font is loaded.
+export const STANDARD_REACTIONS: ChatEmoji[] = [
+  { value: '👍', label: '点赞' },
+  { value: '❤️', label: '爱心' },
+  { value: '😂', label: '笑哭' },
+  { value: '🎉', label: '庆祝' },
+  { value: '✅', label: '确认' }
+];
+
+export const CHAT_EMOJIS: ChatEmoji[] = [
   { value: '\u{103200}', label: '无语' },
   { value: '\u{103201}', label: '皱眉看手机' },
   { value: '\u{103202}', label: '问号脸' },
@@ -48,12 +57,13 @@ export struct ChatEmojiPicker {
       Button({ type: ButtonType.Normal }) {
         Text(item.value)
           .fontFamily(OOPZ_EMOJI_FONT_FAMILY)
-          .fontSize(24)
+          .fontSize(AppFont.icon)
+          .fontColor(getTheme(this.isDark).text)
       }
       .width(44)
       .height(44)
       .padding(0)
-      .borderRadius(12)
+      .borderRadius(AppSpacing.radiusSm)
       .backgroundColor(Color.Transparent)
       .accessibilityText(item.label)
       .onClick(() => {
@@ -75,19 +85,21 @@ export struct ChatEmojiPicker {
           .height(44)
           .scrollable(ScrollDirection.Horizontal)
           .scrollBar(BarState.Off)
+          .hitTestBehavior(HitTestMode.Default)
         } else {
           Flex({ wrap: FlexWrap.Wrap }) { this.emojiButtons() }
             .width('100%')
         }
       } else {
         Text(this.fontLoading ? '正在加载表情…' : '暂时无法加载 Oopz 表情')
-          .fontSize(13)
+          .fontSize(AppFont.body)
           .fontColor(getTheme(this.isDark).textSecondary)
-          .padding({ left: 10, right: 10, top: 12, bottom: 12 })
+          .padding(AppSpacing.md)
       }
     }
     .width(236)
-    .padding(7)
+    .padding(AppSpacing.sm)
+    .hitTestBehavior(HitTestMode.Default)
   }
 
   private popupOptions(): CustomPopupOptions {
@@ -108,13 +120,13 @@ export struct ChatEmojiPicker {
   build() {
     Button({ type: ButtonType.Normal }) {
       SymbolGlyph(this.isOpen ? $r('sys.symbol.face_smiling_fill') : $r('sys.symbol.face_smiling'))
-        .fontSize(22)
+        .fontSize(AppFont.icon)
         .fontColor([this.isOpen ? getTheme(this.isDark).accent : getTheme(this.isDark).text])
     }
     .width(this.compactPalette ? 36 : 44)
     .height(42)
     .padding(0)
-    .borderRadius(14)
+    .borderRadius(AppSpacing.radiusSm)
     .backgroundColor(this.isOpen ? getTheme(this.isDark).accentSoft : getTheme(this.isDark).surfaceAlt)
     .accessibilityText('Oopz 表情')
     .hoverEffect(HoverEffect.Highlight)

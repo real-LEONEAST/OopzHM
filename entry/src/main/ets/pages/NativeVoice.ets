@@ -12,6 +12,7 @@ import type {
   OopzUploadedChatImage, OopzVoiceChannel
 } from '../oopz/OopzSession';
 import { chatAttachmentView } from '../oopz/OopzAttachments';
+import type { ChatReactionView } from '../oopz/OopzReactions';
 import { hasOfficialStickerMarker } from '../oopz/OopzOfficialStickers';
 import { rsaEncryptPassword, rsaSignBase64 } from '../oopz/OopzCrypto';
 import { ensureOopzEmojiFont, OOPZ_EMOJI_FONT_FAMILY } from '../oopz/OopzEmojiFont';
@@ -214,6 +215,7 @@ struct NativeVoice {
   private actionMessageId: string = '';
   private actionSourceKey: string = '';
   private actionSelfUid: string = '';
+  private actionComposerFocused: boolean = false;
   private actionChannel: string = '';
   private actionArea: string = '';
   private chatInteraction: number = 0;
@@ -1669,6 +1671,7 @@ struct NativeVoice {
     this.actionMessageId = msg.content.messageId;
     this.actionSourceKey = msg.key;
     this.actionSelfUid = this.store.session.getCred()?.personUid ?? '';
+    this.actionComposerFocused = this.chatComposerFocused;
     this.anchors = this.captureChatAnchors();
   }
 
@@ -1718,11 +1721,51 @@ struct NativeVoice {
     await this.copyText(text);
   }
 
+  private reactToActionItem(emoji: string): void {
+    const item = this.actionItem;
+    if (!item || this.actionArea !== this.selectedAreaId || this.actionChannel !== this.selectedChannelId ||
+      this.actionMessageId !== item.content.messageId || this.actionSelfUid !== this.store.session.getCred()?.personUid) return;
+    this.reactToMessage(item, emoji);
+  }
+
+  private reactToMessageCapsule(item: ChatMessageItem, reaction: ChatReactionView): void {
+    this.reactToMessage(item, reaction.emoji);
+  }
+
+  private reactToMessage(item: ChatMessageItem, emoji: string): void {
+    const area = this.selectedAreaId;
+    const channel = this.selectedChannelId;
+    const cred = this.store.session.getCred();
+    const messageId = item.content.messageId;
+    const current = (): boolean => this.activePage && this.foreground && this.chatPaneVisible() &&
+      this.store.session.getCred() === cred && this.selectedAreaId === area && this.selectedChannelId === channel &&
+      this.selectedChannelObj?.channelId === channel && this.chatMessages.getData(this.chatMessages.indexOf(item.key)) === item &&
+      item.content.messageId === messageId;
+    if (!cred || !area || !channel || !current()) return;
+    if (!messageId || !this.store.canReactToMessage(channel, messageId)) {
+      this.showChatError('这条消息已无法回应');
+      return;
+    }
+    this.store.toggleChatReaction(area, channel, messageId, emoji).then(() => {
+      if (current()) this.showChatToast('已添加表情回应');
+    }).catch((error: Error) => {
+      if (current()) this.showChatError(error.message || '回应失败');
+    });
+  }
+
   private async copyText(text: string): Promise<void> {
     try {
       await pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text));
     } catch {
       this.showChatError('复制失败，请重试');
+    }
+  }
+
+  private showChatToast(message: string): void {
+    try {
+      this.getUIContext().getPromptAction().showToast(nativeToastOptions(message, this.isDark));
+    } catch {
+      this.notice = message;
     }
   }
 
@@ -1806,11 +1849,7 @@ struct NativeVoice {
   private chatRobotSent(): void {
     const message = this.chatRobot === 'role' ? '身份组卡片已发送' : '抽奖已发起';
     this.closeChatRobot();
-    try {
-      this.getUIContext().getPromptAction().showToast(nativeToastOptions(message, this.isDark));
-    } catch {
-      this.notice = message;
-    }
+    this.showChatToast(message);
   }
 
   private closeChatAction(restore: boolean = true, focusComposer: boolean = false): void {
@@ -1849,7 +1888,7 @@ struct NativeVoice {
       this.updateChatEnd();
       if (!adjusted && this.chatAtEnd) this.followChatEnd = true;
       if (this.foreground) {
-        if (focusComposer) {
+        if (focusComposer || this.actionComposerFocused) {
           this.requestFocus(CHAT_COMPOSER_ID);
         } else {
           const index = this.chatMessages.indexOf(sourceKey);
@@ -3281,6 +3320,9 @@ struct NativeVoice {
           onPreview: (item: ChatMessageItem, attachment: OopzChatAttachment) => { this.openChatAttachment(item, attachment); },
           onSaveAttachment: (item: ChatMessageItem, attachment: OopzChatAttachment) => {
             this.transferChatAttachment(item, attachment, true);
+          },
+          onReactionTap: (item: ChatMessageItem, reaction: ChatReactionView) => {
+            this.reactToMessageCapsule(item, reaction);
           }
         }).width('100%').height('100%')
         if (this.mentionQuery !== undefined) {
@@ -3909,6 +3951,8 @@ struct NativeVoice {
           windowX: this.menuX, windowY: this.menuY, confirming: this.recallConfirming, busy: this.recallBusy,
           onDismiss: () => { this.closeChatAction(); },
           onReply: () => { this.chooseChatReply(); },
+          onChooseReaction: () => { this.loadOopzEmojiFont(); },
+          onReact: (emoji: string) => { this.reactToActionItem(emoji); },
           onCopy: () => { this.copyChatMessage(); },
           onChooseRecall: () => { this.recallConfirming = true; },
           onSubmit: () => { this.submitChatRecall(); }
