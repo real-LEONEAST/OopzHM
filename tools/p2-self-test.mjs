@@ -104,6 +104,7 @@ class MockSession {
   clearCred() { this.cred = undefined; }
   async personInfos() { return []; }
   async channelMembers() { return new Map(); }
+  async getChannelReactions() { return new Map(); }
 }
 
 function storeMocks() {
@@ -2057,7 +2058,7 @@ async function testChatReactions() {
   const R = load('oopz/OopzReactions');
   assert.equal(R.REACTION_PROTOCOL_VERIFIED, true, 'add reaction protocol is verified');
   assert.equal(R.REACTION_REMOVE_PROTOCOL_VERIFIED, false);
-  assert.equal(R.REACTION_BATCH_PROTOCOL_VERIFIED, false);
+  assert.equal(R.REACTION_BATCH_PROTOCOL_VERIFIED, true);
   assert.equal(R.REACTION_PENDING_NOTICE, '待核实协议');
   assert.equal(R.REACTION_REMOVE_PENDING_NOTICE, '取消回应协议待核实');
   assert.deepEqual({ ...R.REACTION_ENDPOINTS }, {
@@ -2066,9 +2067,15 @@ async function testChatReactions() {
     persons: '/im/session/v2/gimReactionPersons'
   });
   const emoji = '\u{103200}';
+  const designated = '\u{103202}';
+  const largeId = '9223372036854775807';
+  const literal = 'quoted "messageId":9223372036854775807';
+  const wire = R.parseChatJson('{"messageId":' + largeId + ',"person":9007199254740995,"content":' +
+    JSON.stringify(literal) + ',"timestamp":123}');
+  assert.deepEqual(plain(wire), { messageId: largeId, person: '9007199254740995', content: literal, timestamp: 123 });
   assert.equal(R.addReactionPath('a&b', 'c+d'), '/im/session/v1/gimReaction?a=a%26b&c=c%2Bd');
-  assert.deepEqual(plain(R.buildAddReactionBody('area', 'channel', 'm1', emoji)), {
-    messageId: 'm1', emoji, type: 'REPLY', channel: 'channel', area: 'area', target: '', anchor: ''
+  assert.deepEqual(plain(R.buildAddReactionBody('area', 'channel', 'm1', emoji, 'sender')), {
+    messageId: 'm1', emoji, type: 'REPLY', channel: 'channel', area: 'area', target: '', anchor: 'sender'
   });
   assert.deepEqual(plain(R.addChatReactionLocal([
     { emoji, count: 1, reactedBySelf: false, personUids: ['u1'] },
@@ -2105,6 +2112,7 @@ async function testChatReactions() {
   assert.equal(R.canToggleChatReaction('m', false, true), true);
   assert.equal(R.canToggleChatReaction('m', true, true), false);
   assert.equal(R.canToggleChatReaction('', false, true), false);
+  assert.equal(R.canToggleChatReaction('0', false, true), false);
   assert.equal(R.canToggleChatReaction('m', false, false), false);
 
   const primary = [{ emoji: emoji, count: 2, reactedBySelf: true, personUids: ['me'] }];
@@ -2136,20 +2144,25 @@ async function testChatReactions() {
   const session = new protocol.OopzSession();
   session.setCred({ personUid: 'me' });
   const httpCalls = [];
-  let sendResult = { status: 200, text: JSON.stringify({ status: true, data: null }) };
+  let sendResult = { status: 200, text: JSON.stringify({ status: true, data: true }) };
   session.send = async (path, method, body) => {
     httpCalls.push({ path, method, body: body ? JSON.parse(body) : undefined });
     return sendResult;
   };
-  await session.addChannelReaction('a&b', 'c+d', 'msg 1', emoji);
+  await session.addChannelReaction('a&b', 'c+d', 'msg 1', emoji, 'sender');
   assert.deepEqual(plain(httpCalls.at(-1)), {
     path: '/im/session/v1/gimReaction?a=a%26b&c=c%2Bd', method: 'POST',
-    body: { messageId: 'msg 1', emoji, type: 'REPLY', channel: 'c+d', area: 'a&b', target: '', anchor: '' }
+    body: { messageId: 'msg 1', emoji, type: 'REPLY', channel: 'c+d', area: 'a&b', target: '', anchor: 'sender' }
   });
-  sendResult = { status: 200, text: '{}' };
   for (const value of ['👍', '👩🏽‍💻', '❤️', ...Array.from({ length: 16 }, (_, i) => String.fromCodePoint(0x103200 + i))]) {
-    await session.addChannelReaction('a', 'c', 'm', value);
+    await session.addChannelReaction('a', 'c', 'm', value, '');
     assert.equal(httpCalls.at(-1).body.emoji, value, 'Unicode sequences and PUA must survive JSON verbatim');
+    assert.equal(httpCalls.at(-1).body.anchor, '');
+  }
+  for (const response of [{}, { data: true }, { status: true }, { status: true, data: false },
+    { status: true, data: null }, { status: true, data: 'true' }, { status: true, data: true, error: 'failed' }]) {
+    sendResult = { status: 200, text: JSON.stringify(response) };
+    await assert.rejects(session.addChannelReaction('a', 'c', 'm', emoji, 'sender'));
   }
   for (const args of [['', 'c', 'm', '👍'], ['a', '', 'm', '👍'], ['a', 'c', '', '👍'], ['a', 'c', 'm', '  ']]) {
     await assert.rejects(session.addChannelReaction(...args), /缺少表情回应参数/);
@@ -2170,6 +2183,18 @@ async function testChatReactions() {
   await assert.rejects(session.addChannelReaction('a', 'c', 'm', emoji), /无效数据/);
   sendResult = { status: 200, text: 'not-json' };
   await assert.rejects(session.addChannelReaction('a', 'c', 'm', emoji), /无效数据/);
+  sendResult = { status: 200, text: '{"status":true,"data":[{"messageId":' + largeId +
+    ',"emojis":[{"emoji":"' + designated + '","personCount":7,"me":true,"createdAt":"12"}]},' +
+    '{"messageId":"clear","emojis":[]},{"messageId":"missing"},{"messageId":"extra","emojis":[]}]}' };
+  const snapshots = await session.getChannelReactions([largeId, largeId, 'clear', 'missing', '', '0']);
+  assert.deepEqual(plain(httpCalls.at(-1)), { method: 'POST', path: '/im/session/v1/gimReactions',
+    body: [{ messageId: largeId }, { messageId: 'clear' }, { messageId: 'missing' }] });
+  assert.deepEqual(plain([...snapshots]), [[largeId, [{ emoji: designated, count: 7, reactedBySelf: true,
+    personUids: [] }]], ['clear', []]]);
+  for (const response of [{ status: false, data: [] }, { status: true, data: {} }, { data: [] }]) {
+    sendResult = { status: 200, text: JSON.stringify(response) };
+    await assert.rejects(session.getChannelReactions(['m']));
+  }
   session.send = async () => {
     session.clearCred();
     return { status: 200, text: JSON.stringify({ status: true }) };
@@ -2224,6 +2249,75 @@ async function testChatReactions() {
     messageId: 'react-1', clientMessageId: '', areaId: 'area', channelId: channel, senderUid: 'u',
     content: 'hello', timestampMs: 10, attachments: []
   };
+  const timers = [];
+  const remote = runtime({ ...storeMocks(), 'oopz/OopzSession': { ...protocol, OopzSession: MockSession } },
+    { setTimeout: fn => timers.push(fn) }).load('store/AppStore').AppStore.get();
+  const card = { ...storeMessage, messageId: largeId, senderUid: 'robot', referenceMessageId: 'not-the-card' };
+  const change = { area: 'area', channel, messageId: largeId, person: 'self', emoji: designated, type: 'REPLY' };
+  const changesSeen = [];
+  const remoteState = () => plain(remote.getChatReactions(channel, largeId));
+  const snapshot = (count, me) => new Map([[largeId, count ?
+    [{ emoji: designated, count, reactedBySelf: me, personUids: [] }] : []]]);
+  const batchCalls = [];
+  remote.subscribeChat((_, kind) => changesSeen.push(kind));
+  remote.session.getChannelMessages = async () => [card, storeMessage];
+  remote.session.getChannelReactions = async ids => { batchCalls.push([...ids]); return snapshot(4, false); };
+  await remote.loadChannelMessages('area', channel);
+  await flush();
+  assert.deepEqual(batchCalls.splice(0), [[largeId, 'react-1']]);
+  assert.deepEqual(changesSeen.splice(0), ['history', 'reaction']);
+  assert.equal(remoteState()[0].count, 4);
+  const staleRead = deferred();
+  remote.session.getChannelReactions = () => staleRead.promise;
+  const reading = remote.refreshChatReactions('area', channel, [largeId]);
+  const broadcast = remote.ws.callbacks.onReaction;
+  broadcast({ ...change, area: 'other' });
+  broadcast({ ...change, channel: 'other' });
+  assert.equal(timers.length, 0);
+  broadcast(change);
+  broadcast(change);
+  staleRead.resolve(snapshot(4, false));
+  await reading;
+  assert.equal(remoteState()[0].count, 5);
+  assert.equal(remoteState()[0].reactedBySelf, true);
+  assert.deepEqual(changesSeen.splice(0), ['reaction'], 'same-account echo is idempotent and beats stale history');
+  assert.deepEqual([...remote.unreadChatChannels()], []);
+  broadcast({ ...change, person: 'peer' });
+  broadcast({ ...change, person: 'peer' });
+  assert.equal(timers.length, 1);
+  remote.session.getChannelReactions = async ids => { batchCalls.push([...ids]); return snapshot(6, true); };
+  timers.shift()();
+  await flush();
+  assert.deepEqual(batchCalls.splice(0), [[largeId]], 'burst refreshes only the affected message');
+  assert.equal(remoteState()[0].count, 6);
+  broadcast({ ...change, type: 'WITHDRAWN' });
+  broadcast({ ...change, type: 'WITHDRAWN' });
+  assert.equal(remoteState()[0].count, 5);
+  assert.equal(remoteState()[0].reactedBySelf, false);
+  remote.session.getChannelReactions = async () => { throw new Error('offline'); };
+  timers.shift()();
+  await flush();
+  assert.equal(remoteState()[0].count, 5, 'refresh failure keeps the previous count');
+  const ack = deferred();
+  const writes = [];
+  remote.session.addChannelReaction = (...args) => { writes.push(args); return ack.promise; };
+  const sending = remote.toggleChatReaction('area', channel, largeId, designated);
+  broadcast(change);
+  ack.resolve();
+  await sending;
+  assert.deepEqual(writes, [['area', channel, largeId, designated, 'robot']]);
+  assert.equal(remoteState()[0].count, 6, 'WS before HTTP confirmation increments only once');
+  remote.session.getChannelReactions = async () => snapshot(0, false);
+  timers.shift()();
+  await flush();
+  assert.deepEqual(remoteState(), [], 'explicit empty snapshot clears a sticky self reaction');
+  const switched = deferred();
+  remote.session.getChannelReactions = () => switched.promise;
+  const lateRead = remote.refreshChatReactions('area', channel, [largeId]);
+  remote.session.cred = { personUid: 'other' };
+  switched.resolve(snapshot(8, true));
+  await lateRead;
+  assert.deepEqual(remoteState(), []);
   store.appendMessage(channel, storeMessage);
   assert.equal(store.canReactToMessage(channel, 'react-1'), true);
   const events = [];
@@ -2244,12 +2338,12 @@ async function testChatReactions() {
   assert.equal(mergedReactions[0].emoji, '👍');
   assert.equal(mergedReactions[1].emoji, emoji);
   const addCalls = [];
-  store.session.addChannelReaction = async (area, channelId, messageId, emojiValue) => {
-    addCalls.push({ area, channelId, messageId, emoji: emojiValue });
+  store.session.addChannelReaction = async (area, channelId, messageId, emojiValue, anchor) => {
+    addCalls.push({ area, channelId, messageId, emoji: emojiValue, anchor });
   };
   events.splice(0);
   await store.toggleChatReaction('area', channel, 'react-1', '👍');
-  assert.deepEqual(plain(addCalls), [{ area: 'area', channelId: channel, messageId: 'react-1', emoji: '👍' }]);
+  assert.deepEqual(plain(addCalls), [{ area: 'area', channelId: channel, messageId: 'react-1', emoji: '👍', anchor: 'u' }]);
   assert.deepEqual(events.splice(0), [`reaction:${channel}:react-1`]);
   let afterAdd = store.getChatReactions(channel, 'react-1');
   let thumbs = afterAdd.find((reaction) => reaction.emoji === '👍');
@@ -2260,6 +2354,15 @@ async function testChatReactions() {
   await assert.rejects(store.toggleChatReaction('area', channel, 'react-1', '👍'),
     (error) => error.message === '取消回应协议待核实');
   assert.equal(addCalls.length, 1, 'unverified remove does not send a request');
+  const own = protocol.parseChatMessageRaw({ person: 'self', messageId: '9007199254740993', target: 'recipient',
+    referenceMessageId: 'must-not-use' }, 'area', channel);
+  store.appendMessage(channel, own);
+  await store.toggleChatReaction('area', channel, own.messageId, '👍');
+  await store.toggleChatReaction('area', channel, own.messageId, '🎉');
+  assert.deepEqual(addCalls.splice(1).map(call => [call.messageId, call.anchor]), [
+    [own.messageId, 'recipient'], [own.messageId, 'recipient']
+  ], 'a reaction update retains the original target on a self-authored message');
+  events.splice(0);
   store.session.addChannelReaction = async () => { throw new Error('服务器拒绝'); };
   await assert.rejects(store.toggleChatReaction('area', channel, 'react-1', '🎉'), /服务器拒绝/);
   assert.equal(store.getChatReactions(channel, 'react-1').some((reaction) => reaction.emoji === '🎉'), false,
@@ -2344,14 +2447,15 @@ async function testChatReactions() {
   assert.doesNotMatch(row, /glassSurface|backgroundEffect|\.blur\(/);
   assert.match(reactionsSource, /REACTION_PROTOCOL_VERIFIED: boolean = true/);
   assert.match(reactionsSource, /REACTION_REMOVE_PROTOCOL_VERIFIED: boolean = false/);
-  assert.match(reactionsSource, /REACTION_BATCH_PROTOCOL_VERIFIED: boolean = false/);
+  assert.match(reactionsSource, /REACTION_BATCH_PROTOCOL_VERIFIED: boolean = true/);
   assert.match(reactionsSource, /type: 'REPLY'/);
   assert.doesNotMatch(reactionsSource, /httpSend|createHttp|@kit\.NetworkKit|fetch\(/);
   assert.match(reactionsSource, /\/im\/session\/v1\/gimReactions/);
   const sessionSource = src('oopz/OopzSession');
   assert.match(sessionSource, /addChannelReaction/);
   assert.match(sessionSource, /addReactionPath|gimReaction/);
-  assert.doesNotMatch(sessionSource, /gimReactions|gimReactionPersons|removeChannelReaction/);
+  assert.match(sessionSource, /getChannelReactions[\s\S]*REACTION_ENDPOINTS\.batchList/);
+  assert.doesNotMatch(sessionSource, /gimReactionPersons|removeChannelReaction/);
   const timeline = src('components/ChatTimeline');
   const native = src('pages/NativeVoice');
   assert.match(timeline, /onReactionTap: this\.onReactionTap/);
@@ -2376,6 +2480,7 @@ async function testChatReactions() {
   assertPageOrder(messageRow, 'Text(this.item.content.timeText)', 'LongPressGesture', 'this.onMessageMenu(this.item',
     'if (this.item.content.bodyText.length > 0)', 'this.textBubble()', 'LongPressGesture', 'this.onMessageMenu(this.item');
   const ui = pageMethods(ts, 'pages/NativeVoice', ['openMessageMenu', 'beginChatAction', 'hasChatAction',
+    'updateForeground', 'onChatConnection', 'refreshVisibleReactions',
     'reactToActionItem', 'reactToMessageCapsule', 'reactToMessage', 'chatPaneVisible', 'closeChatAction',
     'backToParent', 'dismissTopLayer'], { setTimeout: fn => fn(), CHAT_COMPOSER_ID: 'composer' });
   const focus = [], feedback = [], sent = [];
@@ -2423,9 +2528,28 @@ async function testChatReactions() {
     ui.reactToActionItem(emoji);
     ui.closeChatAction();
     await flush();
-    assert.deepEqual(sent.pop(), ['area', channel, bot, emoji]);
+    assert.deepEqual(sent.pop(), ['area', channel, bot, emoji, 'bot']);
     assert.equal(feedback.pop(), '已添加表情回应');
   }
+  const withCapsule = { ...card, messageId: 'role-card', reactions: [...snapshot(3, false).get(largeId)] };
+  store.appendMessage(channel, withCapsule);
+  source.update([withCapsule], context);
+  const roleRow = source.getData(0);
+  ui.reactToMessageCapsule(roleRow, roleRow.content.reactions[0]);
+  await flush();
+  assert.deepEqual(sent.pop(), ['area', channel, 'role-card', designated, 'robot']);
+  assert.equal(feedback.pop(), '已添加表情回应', 'reaction success alone cannot confirm a role grant');
+  const visible = [];
+  store.session.getChannelReactions = async ids => { visible.push([...ids]); return new Map(); };
+  Object.assign(ui, { chatMessageCount: 1, chatFirstVisible: 0, chatLastVisible: 0, chatConnected: true,
+    alignChatAfterLayout: nothing });
+  ui.updateForeground();
+  ui.onChatConnection();
+  ui.foreground = false;
+  ui.onChatConnection();
+  ui.foreground = true;
+  assert.deepEqual(visible, [['role-card'], ['role-card']]);
+  trigger.item = roleRow;
   menu.choosingReaction = true;
   assert.deepEqual(Array.from(menu.menuItems()), ['close', 'add👍'], 'usable without a downloaded font');
   menu.emojiFontReady = true;
@@ -3038,11 +3162,13 @@ function testWsFrames() {
   const socket = new OopzWsClient();
   const seen = [];
   const chat = [];
+  const reactions = [];
   let replacements = 0;
   socket.setCallbacks({
     onAccountReplaced: () => { replacements++; },
     onVoicePresence: (presence) => seen.push([presence.areaId, presence.channelId, presence.activeNum]),
-    onChatMessage: (msg) => chat.push(msg)
+    onChatMessage: (msg) => chat.push(msg),
+    onReaction: (event) => reactions.push(event)
   });
   socket.start({ deviceId: 'test-device', personUid: 'test-user' }, []);
   const message = handlers.get('message');
@@ -3068,6 +3194,16 @@ function testWsFrames() {
   assert.deepEqual([...chat[0].mentionList], ['u1']);
   assert.equal(chat[0].isMentionAll, true);
   assert.equal(load('oopz/OopzMentions').readableMentions(chat[0].content), '@成员 @全体成员');
+  const rx = { area: 'a', channel: 'c', messageId: '9007199254740993', type: 'REPLY',
+    person: 'test-user', emoji: '\u{103202}' };
+  message(null, JSON.stringify({ event: 32, body: JSON.stringify(rx).replace('"9007199254740993"', rx.messageId) }));
+  sendBytes(deflateSync(JSON.stringify({ event: 32, body: { ...rx, type: 'WITHDRAWN' } })));
+  message(null, JSON.stringify({ event: 31, body: rx }));
+  for (const bad of [{ messageId: '' }, { type: 'other' }, { person: '' }, { emoji: null }]) {
+    message(null, JSON.stringify({ event: 32, body: { ...rx, ...bad } }));
+  }
+  assert.deepEqual(JSON.parse(JSON.stringify(reactions)), [rx, { ...rx, type: 'WITHDRAWN' }]);
+  assert.equal(chat.length, 1, 'reaction events cannot create messages or unread counts');
   message(null, JSON.stringify({ event: 27, body: { person: 'other', reason: 'duplicate login' } }));
   message(null, JSON.stringify({ event: 27, body: { person: 'test-user', reason: 'online' } }));
   assert.equal(replacements, 0);

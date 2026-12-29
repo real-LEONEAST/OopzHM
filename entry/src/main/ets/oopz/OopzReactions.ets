@@ -1,14 +1,11 @@
 // Reaction data model, parsing, merge and protocol boundaries.
 //
-// Adding a reaction was captured on web.oopz.cn: POST /im/session/v1/gimReaction
-// with query a=<areaId>&c=<channelId> and the exact body built below.
-// Removing a reaction, batch gimReactions and gimReactionPersons still have no
-// verified request/response bodies, so those capabilities stay disabled until a
-// real capture is recorded.
+// The text channel uses gimReaction for writes. The web client supplies the
+// other side of the original message as anchor, even for a bot's role card.
 
 export const REACTION_PROTOCOL_VERIFIED: boolean = true;
 export const REACTION_REMOVE_PROTOCOL_VERIFIED: boolean = false;
-export const REACTION_BATCH_PROTOCOL_VERIFIED: boolean = false;
+export const REACTION_BATCH_PROTOCOL_VERIFIED: boolean = true;
 export const REACTION_PENDING_NOTICE: string = '待核实协议';
 export const REACTION_REMOVE_PENDING_NOTICE: string = '取消回应协议待核实';
 export const MAX_REACTION_EMOJI_LENGTH: number = 32;
@@ -44,7 +41,7 @@ export function addReactionPath(areaId: string, channelId: string): string {
 }
 
 export function buildAddReactionBody(areaId: string, channelId: string, messageId: string,
-  emoji: string): AddReactionBody {
+  emoji: string, anchor: string): AddReactionBody {
   return {
     messageId: messageId,
     emoji: emoji,
@@ -52,7 +49,7 @@ export function buildAddReactionBody(areaId: string, channelId: string, messageI
     channel: channelId,
     area: areaId,
     target: '',
-    anchor: ''
+    anchor: anchor
   };
 }
 
@@ -73,17 +70,55 @@ export interface ChatReactionView {
   reactedBySelf: boolean;
 }
 
-// Adapter-normalized entry. These field names are intentionally isolated here;
-// they are not a claim about the unverified wire payload. Replace this parser
-// when the real gimReactions/gimReaction response body is captured.
+// gimReactions returns { messageId, emojis: [{ emoji, personCount, me, createdAt }] }.
+// Inline snapshots can also use count and participant lists.
 export interface ReactionRawEntry {
   emoji?: string;
   value?: string;
   count?: number | string;
+  personCount?: number | string;
   personUids?: Array<string | number>;
   persons?: Array<string | number>;
   reactedBySelf?: boolean;
   me?: boolean;
+}
+
+export interface ReactionQuery {
+  messageId: string;
+}
+
+export interface ReactionSnapshot extends ReactionQuery {
+  emojis: ReactionRawEntry[];
+}
+
+export interface ChannelReactionEvent {
+  area: string;
+  channel: string;
+  messageId: string;
+  type: string;
+  person: string;
+  emoji: string;
+}
+
+// Capture integer IDs before JSON.parse can round them. Consume other JSON
+// strings in full so a quoted fragment inside a message is never rewritten.
+export function parseChatJson(text: string): Object {
+  if (!/(?:id|channel|area|person|target)"\s*:\s*\d{16}/i.test(text)) return JSON.parse(text) as Object;
+  const tokens = /"(?:messageId|id|referenceMessageId|channel|area|person|target|senderUid|senderId|areaId|channelId)"\s*:\s*\d{16,}(?=\s*[,}])|"(?:[^"\\]|\\.)*"/g;
+  return JSON.parse(text.replace(tokens, (token: string): string => {
+    if (token.endsWith('"')) return token;
+    const colon = token.indexOf(':');
+    return token.slice(0, colon + 1) + '"' + token.slice(colon + 1).trim() + '"';
+  })) as Object;
+}
+
+export function parseReactionEvent(body: Object): ChannelReactionEvent | undefined {
+  const event = body as ChannelReactionEvent;
+  if ((event.type !== 'REPLY' && event.type !== 'WITHDRAWN') ||
+    typeof event.area !== 'string' || !event.area || typeof event.channel !== 'string' || !event.channel ||
+    typeof event.messageId !== 'string' || !event.messageId || typeof event.person !== 'string' || !event.person ||
+    !cleanEmoji({ emoji: event.emoji })) return undefined;
+  return event;
 }
 
 function cleanEmoji(entry: ReactionRawEntry): string {
@@ -130,7 +165,7 @@ function normalizeOne(entry: ReactionRawEntry, selfUid: string): OopzChatReactio
   if (emoji.length === 0) return undefined;
   const personUids = personUidsOf(entry);
   const reactedBySelf = entrySelf(entry, personUids, selfUid);
-  let count = Math.max(parsedCount(entry.count), personUids.length);
+  let count = Math.max(parsedCount(entry.personCount ?? entry.count), personUids.length);
   if (count <= 0 && reactedBySelf) count = 1;
   if (count <= 0) return undefined;
   return { emoji: emoji, count: count, reactedBySelf: reactedBySelf, personUids: personUids };
@@ -246,7 +281,7 @@ export function isOopzReactionEmoji(emoji: string): boolean {
 }
 
 export function canToggleChatReaction(messageId: string, recalled: boolean, hasSelf: boolean): boolean {
-  return hasSelf && messageId.trim().length > 0 && !recalled;
+  return hasSelf && messageId.trim().length > 0 && messageId !== '0' && !recalled;
 }
 
 // Apply the local effect of a server-confirmed add. Existing reaction groups are
@@ -281,6 +316,21 @@ export function addChatReactionLocal(existing: OopzChatReaction[], emoji: string
       reactedBySelf: true,
       personUids: selfUid.length > 0 ? [selfUid] : []
     });
+  }
+  return result;
+}
+
+// A second device can withdraw a reaction. A repeated echo never decrements
+// another person's count, even when the original snapshot supplied only me.
+export function removeSelfReaction(existing: OopzChatReaction[], emoji: string, selfUid: string): OopzChatReaction[] {
+  const result: OopzChatReaction[] = [];
+  for (const item of existing) {
+    if (item.emoji !== emoji || !hasSelfReaction(item, selfUid)) {
+      result.push(item);
+    } else if (item.count > 1) {
+      result.push({ emoji: emoji, count: item.count - 1, reactedBySelf: false,
+        personUids: item.personUids.filter((uid: string): boolean => uid !== selfUid) });
+    }
   }
   return result;
 }

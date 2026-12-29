@@ -12,8 +12,8 @@ import { DEFAULT_VOICE_MODE, resolveVoiceMode, VoiceMode } from '../common/Voice
 import { chatClientMessageKey, OopzSession } from '../oopz/OopzSession';
 import { mergeChatAttachments } from '../oopz/OopzAttachments';
 import {
-  addChatReactionLocal, canToggleChatReaction, mergeChatReactions, OopzChatReaction,
-  REACTION_REMOVE_PENDING_NOTICE, sameChatReactions
+  addChatReactionLocal, canToggleChatReaction, ChannelReactionEvent, mergeChatReactions, OopzChatReaction,
+  REACTION_REMOVE_PENDING_NOTICE, removeSelfReaction, sameChatReactions
 } from '../oopz/OopzReactions';
 import { OopzOfficialStickerCache } from '../oopz/OopzOfficialStickers';
 import { DiscoveryArea, joinedArea } from '../oopz/OopzDiscovery';
@@ -96,6 +96,9 @@ export class AppStore {
   private readonly pendingRecalls: Map<string, OopzCred> = new Map<string, OopzCred>();
   private readonly pendingRobots: Map<string, OopzCred> = new Map<string, OopzCred>();
   private readonly pendingReactions: Map<string, OopzCred> = new Map<string, OopzCred>();
+  private readonly reactionReads = new Map<string, number>();
+  private readonly reactionQueue = new Map<string, Set<string>>();
+  private reactionSequence: number = 0;
   readonly personByUid: Map<string, OopzPersonInfo> = new Map<string, OopzPersonInfo>();
   readonly personByPid: Map<number, OopzPersonInfo> = new Map<number, OopzPersonInfo>();
   private readonly officialStickers: OopzOfficialStickerCache = new OopzOfficialStickerCache();
@@ -184,6 +187,9 @@ export class AppStore {
       },
       onChatMessage: (message: OopzChatMessage) => {
         this.handleIncomingMessage(message);
+      },
+      onReaction: (event: ChannelReactionEvent) => {
+        this.handleReaction(event);
       },
       onMessageRecall: (areaId: string, channelId: string, messageId: string) => {
         this.handleMessageRecall(areaId, channelId, messageId);
@@ -666,6 +672,8 @@ export class AppStore {
     this.pendingRecalls.clear();
     this.pendingRobots.clear();
     this.pendingReactions.clear();
+    this.reactionReads.clear();
+    this.reactionQueue.clear();
     this.personByUid.clear();
     this.personByPid.clear();
     this.syncCredStorage(undefined);
@@ -878,8 +886,9 @@ export class AppStore {
       if (msg.reference) senderUids.push(msg.reference.senderUid, ...(msg.reference.mentionList ?? []));
     }
     await this.ensurePersons(senderUids);
-    if (this.session.getCred() !== cred) return [];
+    if (this.session.getCred() !== cred || this.departedAreas.has(areaId)) return [];
     this.chatListeners.forEach((listener: ChatListener): void => listener(channelId, 'history'));
+    this.refreshChatReactions(areaId, channelId, Array.from(fetchedIds));
     return this.messagesByChannel.get(channelId) ?? [];
   }
 
@@ -906,6 +915,7 @@ export class AppStore {
   }
 
   private appendMessage(channelId: string, msg: OopzChatMessage): ChatAppendResult {
+    if (msg.reactions?.length && msg.messageId) this.reactionReads.delete(channelId + '/' + msg.messageId);
     const messages = this.messagesByChannel.get(channelId) ?? [];
     const index = this.chatByIdentity.get(channelId) ?? new Map<string, OopzChatMessage>();
     const known = (!!msg.messageId && index.has('server/' + msg.messageId)) || index.has(chatClientMessageKey(msg));
@@ -956,7 +966,7 @@ export class AppStore {
     if (sameChatReactions(msg.reactions, reactions)) return msg;
     return {
       messageId: msg.messageId, clientMessageId: msg.clientMessageId,
-      areaId: msg.areaId, channelId: msg.channelId, senderUid: msg.senderUid,
+      areaId: msg.areaId, channelId: msg.channelId, senderUid: msg.senderUid, target: msg.target,
       content: msg.content, mentionList: msg.mentionList, isMentionAll: msg.isMentionAll,
       timestampMs: msg.timestampMs, attachments: msg.attachments,
       referenceMessageId: msg.referenceMessageId, reference: msg.reference, reactions: reactions
@@ -998,6 +1008,8 @@ export class AppStore {
         const fallbackReference = fallback.reference?.messageId === referenceId ? fallback.reference : undefined;
         const reference = fallbackReference?.recalled ? fallbackReference : (primary.reference ?? fallbackReference);
         const content = primary.content || fallback.content;
+        const sender = primary.senderUid || fallback.senderUid;
+        const target = primary.target || fallback.target;
         const mentions = !primary.mentionList?.length && fallback.mentionList?.length ?
           fallback.mentionList : primary.mentionList;
         const all = fallback.isMentionAll === true ? true : primary.isMentionAll;
@@ -1010,6 +1022,7 @@ export class AppStore {
           mergeChatReactions(cached.reactions ?? [], msg.reactions ?? [], selfUid);
         if (referenceId !== primary.referenceMessageId || reference !== primary.reference ||
           mentions !== primary.mentionList || all !== primary.isMentionAll ||
+          sender !== primary.senderUid || target !== primary.target ||
           content !== primary.content || attachments !== primary.attachments ||
           !sameChatReactions(primary.reactions, reactions)) {
           merged[index] = {
@@ -1017,7 +1030,8 @@ export class AppStore {
             clientMessageId: primary.clientMessageId,
             areaId: primary.areaId,
             channelId: primary.channelId,
-            senderUid: primary.senderUid,
+            senderUid: sender,
+            target: target,
             content: content,
             mentionList: mentions,
             isMentionAll: all,
@@ -1050,14 +1064,81 @@ export class AppStore {
   canReactToMessage(channelId: string, messageId: string): boolean {
     const cred = this.session.getCred();
     const message = this.getChatMessage(channelId, messageId);
-    if (message === undefined || message.areaId && this.departedAreas.has(message.areaId)) return false;
+    if (!message?.senderUid || message.areaId && this.departedAreas.has(message.areaId)) return false;
     return canToggleChatReaction(messageId, this.isChatMessageRecalled(channelId, messageId),
       cred !== undefined && cred.personUid.length > 0);
   }
 
-  // Authoritative local reaction snapshot, used after a verified response or WS event arrives.
+  // Fetch separately so a slow or unavailable reactions service cannot hide the history page.
+  async refreshChatReactions(areaId: string, channelId: string, ids: string[]): Promise<void> {
+    const cred = this.session.getCred();
+    if (!cred || !areaId || !channelId || this.departedAreas.has(areaId)) return;
+    const requested = Array.from(new Set<string>(ids)).filter((id: string): boolean => {
+      const message = this.getChatMessage(channelId, id);
+      return !!id && id !== '0' && message !== undefined && message.areaId === areaId &&
+        !this.isChatMessageRecalled(channelId, id);
+    });
+    const prefix = channelId + '/';
+    const sequence = ++this.reactionSequence;
+    for (const id of requested) this.reactionReads.set(prefix + id, sequence);
+    for (let start = 0; start < requested.length; start += 30) {
+      const page = requested.slice(start, start + 30);
+      try {
+        if (this.session.getCred() !== cred || this.departedAreas.has(areaId)) continue;
+        const snapshots = await this.session.getChannelReactions(page);
+        if (this.session.getCred() !== cred || this.departedAreas.has(areaId)) continue;
+        let changed = false;
+        for (const id of page) {
+          const next = snapshots.get(id);
+          if (next === undefined || this.reactionReads.get(prefix + id) !== sequence ||
+            this.getChatMessage(channelId, id)?.areaId !== areaId ||
+            sameChatReactions(this.getChatReactions(channelId, id), next)) continue;
+          if (this.applyChatReactions(channelId, id, next, true, false)) changed = true;
+        }
+        if (changed) this.chatListeners.forEach((listener: ChatListener): void => listener(channelId, 'reaction'));
+      } catch {
+        // A failed lookup is not an empty snapshot. Retain the last known state.
+        hilog.warn(0x0, TAG, 'Reaction refresh unavailable');
+      } finally {
+        for (const id of page) {
+          if (this.reactionReads.get(prefix + id) === sequence) this.reactionReads.delete(prefix + id);
+        }
+      }
+    }
+  }
+
+  private handleReaction(event: ChannelReactionEvent): void {
+    const cred = this.session.getCred();
+    const channel = event.channel;
+    const id = event.messageId;
+    if (!cred || this.departedAreas.has(event.area) || this.getChatMessage(channel, id)?.areaId !== event.area ||
+      this.isChatMessageRecalled(channel, id)) return;
+    this.reactionReads.delete(channel + '/' + id);
+    // An echo from our own device and a second signed-in device are indistinguishable.
+    // Use idempotent self updates. Peer events need an authoritative count, since
+    // a batch contains no participant list and repeated delivery is possible.
+    if (event.person === cred.personUid) {
+      const current = this.getChatReactions(channel, id);
+      const next = event.type === 'REPLY' ? addChatReactionLocal(current, event.emoji, cred.personUid) :
+        removeSelfReaction(current, event.emoji, cred.personUid);
+      this.applyChatReactions(channel, id, next);
+    }
+    const queued = this.reactionQueue.get(channel);
+    if (queued !== undefined) {
+      queued.add(id);
+      return;
+    }
+    const ids = new Set<string>([id]);
+    this.reactionQueue.set(channel, ids);
+    setTimeout(() => {
+      if (this.reactionQueue.get(channel) !== ids) return;
+      this.reactionQueue.delete(channel);
+      if (this.session.getCred() === cred) this.refreshChatReactions(event.area, channel, Array.from(ids));
+    }, 120);
+  }
+
   applyChatReactions(channelId: string, messageId: string, reactions: OopzChatReaction[],
-    replace: boolean = true): boolean {
+    replace: boolean = true, notify: boolean = true): boolean {
     if (!channelId || !messageId || this.isChatMessageRecalled(channelId, messageId)) return false;
     const messages = this.messagesByChannel.get(channelId);
     const index = this.chatByIdentity.get(channelId);
@@ -1067,12 +1148,14 @@ export class AppStore {
     const message = messages[position];
     const next = replace ? reactions.slice() :
       mergeChatReactions(reactions, message.reactions ?? [], this.session.getCred()?.personUid ?? '');
+    this.reactionReads.delete(channelId + '/' + messageId);
+    if (sameChatReactions(message.reactions, next)) return true;
     const byMessage = this.chatReactions.get(channelId) ?? new Map<string, OopzChatReaction[]>();
     byMessage.set(messageId, next);
     this.chatReactions.set(channelId, byMessage);
     messages[position] = this.withChatReactions(message, next);
     this.indexChatMessage(index, messages[position]);
-    this.chatListeners.forEach((listener: ChatListener): void => listener(channelId, 'reaction', messageId));
+    if (notify) this.chatListeners.forEach((listener: ChatListener): void => listener(channelId, 'reaction', messageId));
     return true;
   }
 
@@ -1097,7 +1180,8 @@ export class AppStore {
     if (this.pendingReactions.get(key) === cred) throw new Error('正在提交回应，请勿重复点击');
     this.pendingReactions.set(key, cred);
     try {
-      await this.session.addChannelReaction(areaId, channelId, messageId, emoji);
+      const anchor = message.senderUid === cred.personUid ? (message.target ?? '') : message.senderUid;
+      await this.session.addChannelReaction(areaId, channelId, messageId, emoji, anchor);
       if (this.session.getCred() !== cred || this.departedAreas.has(areaId)) {
         throw new Error('Oopz 会话已切换');
       }

@@ -8,6 +8,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { OOPZ_APP_VERSION_NUMBER, OOPZ_PLATFORM } from './OopzKeyMaterial';
 import { hasZlibHeader, inflateZlib } from './Inflate';
 import { parseChatMessageRaw } from './OopzSession';
+import { ChannelReactionEvent, parseChatJson, parseReactionEvent } from './OopzReactions';
 import { isVoiceTakeover } from './VoiceConflict';
 import type { ChatMessageRaw, OopzChatMessage, OopzCred } from './OopzSession';
 
@@ -57,6 +58,7 @@ export interface OopzWsCallbacks {
   onStateChange?: (connected: boolean) => void;
   onVoicePresence?: (event: VoicePresenceChange) => void;
   onChatMessage?: (message: OopzChatMessage) => void;
+  onReaction?: (event: ChannelReactionEvent) => void;
   onMessageRecall?: (areaId: string, channelId: string, messageId: string) => void;
   onChannelStructureChange?: (event: ChannelStructureEvent) => void;
   onAreaOrRoleChange?: (event: AreaOrRoleChangeEvent) => void;
@@ -422,7 +424,7 @@ export class OopzWsClient {
   private handleMessage(rawText: string): void {
     let frame: WsInboundFrame | null;
     try {
-      frame = JSON.parse(rawText) as WsInboundFrame | null;
+      frame = parseChatJson(rawText) as WsInboundFrame | null;
     } catch {
       return;
     }
@@ -433,7 +435,8 @@ export class OopzWsClient {
     let bodyObj: Object | null | undefined = undefined;
     if (typeof frame.body === 'string') {
       try {
-        bodyObj = JSON.parse(frame.body as string) as Object | null;
+        bodyObj = event === 32 || event === 9 || event === 8 ? parseChatJson(frame.body) :
+          JSON.parse(frame.body) as Object | null;
       } catch {
         bodyObj = undefined;
       }
@@ -490,12 +493,18 @@ export class OopzWsClient {
       return;
     }
 
+    if (event === 32) {
+      const reaction = parseReactionEvent(bodyObj);
+      if (reaction) this.callbacks.onReaction?.(reaction);
+      return;
+    }
+
     if (event === 9) {
       const env = bodyObj as WsMessageEnvelopeBody;
       let msgRaw = bodyObj as ChatMessageRaw;
       if (typeof env.data === 'string') {
         try {
-          const decoded = JSON.parse(env.data) as ChatMessageRaw | null;
+          const decoded = parseChatJson(env.data) as ChatMessageRaw | null;
           if (decoded !== null) msgRaw = decoded;
         } catch {
           // Older broadcasts may already have the message fields on the envelope.
